@@ -26,7 +26,10 @@ def seed_grains(
     lloyd_iterations: int = 0,
 ) -> np.ndarray:
     """
-    Place N grain seeds using Rejection Sampling (RSA), optionally followed
+    Place N grain seeds by random sequential addition (RSA): draw uniform
+    candidate points one at a time and keep a candidate only if it lies at
+    least ``min_seed_distance`` from every seed already placed (a hard-core
+    exclusion; placed seeds are never moved or removed), optionally followed
     by `lloyd_iterations` rounds of centroidal (Lloyd) relaxation (§6.4) for
     more equiaxed grains.
 
