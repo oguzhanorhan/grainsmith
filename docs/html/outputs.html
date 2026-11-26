@@ -857,7 +857,7 @@ reports rather than silently corrects</strong>:</p>
   for integrity/FAIR. Its comment header repeats the run's provenance line and
   then the two full-length (64-hex) digests and the payload schema id:</li>
 </ul>
-<p><code># grainsmith 1.1.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+<p><code># grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
   # config_sha256 = &lt;64 hex&gt;
   # provenance_sha256 = &lt;64 hex&gt;
   # provenance_payload_schema = grainsmith-provenance/v1
@@ -874,7 +874,7 @@ the digest. Both are recorded full-length in <code>MANIFEST.txt</code>, <code>su
 provenance headers show the first 12 hex of each.</p>
 <h3 id="verifying-a-directory">Verifying a directory</h3>
 <pre><code class="language-bash">grainsmith verify ./out          # 0 = OK, 1 = mismatch, 2 = cannot verify
-grainsmith verify ./out --strict --expect-version 1.1.0
+grainsmith verify ./out --strict --expect-version 1.1.1
 </code></pre>
 <p>See the <a href="manual.html">user manual</a> for the full check list.</p>
 <h3 id="reproducibility-scope">Reproducibility scope</h3>
