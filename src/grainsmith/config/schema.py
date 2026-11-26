@@ -12,9 +12,17 @@ from __future__ import annotations
 import math
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from grainsmith.constants import (
+    MDF_T_END_DEFAULT,
     MEMORY_HARD_LIMIT_BYTES,
     ODF_KERNEL_HALFWIDTH_DEG,
     ODF_NULL_SAMPLES,
@@ -794,11 +802,29 @@ class MdfTargetConfig(BaseModel):
         gt=0.0,
         description="Initial annealing temperature (χ² energy units).",
     )
-    cooling: float = Field(
-        default=0.995,
+    cooling: float | Literal["auto"] = Field(
+        default="auto",
+        description=(
+            "Annealing schedule. 'auto' (default): geometric schedule that "
+            "spans the WHOLE step budget, T_k = t0 · (t_end/t0)^(k/(n−1)) "
+            "with n = annealing_steps, so T_0 = t0 and T_(n−1) = t_end and "
+            "annealing_steps acts as a budget. A number in (0, 1): legacy "
+            "fixed ratio T_k = t0 · cooling^k, independent of "
+            "annealing_steps (the temperature freezes after ≈ "
+            "ln(t0/T_floor)/ln(1/cooling) steps — 0.995 is frozen after "
+            "~3000); it cannot be combined with an explicit t_end."
+        ),
+    )
+    t_end: float | None = Field(
+        default=None,
         gt=0.0,
-        lt=1.0,
-        description="Geometric cooling ratio: T_k = t0 · cooling^k.",
+        description=(
+            "Final annealing temperature (χ² energy units) of the 'auto' "
+            "schedule, reached at the last step. null (default) = "
+            "MDF_T_END_DEFAULT (1e-4, constants.py) when cooling is 'auto'; "
+            "the resolved value is echoed in resolved_config.yaml. Must be "
+            "≤ t0. Not allowed (null only) when cooling is a number."
+        ),
     )
     chi2_max: float = Field(
         default=0.5,
@@ -853,6 +879,45 @@ class MdfTargetConfig(BaseModel):
             "has no effect on the annealing itself or on odf_drift_max."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_schedule(self) -> MdfTargetConfig:
+        """Annealing-schedule consistency (schema-level, not a numbered rule).
+
+        Every condition involves only fields of this block, so it is
+        enforced here rather than as a cross-field rule of config/resolve.py
+        (the paper's count of cross-field rules is unchanged).  The
+        ``t_end`` default is filled in for ``cooling: 'auto'`` so that the
+        resolved config (and its sha256) records the temperature actually
+        used; a legacy numeric ``cooling`` keeps ``t_end`` null, which makes
+        the resolved file reload without tripping the contradiction check.
+        """
+        if self.cooling == "auto":
+            t_end = MDF_T_END_DEFAULT if self.t_end is None else self.t_end
+            if t_end > self.t0:
+                raise ValueError(
+                    f"mdf_target.t_end ({t_end:g}) must be <= t0 "
+                    f"({self.t0:g}) for the 'auto' (cooling) schedule; "
+                    "a final temperature above the initial one is not a "
+                    "cooling schedule. Lower t_end or raise t0."
+                )
+            self.t_end = t_end
+        else:
+            if not 0.0 < self.cooling < 1.0:
+                raise ValueError(
+                    "mdf_target.cooling must be 'auto' or a ratio in the "
+                    f"open interval (0, 1); got {self.cooling!r}."
+                )
+            if self.t_end is not None:
+                raise ValueError(
+                    f"mdf_target.t_end ({self.t_end:g}) contradicts a fixed "
+                    f"cooling ratio (cooling: {self.cooling:g}): with a "
+                    "fixed ratio the final temperature is t0 · "
+                    "cooling^(annealing_steps−1), not a free parameter. Use "
+                    "cooling: auto (the default) to specify t_end, or drop "
+                    "t_end to keep the legacy fixed-ratio schedule."
+                )
+        return self
 
 
 class OrientationConfig(BaseModel):

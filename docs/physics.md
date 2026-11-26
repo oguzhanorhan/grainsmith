@@ -139,6 +139,24 @@ total target mass in the angular window: the Haar reference already has
 mass there. Neither quantity is the true CSL Σ3 area fraction, measured
 independently using both the angle and the axis.
 
+**Annealing schedule (`cooling`, `t_end`).** Metropolis acceptance uses a
+geometric temperature T_k = t0 · r^k over the `annealing_steps` moves. With
+the default `cooling: auto` the ratio is chosen so that the schedule spans the
+whole budget, r = (t_end/t0)^(1/(annealing_steps−1)): T_0 = t0 = 0.05 and
+T_last = `t_end` (default 1e-4, `constants.MDF_T_END_DEFAULT`, whose
+docstring gives the measured derivation), so `annealing_steps` is a true
+budget — more steps cool more slowly through the same window. `t0` sits at
+the scale of a typical uphill move (median ΔE of a proposed swap ≈ 0.05 on the
+Fig. 4 twin-ODF configuration) and `t_end` is where a proposed uphill swap is
+accepted with probability ≲ 0.5 % on average. A numeric `cooling` (e.g.
+`0.995`) selects the **legacy fixed ratio**, independent of `annealing_steps`:
+T_k then reaches ≈ 1e-8 after ≈ 3000 steps for 0.995, so the remaining
+steps are effectively greedy descent and raising `annealing_steps` changes nothing.
+`cooling: <number>` together with an explicit `t_end` is rejected as
+contradictory. The effective schedule is echoed in `summary.csv`
+(`mdf,cooling_ratio` and `mdf,t_final`) and the resolved `t_end` in
+`resolved_config.yaml`.
+
 **Component-fraction error budget: sampler + annealer.** For the
 component-labelled volume-fraction vectors, the triangle inequality gives
 **final error <= sampler error + annealing change**, not equality and not

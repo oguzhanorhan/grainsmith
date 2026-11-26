@@ -461,7 +461,8 @@ the seed set, or too few Newton iterations. <strong>What to do.</strong> Increas
 re-measured area-weighted misorientation distribution and the target must be
 ≤ <code>chi2_max</code> (default <code>0.5</code>, covering the multinomial noise floor
 ≈ n_bins/n_pairs). <strong>Trips when.</strong> Too few <code>annealing_steps</code>, or a target the
-fixed orientation set cannot reach. <strong>What to do.</strong> Increase <code>annealing_steps</code>;
+fixed orientation set cannot reach. <strong>What to do.</strong> Increase <code>annealing_steps</code> (honoured as a budget only with <code>cooling: auto</code>, the default — a
+legacy numeric <code>cooling</code> freezes the schedule after a fixed number of steps; see <code>docs/physics.md</code> §4);
 note that the attainable Σ3 area fraction is bounded by the twin content of that
 fixed orientation set (the assignment annealing is <strong>conserved-texture</strong>: the
 NUMBER-weighted orientation distribution is invariant by construction, the

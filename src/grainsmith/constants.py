@@ -181,6 +181,53 @@ proof of fundamental-zone coverage for every group. Run pairs that exceed the la
 edge (residual tail mass ≲ 1e-5) are clipped into the last bin.
 """
 
+MDF_T_END_DEFAULT: float = 1.0e-4
+"""Default FINAL temperature (χ² energy units) of the assignment-annealing
+schedule ``orientation.mdf_target.t_end`` when ``cooling: auto``.
+
+WHY A SCHEDULE TIED TO THE STEP BUDGET.  With the legacy fixed ratio
+(t0 = 0.05, cooling = 0.995) the temperature is T_k = t0·0.995^k ≈ 1.5e-8
+after ~3000 of the 20000 default steps, so ~85 % of the budget is spent at
+effectively zero temperature (pure greedy descent) and ``annealing_steps``
+does not act as a budget: ×10 steps reproduced the identical result.  With
+``cooling: auto`` the geometric schedule is T_k = t0·(t_end/t0)^(k/(n−1)),
+i.e. T_0 = t0 and T_(n−1) = t_end exactly, for any ``annealing_steps`` = n.
+
+HOW t_end WAS CHOSEN (measured, not guessed).  Instrument: the annealer
+run on the paper's Fig. 4 twin-ODF configuration
+(paper/paper_yaml/fig_4/cu_twin_odf_mdf_val.yaml: 14 grains, 60^3 Å
+periodic box, sigma3_angle_enriched target, odf_drift_max = 0.03), seeds
+400412-400416, budgets n = 20000 and 200000, with every proposed
+(non-vetoed) swap's ΔE = χ²_new − χ²_old recorded.  (i) Scale of ΔE: the
+uphill proposals' median is ≈ 0.04-0.07 and their 5th percentile
+≈ 2e-4-1e-2 over the last half of the runs (≈ 99 % of proposals are uphill),
+so t0 = 0.05 (a median uphill move accepted with p ≈ e^-1) is a sound start
+and is kept.  (ii) Criterion for t_end: the per-proposal uphill acceptance
+probability  mean_k∈final 10 % of steps  of  exp(−ΔE_k / T_k)  , averaged
+over the uphill proposals, must be ≤ 0.5 % — i.e. the walk has ceased to
+climb, and the returned best-so-far state is a quench of the walk — at BOTH
+budgets, averaged over the five seeds.  Among the grid
+{3e-2, 1e-2, 3e-3, 1e-3, 3e-4, 1e-4, 1e-5} the largest t_end meeting it is
+1e-4 (0.31 % at n = 20000, 0.48 % at n = 200000; 3e-4 gives 0.64 % at
+n = 20000 and 1e-3 gives 1.1-1.7 %, both rejected).  Larger t_end keeps
+exploring longer; smaller adds nothing.  t_end/t0 = 2e-3.  The 0.5 % level is
+a stated convention, not a derived optimum; the seeds used to calibrate it
+are the ones listed above, so it was also checked out of sample (seeds
+500001-500005, same config): n = 200000 gives a final χ² ≤ the n = 20000 one
+for 5/5 seeds (means 0.7320 vs 0.7368), while the legacy ratio gives
+0.7522 at both budgets.
+
+SENSITIVITY.  The final χ² is insensitive to t_end anywhere in
+[1e-5, 3e-2] within seed-to-seed scatter (5-seed mean 0.691-0.692 at
+n = 200000), so this constant is a conservative quench temperature, not a
+tuned optimum.  CAVEAT: ΔE scales with the share of boundary area a single
+swap touches, which falls roughly as 1/(number of grains); for much larger
+grain counts the same criterion would give a proportionally smaller t_end,
+so ``mdf_target.t_end`` (and t0) are user-overridable.  The derivation
+script and raw sweep are delivered with the commit that introduced this
+constant (CHANGES.md, ``derive_mdf_t_end.py``).
+"""
+
 # ---------------------------------------------------------------------------
 # Seeding
 # ---------------------------------------------------------------------------

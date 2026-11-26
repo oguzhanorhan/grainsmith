@@ -62,7 +62,10 @@ do not read a warp+SDOT PASS as a guarantee on the realized warped cells. For
 equiaxed shapes *with* tight volumes, prefer the centroidal loop
 (`centroidal_iterations`) instead of a warp.
 
-**G12 angle-histogram χ² above threshold (WARN).** Increase `mdf_target.annealing_steps`. The
+**G12 angle-histogram χ² above threshold (WARN).** Increase `mdf_target.annealing_steps` (with the default
+`cooling: auto` the temperature schedule is stretched over the whole budget, so more steps really do cool more
+slowly; a legacy numeric `cooling` such as `0.995` freezes after ≈ 3000 steps and then ignores extra steps —
+see `docs/physics.md` §4, "Annealing schedule"). The
 achievable Σ3 area fraction is **bounded by the twin content of the fixed
 orientation set** because the assignment-annealing is **conserved-texture** — it
 only permutes a fixed orientation multiset over the (fixed) Voronoi neighbour

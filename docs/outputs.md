@@ -286,7 +286,9 @@ G26 and `docs/physics.md` §4 for the measured floor and its
 
 For angle-shaping runs, the `mdf` section states the `objective`
 (`area_weighted_disorientation_angle`) and `odf_constraint` (`measure_only`
-or `tv_cap`). It also records `odf_kernel_halfwidth_requested_deg`,
+or `tv_cap`), and the annealing schedule actually used: `t0`, `cooling` (as
+configured: `auto` or the legacy fixed ratio), `cooling_ratio` (the per-step
+ratio r of T_k = t0·r^k) and `t_final` (the last-step temperature). It also records `odf_kernel_halfwidth_requested_deg`,
 `odf_kernel_degree`, `odf_kernel_halfwidth_effective_deg` and
 `odf_null_samples`. These describe the configured diagnostic; G22 states
 whether its memory-limited kernel calculation actually ran. A nonrepresentable

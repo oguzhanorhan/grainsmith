@@ -754,7 +754,9 @@ G26 and <code>docs/physics.md</code> §4 for the measured floor and its
 <code>(atoms/grain)^(-1/3)</code> surface-scaling.</p>
 <p>For angle-shaping runs, the <code>mdf</code> section states the <code>objective</code>
 (<code>area_weighted_disorientation_angle</code>) and <code>odf_constraint</code> (<code>measure_only</code>
-or <code>tv_cap</code>). It also records <code>odf_kernel_halfwidth_requested_deg</code>,
+or <code>tv_cap</code>), and the annealing schedule actually used: <code>t0</code>, <code>cooling</code> (as
+configured: <code>auto</code> or the legacy fixed ratio), <code>cooling_ratio</code> (the per-step
+ratio r of T_k = t0·r^k) and <code>t_final</code> (the last-step temperature). It also records <code>odf_kernel_halfwidth_requested_deg</code>,
 <code>odf_kernel_degree</code>, <code>odf_kernel_halfwidth_effective_deg</code> and
 <code>odf_null_samples</code>. These describe the configured diagnostic; G22 states
 whether its memory-limited kernel calculation actually ran. A nonrepresentable

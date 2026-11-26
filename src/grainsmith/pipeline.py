@@ -758,6 +758,7 @@ def _stage_mdf(config: RunConfig, tess, quats: np.ndarray,
         quats, pairs, pair_areas, edges, target, ref, sym_quats,
         mdf_cfg.annealing_steps, mdf_cfg.t0, mdf_cfg.cooling, rng,
         grain_volumes=grain_volumes, odf_drift_max=mdf_cfg.odf_drift_max,
+        t_end=mdf_cfg.t_end,
     )
     return quats[res.permutation], res
 
@@ -1231,7 +1232,13 @@ def _summary_rows(
         rows.append(("mdf", "annealing_steps", mdf_res.n_steps))
         rows.append(("mdf", "swaps_accepted", mdf_res.n_accepted))
         rows.append(("mdf", "t0", mdf_cfg.t0))
+        # `cooling` echoes the CONFIGURED value ("auto" or the legacy fixed
+        # ratio); `cooling_ratio` / `t_final` are the schedule actually used
+        # (T_k = t0 * cooling_ratio**k, t_final = T_(n-1)) so a reader never
+        # has to re-derive the auto schedule.
         rows.append(("mdf", "cooling", mdf_cfg.cooling))
+        rows.append(("mdf", "cooling_ratio", mdf_res.cooling_ratio))
+        rows.append(("mdf", "t_final", mdf_res.t_final))
         rows.append(("mdf", "n_bins", len(mdf_res.bin_edges) - 1))
         rows.append(("mdf", "theta_max_deg", float(mdf_res.bin_edges[-1])))
         rows.append(("mdf", "chi2_initial", mdf_res.chi2_initial))

@@ -271,6 +271,23 @@ and target densities. <code>sigma3_fraction</code> is a mixture coefficient, NOT
 total target mass in the angular window: the Haar reference already has
 mass there. Neither quantity is the true CSL Σ3 area fraction, measured
 independently using both the angle and the axis.</p>
+<p><strong>Annealing schedule (<code>cooling</code>, <code>t_end</code>).</strong> Metropolis acceptance uses a
+geometric temperature T_k = t0 · r^k over the <code>annealing_steps</code> moves. With
+the default <code>cooling: auto</code> the ratio is chosen so that the schedule spans the
+whole budget, r = (t_end/t0)^(1/(annealing_steps−1)): T_0 = t0 = 0.05 and
+T_last = <code>t_end</code> (default 1e-4, <code>constants.MDF_T_END_DEFAULT</code>, whose
+docstring gives the measured derivation), so <code>annealing_steps</code> is a true
+budget — more steps cool more slowly through the same window. <code>t0</code> sits at
+the scale of a typical uphill move (median ΔE of a proposed swap ≈ 0.05 on the
+Fig. 4 twin-ODF configuration) and <code>t_end</code> is where a proposed uphill swap is
+accepted with probability ≲ 0.5 % on average. A numeric <code>cooling</code> (e.g.
+<code>0.995</code>) selects the <strong>legacy fixed ratio</strong>, independent of <code>annealing_steps</code>:
+T_k then reaches ≈ 1e-8 after ≈ 3000 steps for 0.995, so the remaining
+steps are effectively greedy descent and raising <code>annealing_steps</code> changes nothing.
+<code>cooling: &lt;number&gt;</code> together with an explicit <code>t_end</code> is rejected as
+contradictory. The effective schedule is echoed in <code>summary.csv</code>
+(<code>mdf,cooling_ratio</code> and <code>mdf,t_final</code>) and the resolved <code>t_end</code> in
+<code>resolved_config.yaml</code>.</p>
 <p><strong>Component-fraction error budget: sampler + annealer.</strong> For the
 component-labelled volume-fraction vectors, the triangle inequality gives
 <strong>final error &lt;= sampler error + annealing change</strong>, not equality and not

@@ -101,6 +101,7 @@ from grainsmith.constants import (
     CSL_TABLE,
     MDF_REFERENCE_SAMPLES,
     MDF_REFERENCE_SEED,
+    MDF_T_END_DEFAULT,
     MDF_THETA_MAX_ROUND_DEG,
 )
 from grainsmith.errors import ConfigError
@@ -133,6 +134,73 @@ class MDFResult:
     odf_drift_final: float | None = None   # d_TV(f_V(permutation), f_V(pi0))
     odf_drift_max: float | None = None     # configured cap, or None
     n_drift_vetoed: int = 0                # trial moves rejected by the cap
+    # Effective annealing schedule actually used (echoed to summary.csv):
+    # T_k = t0 * cooling_ratio**k, ending at t_final = T_(n-1).  None only
+    # for results built outside anneal_assignment.
+    cooling_ratio: float | None = None
+    t_final: float | None = None
+
+
+
+# ---------------------------------------------------------------------------
+# Annealing schedule
+# ---------------------------------------------------------------------------
+
+def resolve_cooling(
+    n_steps: int,
+    t0: float,
+    cooling: float | str = "auto",
+    t_end: float | None = None,
+) -> tuple[float, float]:
+    """Per-step geometric cooling ratio ``r`` and final temperature.
+
+    The annealer uses T_k = t0 * r**k, k = 0 .. n_steps-1.  Two modes:
+
+    * ``cooling="auto"`` -- the schedule SPANS THE STEP BUDGET: choose r so
+      that T_(n-1) = t_end, i.e. r = (t_end/t0)**(1/(n_steps-1)).  Then
+      ``n_steps`` is a true budget: more steps means slower cooling through
+      the same temperature window, not more steps at zero temperature.
+      ``t_end=None`` selects ``constants.MDF_T_END_DEFAULT`` (derivation
+      there).  ``t_end`` must satisfy 0 < t_end <= t0.  A single-step budget
+      (n_steps == 1) has no cooling interval: r = 1 and T_0 = t0.
+    * numeric ``cooling`` -- the LEGACY fixed ratio r = cooling, independent
+      of ``n_steps`` (T_k = t0 * cooling**k; with 0.995 the temperature is
+      ~1e-8 after ~3000 steps).  Kept bit-compatible with every run made
+      before the auto schedule existed.  An explicit ``t_end`` contradicts a
+      fixed ratio (the final temperature is then determined by n_steps) and
+      raises :class:`~grainsmith.errors.ConfigError`.
+
+    Returns ``(ratio, t_final)`` with ``t_final = t0 * ratio**(n_steps-1)``
+    (``t0`` for n_steps <= 1).
+    """
+    if not (math.isfinite(t0) and t0 > 0.0):
+        raise ConfigError(f"annealing t0 must be a finite value > 0; got {t0!r}.")
+    if isinstance(cooling, str):
+        if cooling != "auto":
+            raise ConfigError(
+                f"annealing cooling must be 'auto' or a ratio; got {cooling!r}.")
+        te = MDF_T_END_DEFAULT if t_end is None else float(t_end)
+        if not (math.isfinite(te) and 0.0 < te <= t0):
+            raise ConfigError(
+                f"annealing t_end must satisfy 0 < t_end <= t0 for the "
+                f"'auto' schedule; got t_end={te!r}, t0={t0!r}.")
+        ratio = 1.0 if n_steps <= 1 else (te / t0) ** (1.0 / (n_steps - 1))
+        # Report the requested end temperature itself rather than
+        # t0 * ratio**(n-1), which differs from it by ~1e-13 relative.
+        return ratio, (t0 if n_steps <= 1 else te)
+    else:
+        ratio = float(cooling)
+        if not (math.isfinite(ratio) and 0.0 < ratio <= 1.0):
+            raise ConfigError(
+                f"annealing cooling ratio must be in (0, 1]; got {cooling!r}.")
+        if t_end is not None:
+            raise ConfigError(
+                f"annealing t_end ({t_end!r}) contradicts the fixed cooling "
+                f"ratio {cooling!r}: with a fixed ratio the final "
+                "temperature follows from n_steps. Use cooling='auto' to "
+                "set t_end, or drop t_end for the legacy schedule.")
+    t_final = t0 * ratio ** max(n_steps - 1, 0)
+    return ratio, t_final
 
 
 # ---------------------------------------------------------------------------
@@ -319,18 +387,22 @@ def anneal_assignment(
     sym_quats: np.ndarray,
     n_steps: int,
     t0: float,
-    cooling: float,
+    cooling: float | str,
     rng: np.random.Generator,
     *,
     grain_volumes: np.ndarray | None = None,
     odf_drift_max: float | None = None,
+    t_end: float | None = None,
 ) -> MDFResult:
     """Simulated annealing over the orientation-assignment permutation.
 
     Move: swap π(a), π(b) for two random distinct grains; ΔE from the
     affected adjacency pairs only (the (a, b) pair itself is angle-
     invariant under the swap and need not be excluded — its contribution
-    cancels).  Schedule: T_k = t0 · cooling^k; Metropolis acceptance.
+    cancels).  Schedule: T_k = t0 · r^k with r from :func:`resolve_cooling`
+    — ``cooling="auto"`` (config default) spans the whole step budget down
+    to ``t_end``; a numeric ``cooling`` is the legacy fixed ratio.
+    Metropolis acceptance.
     One uniform variate is drawn per step regardless of ΔE sign so the
     stream consumption is move-independent, keeping runs reproducible.
 
@@ -366,6 +438,10 @@ def anneal_assignment(
     including ``None``, consumes the ``rng`` stream identically.
     """
     n = len(quats)
+
+    # Schedule validated (and resolved) first, for the same reason as the
+    # trust-region checks below: bad input must raise whatever the adjacency.
+    cooling_ratio, t_final = resolve_cooling(n_steps, t0, cooling, t_end)
 
     # Validated BEFORE the early return below, so bad input always raises
     # regardless of adjacency (an empty/degenerate `pairs` must not mask a
@@ -416,7 +492,8 @@ def anneal_assignment(
             reference_masses=np.asarray(reference_masses, dtype=np.float64),
             chi2_initial=nan, chi2_final=nan, n_steps=0, n_accepted=0,
             odf_drift_final=(0.0 if grain_volumes is not None else None),
-            odf_drift_max=odf_drift_max, n_drift_vetoed=0)
+            odf_drift_max=odf_drift_max, n_drift_vetoed=0,
+            cooling_ratio=cooling_ratio, t_final=t_final)
 
     # grain → indices of pairs touching it
     touching: list[list[int]] = [[] for _ in range(n)]
@@ -480,9 +557,11 @@ def anneal_assignment(
         chi2_new = chi2_distance(hist_new / a_total, target_masses)
 
         d_e = chi2_new - chi2
-        # cooling**k underflows to 0.0 for very long schedules; -746 is
-        # below log(min subnormal), so the exp underflows to 0.0 (reject).
-        temp = t0 * cooling ** k
+        # ratio**k underflows to 0.0 for very long fixed-ratio schedules;
+        # -746 is below log(min subnormal), so the exp underflows to 0.0
+        # (reject).  For a numeric `cooling` cooling_ratio IS float(cooling),
+        # so this is bit-identical to the pre-'auto' schedule.
+        temp = t0 * cooling_ratio ** k
         log_accept = -d_e / temp if temp > 0.0 else -math.inf
         if d_e <= 0.0 or u < math.exp(max(log_accept, -746.0)):
             n_accepted += 1
@@ -535,4 +614,6 @@ def anneal_assignment(
         odf_drift_max=odf_drift_max,
         n_drift_vetoed=n_drift_vetoed,
         n_accepted=n_accepted,
+        cooling_ratio=cooling_ratio,
+        t_final=t_final,
     )

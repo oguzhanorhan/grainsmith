@@ -211,7 +211,10 @@ by the G6 gradient guard). G11 reports the base error and its message says so �
 do not read a warp+SDOT PASS as a guarantee on the realized warped cells. For
 equiaxed shapes <em>with</em> tight volumes, prefer the centroidal loop
 (<code>centroidal_iterations</code>) instead of a warp.</p>
-<p><strong>G12 angle-histogram χ² above threshold (WARN).</strong> Increase <code>mdf_target.annealing_steps</code>. The
+<p><strong>G12 angle-histogram χ² above threshold (WARN).</strong> Increase <code>mdf_target.annealing_steps</code> (with the default
+<code>cooling: auto</code> the temperature schedule is stretched over the whole budget, so more steps really do cool more
+slowly; a legacy numeric <code>cooling</code> such as <code>0.995</code> freezes after ≈ 3000 steps and then ignores extra steps —
+see <code>docs/physics.md</code> §4, "Annealing schedule"). The
 achievable Σ3 area fraction is <strong>bounded by the twin content of the fixed
 orientation set</strong> because the assignment-annealing is <strong>conserved-texture</strong> — it
 only permutes a fixed orientation multiset over the (fixed) Voronoi neighbour
