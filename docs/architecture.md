@@ -155,7 +155,7 @@ foundation. A test compares this table with a fresh AST extraction.
 |---|---|---|---|---|---|---|---|---|---|
 | **foundation** | - | - | - | 2 | - | - | 1 | 1 | 1 |
 | **crystal** | 7 | - | - | - | - | - | - | - | - |
-| **orientation** | 10 | 1 | - | - | - | - | - | - | - |
+| **orientation** | 11 | 1 | - | - | - | - | - | - | - |
 | **tessellation** | 20 | - | 1 | - | - | - | - | - | - |
 | **atoms** | 6 | 1 | 1 | 2 | - | - | - | 1 | - |
 | **analysis** | 5 | 1 | 4 | 11 | - | - | - | - | - |

@@ -79,7 +79,7 @@ convention (OVITO/ASE-readable).
 | `grain_i`, `grain_j` | the two grains (i < j) |
 | `seed_distance_A` | centre-to-centre distance (Å) |
 | `misorientation_deg` | disorientation angle (minimal over symmetry); `NaN` for interphase |
-| `axis_u/v/w`, `axis_dev_deg` | disorientation axis (Miller) and its spread |
+| `axis_u/v/w`, `axis_dev_deg` | disorientation axis as integer Miller indices in the crystal frame of the first grain, in its CANONICAL form (cubic: standard stereographic triangle, `u ≥ v ≥ w ≥ 0`; other point groups: lexicographically maximal Cartesian axis of the symmetry orbit — see `docs/physics.md` §2), and the angular deviation (°) of the rationalised integer axis from the exact axis |
 | `area_A2` | interface area (Å²) |
 | `mean_normal_x/y/z`, `normal_spread_deg` | mean boundary-plane normal and its scatter |
 | `plane_i_hkl/dev_deg`, `plane_j_hkl/dev_deg` | boundary-plane Miller indices in each crystal frame |

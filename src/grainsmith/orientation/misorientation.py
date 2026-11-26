@@ -3,6 +3,26 @@
 Convention:
     Δq_ij = q_i^{-1} ⊗ q_j  (crystal frame of grain i).
     Disorientation = symmetry-reduced minimum angle.
+
+Canonical disorientation axis
+-----------------------------
+The minimum angle of the two-sided orbit {S_a ⊗ m^{±1} ⊗ S_b} is attained by
+SEVERAL symmetry-equivalent candidates (their axes are the orbit of the
+physical axis under the point group and the grain-exchange inversion
+n → −n; 48 axes for a generic cubic boundary).  Which one an ``argmin``
+returns is decided by last-bit rounding noise, so the same boundary could be
+reported as [-4 -12 -1] on one platform and [-4 12 1] on another.  The axis
+is therefore canonicalised: among all candidates whose |w| is within
+``AXIS_CANON_TOL`` of the maximum, take the LEXICOGRAPHICALLY MAXIMAL axis
+(x, then y, then z of the unit axis in the crystal Cartesian frame, each
+compared to within ``AXIS_CANON_TOL``).  For the cubic point group this is
+exactly the standard stereographic triangle, u ≥ v ≥ w ≥ 0 (the orbit
+contains every signed permutation, and the lexicographic maximum of a signed
+permutation orbit is the descending list of absolute values).  For any other
+point group it is a deterministic, documented representative of the same
+orbit.  The candidate set is closed under grain exchange, so the result is
+also invariant under swapping the grains and under applying any symmetry
+operator to either grain.  The ANGLE is unaffected (it is still the minimum).
 """
 from __future__ import annotations
 
@@ -10,6 +30,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from grainsmith.constants import AXIS_CANON_TOL
 from grainsmith.orientation.quaternion import (
     quat_inv,
     quat_mul,
@@ -88,9 +109,11 @@ def disorientation(
     Algorithm (§6.10):
         m = q_i^{-1} ⊗ q_j
         Minimize angle over all S_a ⊗ m ⊗ S_b and m^{-1} (grain exchange).
-        Fully vectorized over the 2 × Nsym × Nsym candidate array; ties
-        resolve to the first candidate in (base, S_b, S_a) order — the
-        same deterministic representative as the original scan.
+        Fully vectorized over the 2 × Nsym × Nsym candidate array.  The
+        ANGLE is the minimum (taken from the first argmin candidate); the
+        AXIS is the canonical representative of the tied minimum-angle
+        candidates (module docstring: lexicographically maximal axis, i.e.
+        the standard stereographic triangle u ≥ v ≥ w ≥ 0 for cubic).
     """
     sym = np.asarray(sym_quats, dtype=np.float64)
     m = quat_mul(quat_inv(q_i), q_j)
@@ -106,5 +129,37 @@ def disorientation(
     idx = np.unravel_index(int(np.argmin(angles)), angles.shape)
     best_q = cand[idx]
 
+    # The ANGLE is taken from the argmin candidate exactly as before, so it
+    # is bit-identical to every earlier release.
     axis, angle = quat_to_axis_angle(best_q)
-    return Disorientation(angle_deg=angle, axis_crystal=axis)
+    if angle == 0.0:                       # identity: no axis (z-hat by convention)
+        return Disorientation(angle_deg=angle, axis_crystal=axis)
+
+    return Disorientation(
+        angle_deg=angle,
+        axis_crystal=_canonical_axis(cand.reshape(-1, 4), ws.reshape(-1)),
+    )
+
+
+def _canonical_axis(cand: np.ndarray, ws: np.ndarray) -> np.ndarray:
+    """Canonical axis of the minimum-angle candidate set (see module docstring).
+
+    *cand* (K, 4) are all two-sided candidates, *ws* (K,) their |w|.  The
+    candidates with |w| ≥ max|w| − AXIS_CANON_TOL are the symmetry-equivalent
+    representatives of the disorientation; their unit axes (sign fixed by
+    w ≥ 0, so the rotation angle lies in [0, 180°]) are reduced by a
+    lexicographic maximum with tolerance: keep the candidates whose x is
+    within tol of the largest x, among them those with y within tol of the
+    largest y, and so on.  The first survivor (candidate order is fixed by
+    the (base, S_b, S_a) loop order) is returned; survivors agree to tol, so
+    which one is returned is a last-bit matter only.
+    """
+    sel = np.flatnonzero(ws >= ws.max() - AXIS_CANON_TOL)
+    q = cand[sel]
+    vec = q[:, 1:] * np.where(q[:, :1] < 0.0, -1.0, 1.0)
+    axes = vec / np.linalg.norm(vec, axis=1, keepdims=True)
+    keep = np.arange(len(axes))
+    for c in range(3):
+        top = axes[keep, c].max()
+        keep = keep[axes[keep, c] >= top - AXIS_CANON_TOL]
+    return axes[keep[0]]

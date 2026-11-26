@@ -148,6 +148,20 @@ is Δθ ≤ CSL_BRANDON_FACTOR × Σ^(−1/2) degrees.
 Reference: D. G. Brandon, Acta Metall. 14 (1966) 1479.
 """
 
+AXIS_CANON_TOL: float = 1e-9
+"""Tolerance for the CANONICAL disorientation axis (orientation/misorientation.py).
+
+Two uses, both on unit-quaternion / unit-axis components: (i) candidates
+whose |w| lies within this of the maximum are treated as exact ties of the
+minimum angle (true ties differ by ~1e-16, rounding noise; the next
+inequivalent candidate is tens of degrees away, except for boundaries with
+θ ≲ 1e-5°, where the axis itself is ill-conditioned); (ii) the
+lexicographic maximum over the tied axes compares components to within it.
+1e-9 is the same tolerance already used for exact-tie handling in
+OWNS_TIE_TOL and EULER_TOL: ~7 orders above double-precision noise of the
+quantities compared, ~9 orders below any physical difference.
+"""
+
 # ---------------------------------------------------------------------------
 # MDF reference / targeting
 # ---------------------------------------------------------------------------

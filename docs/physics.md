@@ -36,6 +36,26 @@ over the **double coset** of the point group (crystal symmetry applied on *both*
 sides) — it is symmetry-invariant by construction (Grimmer / Brandon
 conventions). `boundaries.csv` reports the disorientation angle and axis.
 
+**Canonical axis.** The minimum angle is attained by several symmetry-equivalent
+candidates whose axes form one orbit under the point group and the grain-exchange
+inversion n → −n (48 axes for a generic cubic boundary), so the axis needs an explicit
+representative rule or it is decided by last-bit rounding noise (the same boundary
+could be written `[-4 -12 -1]` on one platform and `[-4 12 1]` on another). `axis_u/v/w`
+is the **lexicographically maximal axis of the tied candidates** (x, then y, then z of
+the unit axis in the crystal Cartesian frame; ties and candidate membership decided to
+`AXIS_CANON_TOL` = 1e-9). For the cubic point group this is exactly the **standard
+stereographic triangle `u ≥ v ≥ w ≥ 0`** (Σ3 → `[1 1 1]`, Σ5 → `[1 0 0]`, …, as in the
+CSL table); for every other point group it is a deterministic, documented orbit
+representative, not a conventional fundamental-zone triangle. The result is invariant
+under applying any symmetry operator to either grain and under swapping the grains.
+The angle, the CSL Σ label, the character angle ψ (which uses the separate physical
+minimal-angle map) and the boundary-plane indices do not depend on the representative.
+The integer indices and `axis_dev_deg` are those of the representative: for cubic they
+are equivalent for every representative (signed permutations of one triple, same
+deviation to ≲ 1e-10°), but for non-cubic lattices the
+12-index rationalisation box is not invariant under the point group, so the choice of
+representative can change both (it is now fixed, hence reproducible).
+
 **CSL Σ** assignment uses a built-in **cubic** coincidence-site-lattice table; a
 boundary is labelled ΣN when its disorientation lies within the **Brandon**
 window Δθ ≤ 15°/√Σ of an exact CSL rotation [Brandon 1966]. This is a
