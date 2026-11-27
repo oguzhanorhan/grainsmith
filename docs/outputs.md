@@ -438,7 +438,7 @@ provenance headers show the first 12 hex of each.
 
 ```bash
 grainsmith verify ./out          # 0 = OK, 1 = mismatch, 2 = cannot verify
-grainsmith verify ./out --strict --expect-version 1.1.1
+grainsmith verify ./out --strict --expect-version 1.2.0
 ```
 
 See the [user manual](manual.md) for the full check list.

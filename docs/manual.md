@@ -387,7 +387,7 @@ Each output records two SHA-256 digests:
   value.
 - **`provenance_sha256`** — of a payload that **contains the grainsmith version
   string** alongside `config_sha256`. It identifies *input + producer*, so an
-  output's claim to have been "produced with 1.1.1" is cryptographically bound
+  output's claim to have been "produced with 1.2.0" is cryptographically bound
   to its digest and cannot be edited after the fact without detection.
 
 Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
