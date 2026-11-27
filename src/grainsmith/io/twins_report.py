@@ -177,6 +177,38 @@ def summary_rows(res) -> list[tuple[str, str, object]]:
     return rows
 
 
+def _thin_and_junction_lines(r: dict, twins_cfg) -> list[str]:
+    """Thin-tip and triple-line sections (exact polytope engine only)."""
+    if r["engine"] != "polytope":
+        return [
+            "## Thin tips and triple lines",
+            "",
+            "Not available for the sample-based engine (they need exact polytope pieces); "
+            "areas of this run carry the plane-quadrature and Crofton uncertainty "
+            f"(Crofton S_V = {r.get('crofton_S_V_per_A', float('nan')):.5g} 1/A +- "
+            f"{r.get('crofton_se_per_A', float('nan')):.1e}, calibration factor kappa = "
+            f"{r.get('crofton_kappa', float('nan')):.4f}, {r.get('crofton_n_lines', 0)} lines).",
+            "",
+        ]
+    return [
+        "## Thin tips (diagnostic; wedge rule R1 "
+        + ("ON" if twins_cfg.wedge_rule.enabled else "OFF") + ")",
+        "",
+        f"Thin-tip area (local chord < {r['thin_lam']:.2f} A): {r['thin_thin_tip_share']:.4f} of the "
+        f"coherent area; sliver area (outside the delta = {r['thin_delta']:.1f} A / delta_int = "
+        f"{r['thin_delta_int']:.2f} A bands): {r['thin_sliver_share']:.4f}.",
+        "",
+        "## Triple lines",
+        "",
+        f"{r['junction_n_lines']:.0f} lines: J0 = {r['junction_J0']:.0f}, J1 = {r['junction_J1']:.0f}, "
+        f"J2 = {r['junction_J2']:.0f}, J3 = {r['junction_J3']:.0f} (Brandon-special boundaries "
+        f"per line, Sigma <= 29); CSL product rule: strict {r['junction_strict_violating']:.0f} of "
+        f"{r['junction_strict_testable']:.0f} testable lines violate, Brandon "
+        f"{r['junction_brandon_violating']:.0f} of {r['junction_brandon_testable']:.0f}.",
+        "",
+    ]
+
+
 def write_twins_report_md(res, twins_cfg, path: Path) -> None:
     """Human-readable twins report (what was built, the gates, the diagnostics)."""
     r = res.report
@@ -228,20 +260,18 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         f"* lamella mirror-layer separations: {r['n_lamella_separations']}; minimum s = "
         f"**{r['min_mirror_separation']}** (s_min = {twins_cfg.s_min}); below s_min: "
         f"**{r['n_separation_below_smin']}**",
-        f"* minimum coherent slab thickness: {r['min_coherent_slab_layers']:.3f} layers "
-        f"(m_min = {twins_cfg.m_min})",
+        f"* cut-plane layers at creation: minimum {r['creation_min_extent_layers']:.3f} "
+        f"(m_min = {twins_cfg.m_min}); pieces below m_min at creation: "
+        f"**{r['n_creation_below_mmin']}**",
+        f"* final slab thickness along coherent normals (diagnostic: an oblique later cut can "
+        f"thin a piece along an older plane normal): minimum {r['min_coherent_slab_layers']:.3f} "
+        f"layers, {100 * r['coherent_area_share_below_mmin_layers']:.1f} % of the coherent area "
+        f"below m_min",
         f"* same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "
         f"{r['identity_contacts']['inherited']} inherited, **{r['identity_contacts']['new_misfit']}** "
         f"new-misfit (identity gate: {twins_cfg.identity_gate})",
         f"* closure (relative): TRD volume {r['max_trd_volume_closure_rel']:.1e}, box volume "
         f"{r['box_volume_closure_rel']:.1e}, piece surface area {r['max_piece_area_closure_rel']:.1e}",
-        "",
-        "## Thin tips (diagnostic; wedge rule R1 "
-        + ("ON" if twins_cfg.wedge_rule.enabled else "OFF") + ")",
-        "",
-        f"Thin-tip area (local chord < {r['thin_lam']:.2f} A): {r['thin_thin_tip_share']:.4f} of the "
-        f"coherent area; sliver area (outside the delta = {r['thin_delta']:.1f} A / delta_int = "
-        f"{r['thin_delta_int']:.2f} A bands): {r['thin_sliver_share']:.4f}.",
         "",
         "## Self-join diagnostic (untwinned tessellation)",
         "",
@@ -252,14 +282,7 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         f"max {r['selfjoin_eps0_max']:.3f} A; predicted deleted-atom fraction "
         f"{r['selfjoin_f_del_pred']:.2e}.",
         "",
-        "## Triple lines",
-        "",
-        f"{r['junction_n_lines']:.0f} lines: J0 = {r['junction_J0']:.0f}, J1 = {r['junction_J1']:.0f}, "
-        f"J2 = {r['junction_J2']:.0f}, J3 = {r['junction_J3']:.0f} (Brandon-special boundaries "
-        f"per line, Sigma <= 29); CSL product rule: strict {r['junction_strict_violating']:.0f} of "
-        f"{r['junction_strict_testable']:.0f} testable lines violate, Brandon "
-        f"{r['junction_brandon_violating']:.0f} of {r['junction_brandon_testable']:.0f}.",
-        "",
+        *_thin_and_junction_lines(r, twins_cfg),
         "Full quantities: `" + twins_cfg.report_csv + "`; per-contact table: `"
         + twins_cfg.contacts_csv + "`.",
         "",

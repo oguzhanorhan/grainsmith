@@ -327,7 +327,7 @@ def test_e2e_methods_md(cu_run):
     res = cu_run
     text = (res.outdir / "METHODS.md").read_text(encoding="utf-8")
     # mentions exactly the methods used (string pins)
-    assert "random sequential adsorption" in text
+    assert "random sequential addition (RSA)" in text
     assert "Haar-uniformly" in text
     assert "Voronoi tessellation" in text
     assert "spglib" in text

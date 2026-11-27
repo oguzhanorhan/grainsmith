@@ -2626,7 +2626,7 @@ def run(config: RunConfig, jobs: int = 1,
                 crystals=crystals, phase_names=phase_names, tess=tess,
                 msd=msd, cutoff=cutoff, n_deleted=n_deleted,
                 sdot_res=sdot_res, mdf_res=mdf_res, gates=gates,
-                phase_achieved=phase_achieved))
+                phase_achieved=phase_achieved, twin_res=twin_res))
 
         if out.gnuplot.enabled:
             files.extend(write_gnuplot_bundle(

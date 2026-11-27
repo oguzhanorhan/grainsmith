@@ -382,9 +382,11 @@ class TwinEngine:
             specs = [(X.R, X.c, X.gen), (RT, X.c + 2 * mm[0] * d * n, X.gen + 1),
                      (X.R, X.c + 2 * (mm[1] - mm[0]) * d * n, X.gen)]
         pcs = []
+        ext_layers = []
         for i, (faces, (R, c, g)) in enumerate(zip(geoms, specs, strict=True)):
             Pc = Piece(self.next_pid + i, X.trd, R, c, g, faces)
             lo, hi = Pc.extent(n)
+            ext_layers.append((hi - lo) / d)
             if Pc.vol < self.P.min_piece_volume:
                 return None, "volume"
             if hi - lo < self.P.m_min * d - 1e-6:
@@ -435,7 +437,8 @@ class TwinEngine:
         info = dict(trd=X.trd, k=k, sign=sign, ms=list(ms), ups=list(ups), gen=X.gen,
                     n=n, qs=qs, cut_area=[poly_area(c) for c in cuts],
                     thick_layers=(ms[1] - ms[0]) if len(ms) == 2 else None,
-                    mirror_sep=(mirror_separation(ms, ups) if len(ms) == 2 else None))
+                    mirror_sep=(mirror_separation(ms, ups) if len(ms) == 2 else None),
+                    extent_layers=ext_layers, min_extent_layers=min(ext_layers))
         return Plan(X.pid, pcs, removed, added, dA_tot, dA_coh, dA_s9, info), ""
 
     def commit(self, plan: Plan) -> None:

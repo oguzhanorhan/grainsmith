@@ -65,6 +65,7 @@ def build_methods_md(
     mdf_res=None,
     gates=None,
     phase_achieved: np.ndarray | None = None,
+    twin_res=None,
 ) -> str:
     """Assemble the METHODS.md text (see the module docstring)."""
     from grainsmith.tessellation.single import SingleCrystalTessellation
@@ -173,7 +174,7 @@ def build_methods_md(
     # --- seeding ---
     if not single and not vox_import:
         seed_txt = ("Grain centres were placed by random sequential "
-                    f"adsorption with a minimum centre separation of "
+                    f"addition (RSA) with a minimum centre separation of "
                     f"{msd:.4g} Å")
         if config.grains.lloyd_iterations > 0:
             seed_txt += (f", followed by {config.grains.lloyd_iterations} "
@@ -434,6 +435,53 @@ def build_methods_md(
     else:
         fill_txt += " Overlap removal was disabled."
     paras.append(fill_txt)
+
+    # --- coherent twins ---
+    if twin_res is not None:
+        tw = config.twins
+        r = twin_res.report
+        a_cu = r["a_A"]
+        t3 = r["f3_target"]
+        tgt = ("the largest coherent fraction the constraints allow ('capacity')"
+               if isinstance(t3, str) else f"a target coherent fraction of {t3:g}")
+        eng = ("exact convex-polytope bookkeeping" if r["engine"] == "polytope" else
+               "sample-based bookkeeping with the envelope area calibrated by the "
+               f"Crofton estimator (S_V = 2 P_L, {r['crofton_n_lines']} seeded isotropic "
+               f"lines, step {r['crofton_step_A']:g} Å; calibration factor "
+               f"{r['crofton_kappa']:.3f})")
+        paras.append(
+            f"Every grain of the tessellation was treated as a twin-related domain "
+            f"(TRD) with its own FCC lattice (a = {a_cu:g} Å, d111 = {r['d111_A']:.4f} Å). "
+            f"Inside each TRD, coherent Σ3 lamellae were created by a multi-generation "
+            f"binary space partition by {{111}} planes of the lattice of the piece being cut "
+            f"(maximum generation {tw.max_generation}; mode '{tw.mode}'): a plane at a "
+            f"half-integer layer index (m + 1/2)·d111 cuts the piece, and the far side "
+            f"receives the mirror image of the lattice through the atomic layer next to the "
+            f"plane (a 180° rotation about the plane normal, exact for the "
+            f"centrosymmetric FCC lattice, with the lattice origin shifted by "
+            f"2·(m + u)·d111·n), so every cut plane is a perfect coherent twin. Variant "
+            f"({{111}} plane), layer indices and mirror parities were drawn from a "
+            f"dedicated random stream ('twins'; p_multi = {tw.p_multi:g}"
+            + (f", log-normal lamella thickness with median {tw.thickness.median_layers:g} "
+               f"layers and σ = {tw.thickness.sigma:g}" if tw.thickness is not None else "")
+            + f"); splits were accepted only if the coherent {{111}} Σ3 area fraction "
+            f"moved strictly closer to {tgt} (tolerance {tw.tolerance:g}), using "
+            f"{eng}. Every candidate had to pass the following gates: no same-"
+            f"orientation contact with a new misfit (identity gate '{tw.identity_gate}'), a "
+            f"full three-dimensional lattice-registry test of each coherent contact "
+            f"(in-plane and normal offsets), at least {tw.m_min} cut-plane layers per "
+            f"piece and a mirror-layer separation of at least {tw.s_min} for every "
+            f"lamella (s = 1 and s = 2 are intrinsic and extrinsic stacking faults), and a "
+            f"minimum piece volume of {tw.min_piece_volume_A3:g} Å³"
+            + (", and the local chord (wedge) rule" if tw.wedge_rule.enabled else "")
+            + f". The run produced {r['n_pieces']} pieces from {r['n_trd']} TRDs with a "
+            f"coherent Σ3 area fraction of {r['f3_coherent']:.4f} (strict Σ9 "
+            f"{r['strict_f9']:.4f}); {r['n_registry_failures']} of {r['n_coherent_contacts']} "
+            f"coherent contacts failed the re-measured registry test, the minimum mirror-"
+            f"layer separation was {r['min_mirror_separation']}, and the self-join "
+            f"diagnostic of the untwinned tessellation was '{r['selfjoin_level']}'. "
+            f"Gates G27–G32 report these quantities; the same seed reproduces the model "
+            f"bit-for-bit.")
 
     # --- doping ---
     if config.doping is not None:

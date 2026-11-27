@@ -1756,17 +1756,22 @@ def gate_g28_twin_registry(audit: dict, n_deleted_coherent: int | None) -> GateR
 
 def gate_g29_twin_thickness(audit: dict, s_min: int, m_min: int) -> GateResult:
     """G29 (hard): every lamella has mirror-layer separation s >= s_min (s = 1 is an
-    intrinsic and s = 2 an extrinsic stacking fault, not a twin) and every piece bounded
-    by a coherent plane has >= m_min cut-plane layers along its normal."""
+    intrinsic and s = 2 an extrinsic stacking fault, not a twin; re-measured on the FINAL
+    geometry) and every piece had >= m_min cut-plane layers along the normal of the plane that
+    created it (recorded at creation).  The final extent of a piece along an OLDER plane normal
+    can be smaller after an oblique cut (wedge tip): that is reported, not gated (it is the
+    thin-tip diagnostic that the optional wedge rule R1 limits)."""
     nbad = int(audit["n_separation_below_smin"])
+    ncre = int(audit["n_creation_below_mmin"])
     mn = audit["min_coherent_slab_layers"]
-    layers_ok = (mn != mn) or mn >= m_min - 1e-6          # NaN: no coherent contact
     sep = audit["min_mirror_separation"]
     return GateResult(
-        gate="G29", passed=(nbad == 0 and layers_ok), measured=sep,
+        gate="G29", passed=(nbad == 0 and ncre == 0), measured=sep,
         message=(f"{audit['n_lamella_separations']} lamella separation(s); minimum s = {sep} "
-                 f"(s_min {s_min}), {nbad} below s_min; minimum slab thickness "
-                 f"{mn:.3f} layers (m_min {m_min})"))
+                 f"(s_min {s_min}), {nbad} below s_min; {ncre} piece(s) below m_min={m_min} "
+                 f"layers at creation (minimum {audit['creation_min_extent_layers']:.3f}); final "
+                 f"minimum slab {mn:.3f} layers, area share below m_min "
+                 f"{audit['coherent_area_share_below_mmin_layers']:.3f} (diagnostic)"))
 
 
 def gate_g30_twin_identity(audit: dict) -> GateResult:

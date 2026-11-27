@@ -75,6 +75,10 @@ def disorientation_angles(
     cand = quat_mul_batch(m[:, None, :], sym[None, :, :])   # (M, Nsym, 4)
     w_max = np.max(np.abs(cand[..., 0]), axis=1)
     return 2.0 * np.degrees(np.arccos(np.clip(w_max, 0.0, 1.0)))
+NEAR_IDENTITY_DEG: float = 1.0e-4
+"""Disorientation angles below this (deg) are the identity: ~4 orders above the rounding
+noise of arccos near w = 1 (~3e-6 deg) and ~2 orders below the smallest physical
+misorientation grainsmith resolves (LAGB threshold is degrees)."""
 
 
 @dataclass
@@ -132,8 +136,13 @@ def disorientation(
     # The ANGLE is taken from the argmin candidate exactly as before, so it
     # is bit-identical to every earlier release.
     axis, angle = quat_to_axis_angle(best_q)
-    if angle == 0.0:                       # identity: no axis (z-hat by convention)
-        return Disorientation(angle_deg=angle, axis_crystal=axis)
+    if angle < NEAR_IDENTITY_DEG:          # identity: no axis (z-hat by convention)
+        # Two orientations that differ by a symmetry operation (identical lattices,
+        # e.g. the twin of a twin of a twin about the same {111}) multiply to
+        # an identity quaternion only up to ~1e-16 in w, i.e. a rounded angle of
+        # ~1e-6 deg, not 0: without this threshold such a pair reached
+        # _canonical_axis with zero-length candidate axes (NaN).
+        return Disorientation(angle_deg=0.0, axis_crystal=np.array([0.0, 0.0, 1.0]))
 
     return Disorientation(
         angle_deg=angle,

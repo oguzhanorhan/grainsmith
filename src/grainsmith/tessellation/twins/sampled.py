@@ -459,7 +459,7 @@ class SampledEngine(TwinEngine):
                 continue                                           # perfect
             same = ta == tb
             ident_par = same and bool(xtal.pair_flags(self.R_parent[ta][None], np.asarray(Ra)[None])[2][0])
-            if (env[e] and same and ident_par
+            if (env[first[gi]] and same and ident_par
                     and xtal.offset_in_lattice(Ra, cb - ca, self.P.a)):
                 continue                                           # inherited
             return "identity"
@@ -588,6 +588,10 @@ class SampledEngine(TwinEngine):
                         qs=list(qs), cut_area=pl_.cut_area,
                         thick_layers=(ms[1] - ms[0]) if len(ms) == 2 else None,
                         mirror_sep=(mirror_separation(ms, ups) if len(ms) == 2 else None))
+        lo_x, hi_x = X.extent(n)
+        edges = [lo_x, *[float(q) for q in qs], hi_x]
+        ext = [(edges[i + 1] - edges[i]) / d for i in range(nc)]
+        pl_.info.update(extent_layers=ext, min_extent_layers=min(ext))
         return pl_, ""
 
     def _stack_ok_samples(self, u, a_new, b_new, coh_u, new_recs, look) -> bool:
@@ -816,6 +820,8 @@ class SampledEngine(TwinEngine):
         A, Ac, A9 = self.recompute_areas()
         return dict(
             n_coherent_contacts=n_coh, n_registry_failures=nfail,
+            **diagnostics.creation_thickness(self),
+            coherent_area_share_below_mmin_layers=float("nan"),
             min_coherent_slab_layers=(min_layers if n_coh else float("nan")),
             n_lamella_separations=len(seps), min_mirror_separation=(min(seps) if seps else -1),
             n_separation_below_smin=int(sum(1 for s in seps if s < self.P.s_min)),

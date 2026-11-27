@@ -286,12 +286,24 @@ def junction_stats(eng: TwinEngine, tl: dict) -> dict:
 # ---------------------------------------------------------------------------
 # independent audit of the finished geometry
 # ---------------------------------------------------------------------------
+def creation_thickness(eng) -> dict:
+    """m_min as ENFORCED: every piece has >= m_min cut-plane layers along the normal of the
+    plane that created it, at creation (recorded per split).  A later OBLIQUE cut of a piece
+    can reduce its extent along an older plane normal (a wedge tip); that final-geometry
+    quantity is reported separately (``min_coherent_slab_layers``, area share below m_min,
+    and the thin-tip diagnostic) and is what the optional wedge rule R1 limits."""
+    ext = [s["min_extent_layers"] for s in eng.splits if "min_extent_layers" in s]
+    return dict(creation_min_extent_layers=(min(ext) if ext else float("nan")),
+                n_creation_below_mmin=int(sum(1 for x in ext if x < eng.P.m_min - 1e-6)))
+
+
 def audit(eng: TwinEngine) -> dict:
     """Re-measure the gate quantities from the final pieces/contacts."""
     fcc = eng.fcc
     d = fcc.d111
     n_coh = n_reg_fail = 0
     min_layers = float("inf")
+    coh_area = below_area = 0.0
     for c in eng.contacts.values():
         if not (c.s3 and xtal.plane_dev_from_111_deg(eng.pieces[c.a].R, c.n) <= xtal.COHERENT_TOL_DEG
                 and xtal.plane_dev_from_111_deg(eng.pieces[c.b].R, c.n) <= xtal.COHERENT_TOL_DEG):
@@ -307,7 +319,11 @@ def audit(eng: TwinEngine) -> dict:
             n_reg_fail += 1
         lo_a, hi_a = pa.extent(c.n)
         lo_b, hi_b = pb.extent(c.n)
-        min_layers = min(min_layers, (hi_a - lo_a) / d, (hi_b - lo_b) / d)
+        side = min((hi_a - lo_a) / d, (hi_b - lo_b) / d)
+        min_layers = min(min_layers, side)
+        coh_area += c.area
+        if side < eng.P.m_min - 1e-6:
+            below_area += c.area
     seps = []
     for pid in eng.pieces:
         seps.extend(eng.piece_separations(eng._plane_records(pid, None, set(), [])))
@@ -338,7 +354,9 @@ def audit(eng: TwinEngine) -> dict:
     A, Ac, A9 = eng.recompute_areas()
     return dict(
         n_coherent_contacts=n_coh, n_registry_failures=n_reg_fail,
+        **creation_thickness(eng),
         min_coherent_slab_layers=(min_layers if n_coh else float("nan")),
+        coherent_area_share_below_mmin_layers=(below_area / coh_area if coh_area else 0.0),
         n_lamella_separations=len(seps), min_mirror_separation=(min(seps) if seps else -1),
         n_separation_below_smin=int(sum(1 for s in seps if s < eng.P.s_min)),
         identity_contacts=classes, identity_area_A2=area,
