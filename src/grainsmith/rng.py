@@ -22,9 +22,14 @@ import numpy as np
 # unchanged so earlier configs reproduce their earlier outputs exactly.
 # "doping" (per-grain dopant-insertion sampling) was appended last on the
 # same basis: the first six children are unchanged by its addition.
+# "twins" (coherent-twin / twin-related-domain construction, ``twins:``
+# config block) was appended after "doping" on the same basis: the first
+# seven children, and therefore every existing config's output, are
+# bit-identical with and without its addition (SeedSequence.spawn(n)
+# derives child k from the spawn counter k only, not from n).
 STAGE_NAMES: tuple[str, ...] = (
     "seeding", "orientation", "fields", "occupancy", "sizes", "mdf",
-    "doping",
+    "doping", "twins",
 )
 
 
@@ -57,6 +62,11 @@ class RNGBundle:
     doping_ss : np.random.SeedSequence
         Parent SeedSequence for per-grain doping streams (see
         ``doping_streams``).
+    twins : np.random.Generator
+        PCG64 stream for the coherent-twin construction (variant, plane,
+        mirror-parity and lamella-thickness draws, twinned-TRD selection,
+        Crofton line design).  Never consumed by a config without a
+        ``twins:`` block.
     """
 
     seed: int
@@ -69,6 +79,7 @@ class RNGBundle:
     occupancy_ss: np.random.SeedSequence = None  # type: ignore[assignment]
     doping: np.random.Generator = None       # type: ignore[assignment]
     doping_ss: np.random.SeedSequence = None  # type: ignore[assignment]
+    twins: np.random.Generator = None        # type: ignore[assignment]
 
     def occupancy_streams(self, n: int) -> list[np.random.Generator]:
         """Per-grain independent occupancy streams (parallel fill, §6.8/§13).
