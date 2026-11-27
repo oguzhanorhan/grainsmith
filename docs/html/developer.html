@@ -274,7 +274,7 @@ config = resolve_config(raw)     # runs the full pydantic validation + resolutio
 <code>ConfigError</code> on an invalid config — this is gate <strong>G1</strong>.</p>
 <h2 id="3-data-object-contracts">3. Data-object contracts</h2>
 <h3 id="runresult"><code>RunResult</code></h3>
-<p>The single return value of <code>run()</code>. All 18 fields (<code>pipeline.RunResult</code>):</p>
+<p>The single return value of <code>run()</code>. All 19 fields (<code>pipeline.RunResult</code>):</p>
 <table>
 <thead>
 <tr>
@@ -373,6 +373,11 @@ config = resolve_config(raw)     # runs the full pydantic validation + resolutio
 <td><code>provenance</code></td>
 <td><code>io.common.Provenance \| None</code></td>
 <td>full config and producer-bound digests, seed and timestamp</td>
+</tr>
+<tr>
+<td><code>twins</code></td>
+<td><code>tessellation.twins.result.TwinResult \| None</code></td>
+<td>coherent-twin build record (<code>twins:</code> runs): piece/contact tables, diagnostics <code>report</code></td>
 </tr>
 </tbody>
 </table>

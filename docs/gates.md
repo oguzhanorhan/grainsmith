@@ -1,4 +1,4 @@
-# grainsmith QA gates (G1–G26)
+# grainsmith QA gates (G1–G32)
 
 QA gates are the **user interface of the physics constraints**: every gate is a
 construction-time check that either *raises* (hard) or *records a WARN row*
@@ -16,7 +16,7 @@ shipped defaults; thresholds set per-run via the config are noted.
 
 | gate | check | kind | threshold (constant / field) |
 |---|---|---|---|
-| G1 | config schema + 29 cross-field rules | hard | pydantic `extra='forbid'` + `config/resolve.py` |
+| G1 | config schema + 29 cross-field rules (+ 5 twins rules 31–35 with a `twins:` block) | hard | pydantic `extra='forbid'` + `config/resolve.py` |
 | G2 | spglib symmetry round-trip of the expanded crystal | hard | ITA number must round-trip (`symprec`) |
 | G3 | tessellation volume sum = box volume | hard | flat: `VOL_REL_TOL = 1e-6`; voxel: 1 surface voxel layer |
 | G4 | per-cell Euler characteristic V−E+F = 2 | hard | exact (combinatorial) |
@@ -42,6 +42,12 @@ shipped defaults; thresholds set per-run via the config are noted.
 | G24 | final (post-warp) per-grain volume fidelity vs. SDOT targets | warn | `WARP_VOLUME_G24_TOL = 0.10` |
 | G25 | texture-component fidelity: configured weight vs. realised count/volume fraction, sampler-term and annealer-term TV, by `component_weight_basis` (`odf_components` only) | diagnostic (never trips) | n/a — informational, no threshold |
 | G26 | atomistic ODF-weighting discretisation floor: tessellation-volume weight vs. atom-count weight | diagnostic (never trips) | n/a — informational, no threshold |
+| G27 | twin geometry closure: TRD volume, box volume, per-piece surface area (`twins:`, polytope path) | hard | `TWIN_CLOSURE_TOL = 1e-9` (relative) |
+| G28 | coherent-twin registry: every coherent {111} contact is a perfect 3-D twin; no atom deleted across a purely coherent boundary | hard | exact (0 failures, 0 atoms) |
+| G29 | lamella thickness: mirror-layer separation s ≥ `s_min`, cut-plane layers ≥ `m_min` at creation | hard | `twins.s_min = 3`, `twins.m_min = 3` |
+| G30 | same-orientation contacts create no new misfit (perfect or inherited only) | hard | exact (0 new-misfit contacts) |
+| G31 | achieved vs target for every twin target (f3, f9) and the capacity report | warn | `twins.tolerance` (default `2e-3`) |
+| G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume |
 
 `d_nn` = ideal-crystal nearest-neighbour distance.
 
@@ -50,10 +56,17 @@ shipped defaults; thresholds set per-run via the config are noted.
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
 a misspelt key is an error, not a silent no-op. Beyond single-field validation,
-`config/resolve.py` applies 29 numbered cross-field rules (e.g. *exactly one of
+`config/resolve.py` applies 29 numbered cross-field rules (Rules 1–29; e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
 cubic point group*; SDOT feasibility — smallest target volume above the
-floor).
+floor). A config with a `twins:` block is additionally checked by Rules 31–35
+(Rule 30 is reserved): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
+site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
+`voxel_import`, curved envelopes need scikit-image and exclude the wedge rule; 33 no
+`mdf_target`, no doping; 34 a lamella must fit inside the mean grain (error) and the
+median thickness should (warning); 35 `f9_target` needs `p_multi > 0` and
+`max_generation ≥ 2`, `f3 + f9 ≤ 1`, and a warning if `f3_target` exceeds the estimated
+capacity.
 **Trips when.** Unknown key, wrong type, out-of-range value, or a violated
 cross-field rule. **What to do.** Read the message — it names the field/rule and
 the offending value. Cross-reference `docs/config_reference.md` for the field's
@@ -815,3 +828,73 @@ grain size (fewer, larger grains at fixed box volume, or a larger box at
 fixed grain count) is the only lever that shrinks it; no config knob
 tightens the floor itself, since it is a property of how many atoms
 represent one grain, not of any targeting or annealing setting.
+
+
+## G27 — Twin geometry closure (hard; `twins:` runs, polytope path)
+
+**Checks.** The twin pieces are exact convex polytopes: Σ piece volumes of every TRD equals
+the TRD volume, Σ over TRDs equals the box volume, and the contact (grain-boundary)
+areas touching a piece sum to its surface area, re-measured against
+`scipy.spatial.ConvexHull`. **Trips when** any relative closure error exceeds
+`TWIN_CLOSURE_TOL = 1e-9` (typical values are 1e-15). **What to do.** A trip is an internal
+error (polygon clipping), not a configuration problem — report it with the seed. The
+sample-based engine (curved envelopes) has no exact closure: G27 is recorded as n/a and the
+quadrature/Crofton uncertainty is reported in `twins_report.md`.
+
+## G28 — Coherent-twin registry (hard; `twins:` runs)
+
+**Checks.** Every contact between strict-Σ3 pieces whose plane is {111} in both lattices
+is re-tested from the final orientations and origins: the plane sits at a half-integer layer of both
+lattices (1-D) **and** lattice b is the mirror image of lattice a through the adjacent layer plane
+up to an FCC lattice vector and a cubic symmetry (3-D: in-plane and normal offsets — the 1-D
+test alone misses in-plane offsets, which put atoms on top of each other across the plane).
+Atomistically, no atom may be deleted by overlap removal across a boundary that is
+purely coherent. **Trips when** any coherent contact fails or any such atom is deleted.
+**What to do.** Internal error; report with the seed.
+
+## G29 — Lamella thickness (hard; `twins:` runs)
+
+**Checks.** (i) Every pair of parallel coherent planes bounding one piece has mirror-layer
+separation s ≥ `s_min` (s = 1 is an intrinsic and s = 2 an extrinsic stacking fault of the
+surrounding crystal, not a twin lamella; the rule is structural — in Cu01 EAM
+E(s) = 2γ_T within 2e-3 relative at s = 1 and 6e-5 at s = 2, so energy is *not* the basis),
+re-measured on the final geometry. (ii) Every piece had ≥ `m_min` {111} cut-plane layers along
+the normal of the plane that created it (recorded at creation). The final extent of a piece along
+an OLDER plane normal can be smaller after an oblique cut (a wedge tip): it is reported
+(`min_coherent_slab_layers`, area share below `m_min`, thin-tip share) but not gated; the optional
+wedge rule `twins.wedge_rule` limits it. **Trips when** a lamella has s < `s_min` or a piece
+violates `m_min` at creation. **What to do.** Internal error; report with the seed.
+
+## G30 — Same-orientation contacts (hard; `twins:` runs)
+
+**Checks.** A contact between two pieces of the same orientation is either **perfect** (the
+translation between their lattices is a lattice vector: one continuous crystal) or
+**inherited** (`identity_gate: lattice_inherit`: same orientation as the parent TRD, same
+TRD, face descends from a TRD/own-image face and the lattice offset is a lattice vector, so
+the misfit equals the pre-existing self-join misfit ε0 of the untwinned periodic box).
+Anything else is a NEW rigid-translation boundary. **Trips when** such a contact exists.
+`identity_gate: reject` refuses every identity contact (and freezes TRDs that touch their
+own periodic image).
+
+## G31 — Twin-target fidelity (warn-only; `twins:` runs)
+
+Reports the achieved coherent f3 (and strict f9) against each configured target and the stop
+reason (`tolerance`, `streak`, `creep`, `max_candidates`, `no_piece`); `f3_target: capacity` reports
+the reached capacity and the capacity pre-check `f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min,
+η = 0.41 (CPC-revision size/geometry benchmarks). The message carries `WARN` when a target
+is missed by more than `twins.tolerance`. **What to do.** Raise `twins.max_generation`,
+lower `twins.thickness.median_layers`, use `identity_gate: lattice_inherit`, or accept the
+reported capacity.
+
+## G32 — Self-join level (warn-only; `twins:` runs)
+
+A grain that touches its own periodic image is joined to itself across the face by a box
+vector; its lattice is generally not periodic with the box, so the join is a rigid-translation
+boundary of misfit ε0 = s − (nearest lattice vector), |ε0| ≤ a/2. This exists in the untwinned
+model too (twinning can only inherit it). Levels: **OK** (no self-touching TRD), **INFO**
+(own-image area share ≤ 2e-3 = the f3 stop tolerance), **WARN** (> 2e-3), **SEVERE** (WARN and the
+self-touching TRDs hold ≥ 50 % of the volume). A self-join face deletes ≈ 0.089 atoms/Å²
+(same as a random HAGB). `summary.csv` carries `selfjoin_*` (counts, volume/area share,
+area-weighted ε0 and its normal/in-plane parts, predicted deleted-atom fraction).
+**What to do.** Use more or smaller grains (the effect falls as 0.36 / 0.14 / 0.012 / 0.0001 of
+the boundary area for N = 2 / 4 / 10 / 30 TRDs).

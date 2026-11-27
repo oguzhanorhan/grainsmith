@@ -29,6 +29,9 @@ rest are fixed.
 | `gb_curvature.csv` | report | fixed | `analysis.gb_curvature` |
 | `doping.csv` | report | fixed | `doping.dopants` non-empty |
 | `doping_profile.csv` | report | fixed | `doping.dopants` non-empty |
+| `twins_report.csv` | report | `twins.report_csv` | `twins:` block present |
+| `twins_report.md` | report | `twins.report_md` | `twins:` block present |
+| `twins_contacts.csv` | report | `twins.contacts_csv` | `twins:` block present |
 | `seeds.dat`, `edges.dat` / `gb_points.dat`, `box.dat`, `view.plt` | viz | fixed | `output.gnuplot.enabled` (default on) |
 | `curvature_hist.plt` | viz | fixed | `analysis.gb_curvature` + gnuplot enabled |
 | `doping_profile.plt` | viz | fixed | doping non-empty + gnuplot enabled |
@@ -89,6 +92,38 @@ convention (OVITO/ASE-readable).
 | `H_mean_invA`, `H_std_invA`, `H_abs_mean_invA` | area-weighted mean/std/mean-|H| local mean curvature (1/Å); `analysis.gb_curvature` only |
 | `K_mean_invA2`, `K_std_invA2` | area-weighted mean/std local Gaussian curvature (1/Å²); `analysis.gb_curvature` only |
 | `curv_n_samples` | number of retained (non-degenerate) local curvature samples for this boundary; `analysis.gb_curvature` only |
+
+**Coherent-twin columns** (`twins:` runs only; a run without the block writes
+exactly the columns above). `grains.csv` gains, after the standard columns:
+
+| column | meaning |
+|---|---|
+| `parent_envelope_id` | id of the twin-related domain (TRD, the grain of the underlying tessellation) the piece was cut from |
+| `generation` | twin generation: 0 = parent orientation, +1 per mirror operation |
+| `bsp_depth` | number of {111} cuts on the piece's path from its TRD |
+| `twin_role` | `root` (untouched TRD), `near` / `twin` / `far` (position in the creating operation; `far` has the parent orientation again) |
+| `twin_plane_hkl` | {111} family of the creating plane in the piece's own crystal frame (`111`, `-111`, `1-11`, `11-1`); empty for roots |
+| `twin_plane_nx/ny/nz` | lab-frame unit normal of the creating plane (0 for roots) |
+| `lamella_layers` | cut-plane layers of the lamella this piece is (`twin` role), else -1 |
+| `mirror_separation` | mirror-layer separation s of that lamella, else -1 |
+
+For a twin piece `seed_x/y/z` is its **lattice origin** c (atom = c + R·lattice),
+not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.
+`boundaries.csv` gains: `coherent` (every contact of the pair is a coherent
+{111} twin), `coherent_area_A2`, `boundary_type` (type of the pair's largest contact:
+`coherent_twin` | `incoherent_S3` | `S9` | `S27a` | `S27b` | `own_image` | `random` |
+`identity_perfect` | `identity_inherited` | `identity_new_misfit`) and `sigma_exact`
+(strict Σ: within 1e-6° of the EXACT CSL rotation — Σ9 uses arccos(7/9) = 38.9424° —
+`3` | `9` | `27a` | `27b` | empty; `csl_sigma` keeps the Brandon assignment).
+
+**`twins_report.csv` / `twins_report.md`** — every diagnostic of the construction: targets
+vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
+re-measurements behind G27–G30, thin-tip share, self-join diagnostic, triple lines
+(J0–J3 and the CSL product-rule check); the CSV is long-format
+(`quantity, subkey, value`), the Markdown is the human-readable version.
+**`twins_contacts.csv`** — one row per grain-boundary contact (exact polygon patch on the
+polytope path; plane/envelope sample group on the sample path): piece ids, area,
+normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations.
 
 **`vertices.csv`** (flat and power/Laguerre geometry only) — Voronoi vertices
 (legacy `dump.dat` parity): vertex coordinates and the grains meeting there.
@@ -379,7 +414,7 @@ At verbosity 3 the pipeline dumps extra per-run diagnostics into
   then the two full-length (64-hex) digests and the payload schema id:
 
   ```
-  # grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+  # grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
   # config_sha256 = <64 hex>
   # provenance_sha256 = <64 hex>
   # provenance_payload_schema = grainsmith-provenance/v1

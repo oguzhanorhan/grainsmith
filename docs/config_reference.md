@@ -29,6 +29,7 @@ Top-level configuration model — the root of every grainsmith YAML file.
 | `orientation` | [OrientationConfig](#orientationconfig) | (sub-block defaults) | — | Grain-orientation assignment scheme and parameters. |
 | `boundaries` | [BoundariesConfig](#boundariesconfig) | (sub-block defaults) | — | Grain-boundary geometry (flat or curved) and overlap removal. |
 | `doping` | [DopingConfig](#dopingconfig) \| null | `None` | — | Optional dopant insertion: GB-segregated substitutional and interstitial dopants, applied deterministically after overlap removal. Writes doping.csv; gates G17 (warn) and G18 (hard). Single-phase configs only. |
+| `twins` | [TwinsConfig](#twinsconfig) \| null | `None` | — | Optional coherent-twin (H+) generator: every grain becomes a twin-related domain cut into {111} Sigma3 lamellae. Writes twins_report.csv/.md; gates G27-G32. Single-phase FCC centrosymmetric crystals, fully periodic orthogonal box. Absent from resolved_config.yaml when not configured. |
 | `analysis` | [AnalysisConfig](#analysisconfig) | (sub-block defaults) | — | Post-generation analysis options (voxel grid, GB character, CSL). |
 | `output` | [OutputConfig](#outputconfig) | (sub-block defaults) | — | Output directory and per-format file settings. |
 
@@ -441,6 +442,111 @@ GB-segregation control for one dopant.
 | `enabled` | bool | `False` | — | Enable preferential placement in a shell around grain boundaries. Disabled (default): uniform placement over the grain interior. |
 | `shell_width` | float | `5.0` | > 0.0 | Shell half-thickness in Å: a site with distance-to-GB ≤ shell_width belongs to the GB shell (distance via Tessellation.margin). |
 | `enrichment` | float | `1.0` | > 0.0 | Target enrichment E = c_shell / c_bulk. 1.0 means no preference; large E concentrates dopants at boundaries. Infeasible combinations (required shell probability > 1) raise ConfigError at placement time. |
+
+## TwinsConfig
+
+<a id="twinsconfig"></a>
+
+Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
+
+**Config path:** `twins`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `mode` | one of: 'lamella' \| 'bsp' | `'lamella'` | — | 'lamella': two parallel planes per operation (X \| T \| X'); 'bsp': one plane per operation (X \| T). |
+| `f3_target` | float \| one of: 'capacity' | **required** | — | Target COHERENT {111} Sigma3 area fraction of the grain-boundary network (coherent twin area / all boundary area), or 'capacity' to build the largest fraction the constraints allow and report it. Coherent, not strict-Sigma3: strict counts twin-related own-image faces that are not {111}. |
+| `f9_target` | float \| null | `None` | > 0.0, < 1.0 | Optional second target: strict Sigma9 area fraction (two-target acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10. |
+| `tolerance` | float | `0.002` | > 0.0 | Stop tolerance on \|f3 - target\| (and \|f9 - target\|). |
+| `max_generation` | int | `2` | ≥ 1, ≤ 6 | Maximum twin generation G (twin-of-twin depth). |
+| `p_multi` | float | `0.5` | ≥ 0.0, ≤ 1.0 | Probability that a piece created by a twin operation on variant k is cut next by a DIFFERENT {111} variant (non-parallel plane -> Sigma9-producing crossing) instead of the same one. |
+| `twinned_fraction` | float | `1.0` | > 0.0, ≤ 1.0 | Fraction phi of TRDs allowed to carry twins; with phi < 1 each eligible TRD receives one forced first lamella. |
+| `thickness` | [TwinThicknessConfig](#twinthicknessconfig) \| null | `None` | — | Log-normal lamella thickness law; null = uniform admissible window. |
+| `m_min` | int | `3` | ≥ 3 | Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3). |
+| `s_min` | int | `3` | ≥ 3 | Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin. |
+| `min_piece_volume_A3` | float | `300.0` | > 0.0 | Smallest admissible piece volume (A^3). |
+| `identity_gate` | one of: 'lattice_inherit' \| 'reject' | `'lattice_inherit'` | — | Same-orientation contacts: 'lattice_inherit' accepts them only if perfect (translation is a lattice vector) or inherited (same orientation as the parent TRD, same TRD, lattice-vector offset: the misfit equals the pre-existing self-join misfit eps0); 'reject' refuses every identity contact (freezes TRDs that touch their own periodic image). |
+| `wedge_rule` | [TwinWedgeConfig](#twinwedgeconfig) | (sub-block defaults) | — | Optional local chord rule R1 (default off). |
+| `crofton` | [TwinCroftonConfig](#twincroftonconfig) | (sub-block defaults) | — | Crofton area estimator (non-polytope envelopes only). |
+| `budget` | [TwinBudgetConfig](#twinbudgetconfig) | (sub-block defaults) | — | Iteration budgets (no wall-clock cap). |
+| `sample` | [TwinSampleConfig](#twinsampleconfig) | (sub-block defaults) | — | Sample-based engine parameters (non-convex envelopes). |
+| `report_csv` | str | `'twins_report.csv'` | — | Filename of the per-contact/diagnostics CSV report. |
+| `report_md` | str | `'twins_report.md'` | — | Filename of the human-readable twins report. |
+| `contacts_csv` | str | `'twins_contacts.csv'` | — | Filename of the per-contact table (one row per exact boundary patch). |
+
+## TwinThicknessConfig
+
+<a id="twinthicknessconfig"></a>
+
+Log-normal lamella-thickness law (cut-plane layers).
+
+**Config path:** `twins.thickness`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `median_layers` | float | **required** | ≥ 3.0 | Median lamella thickness in {111} cut-plane layers (d111 each); the drawn thickness is max(m_min, round(median * exp(sigma * Z))), Z ~ N(0,1) — a thickness below m_min layers is never produced. |
+| `sigma` | float | `0.5` | ≥ 0.0 | Log-normal shape parameter (std of ln thickness). |
+
+## TwinWedgeConfig
+
+<a id="twinwedgeconfig"></a>
+
+Optional local chord ('wedge') rule R1.
+
+**Config path:** `twins.wedge_rule`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `enabled` | bool | `False` | — | Reject a split whose new coherent contact sides carry more than 'sliver_atoms' atoms of area where the local chord of an adjacent piece is below lam_layers * d111 outside the exemption bands. OFF by default; the thin-tip area share is reported either way. |
+| `delta_A` | float | `3.2` | > 0.0 | Exemption band (A) next to the terminating TRD-TRD envelope surface (random-HAGB core half-width; relaxed 180 A Cu models: median 3.1-3.2 A). |
+| `delta_int_A` | float \| null | `None` | > 0.0 | Exemption band (A) next to an internal terminating twin plane; null = d111 of the crystal. |
+| `lam_layers` | int \| null | `None` | ≥ 1 | Minimum local chord in {111} layers; null = m_min. |
+| `sliver_atoms` | float | `1.0` | ≥ 0.0 | Tolerated sliver area per contact side, in units of the area per atom of a {111} layer, sqrt(3)/2 d_nn^2. |
+
+## TwinCroftonConfig
+
+<a id="twincroftonconfig"></a>
+
+Crofton line design used to estimate the boundary area of non-polytope envelopes.
+
+**Config path:** `twins.crofton`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `n_lines` | int | `16000` | ≥ 100 | Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark). |
+| `step_A` | float | `0.5` | > 0.0 | Sampling step (A) along each line; step bias <= 0.4 % at 0.5 A. |
+| `length_factor` | float | `2.0` | > 0.0 | Line length = length_factor * max(box length). |
+
+## TwinBudgetConfig
+
+<a id="twinbudgetconfig"></a>
+
+Iteration budgets. There is deliberately NO wall-clock cap: a clock would make the result depend on machine load and break same-seed -> bit-identical-model.
+
+**Config path:** `twins.budget`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `max_candidates` | int | `200000` | ≥ 1 | Hard cap on proposed splits (stop reason 'max_candidates'). |
+| `reject_streak_base` | int | `400` | ≥ 1 | Stop after max(base, per_piece * n_pieces) consecutive rejections. |
+| `reject_streak_per_piece` | float | `10.0` | ≥ 0.0 | Per-piece term of the reject-streak limit. |
+| `creep_window` | int | `200` | ≥ 1 | Stop ('creep') if the last creep_window accepted splits improved the target distance by less than creep_min_gain. |
+| `creep_min_gain` | float | `0.005` | ≥ 0.0 | Minimum distance improvement over the creep window. |
+| `forced_tries` | int | `400` | ≥ 1 | Attempts per twinned TRD to place its forced first lamella (twinned_fraction < 1 only). |
+
+## TwinSampleConfig
+
+<a id="twinsampleconfig"></a>
+
+Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries).
+
+**Config path:** `twins.sample`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `h_plane_A` | float | `2.0` | > 0.0 | Grid spacing (A) of the twin-plane area quadrature. |
+| `h_mesh_A` | float | `2.0` | > 0.0 | Marching-cubes spacing (A) of the envelope surface (needs scikit-image). |
+| `max_edge_A` | float | `4.0` | > 0.0 | Maximum edge (A) of the envelope surface samples. |
+| `min_area_A2` | float | `10.0` | ≥ 0.0 | Smallest contact area (A^2) that counts in a gate decision. |
 
 ## AnalysisConfig
 

@@ -773,6 +773,78 @@ thumb in `docs/gates.md` §G17). Gate **G18** independently re-verifies every
 interstitial dopant's `min_distance` on the final structure (G7-style fresh
 PBC neighbour query) and hard-fails on any violation.
 
+## 10. Coherent twins (H+): twin-related domains, {111} lamellae, Σ3ⁿ
+
+**What is built (`twins:`).** Every grain of the configured tessellation is a *twin-related
+domain* (TRD): the region grown from one nucleus, with one parent lattice (orientation R, lattice
+origin c = its seed). Inside a TRD, annealing twins are created by a multi-generation binary
+space partition (BSP) by {111} planes of the lattice of the piece being cut. The TRD boundary
+stays a random HAGB (Voronoi ↔ nucleation + growth); the cut planes are coherent Σ3 interfaces.
+
+**Why the mirror is a 180° rotation.** FCC is centrosymmetric, so a mirror through a close-packed
+layer and a rotation by 180° about the layer normal generate the same twin lattice:
+`R_twin = R·Rot180(v)`, `c_twin = c + 2(m+u)·d111·n`, with `n = R v`, `v` one of the four ⟨111⟩,
+`d111 = a/√3`. A piece with lattice (R, c) is cut at `n·(x − c) = (m + ½) d111` — a *half-integer*
+layer index, so the plane never contains an atom; the far side receives the mirror image through
+the adjacent atomic layer `m + u` (parity u ∈ {0,1}). Both parities give a perfect twin but their
+origins differ by `2 d111 n`, which matters for the registry of other planes — the parity is drawn
+and the gates decide. `lamella` mode cuts with two planes (X | T | X′, X′ = parent orientation with
+origin `c + 2(m₂−m₁) d111 n`); `bsp` mode with one.
+
+**Gates (all mandatory unless stated).**
+
+1. *Identity* — a contact between pieces of the same orientation is accepted only if **perfect**
+   (the translation between the lattices is a lattice vector) or, with `identity_gate:
+   lattice_inherit`, **inherited** (same orientation as the parent TRD, same TRD, face descends
+   from a TRD/own-image face and the lattice offset is a lattice vector; its misfit equals the
+   pre-existing self-join misfit ε0 of the untwinned periodic box, so no new defect type is
+   created). `reject` refuses every identity contact and freezes TRDs that touch their own
+   periodic image.
+2. *Registry (3-D)* — every new strict-Σ3 contact with a {111} plane in both lattices must have
+   the plane at a half-integer layer of both lattices **and** lattice b = mirror image of lattice a
+   through the adjacent layer plane up to a FCC vector and a cubic symmetry. The 1-D layer test
+   alone passes in-plane lattice offsets that put atoms on top of each other at d111 across the
+   plane.
+3. *Thickness* — `m_min ≥ 3` cut-plane layers per piece at creation and mirror-layer separation
+   `s ≥ s_min ≥ 3` of every lamella: s = 1 is an intrinsic and s = 2 an extrinsic stacking fault of
+   the surrounding crystal (the two sides are the same crystal), not a twin lamella. The rule is
+   structural, not energetic: with the Mishin Cu EAM potential (`Cu01.eam.alloy` = EAM1,
+   γ_T = 22.2, γ_ISF = 44.4 mJ/m², Mishin et al. 2001 Table V) the energy of a lamella is 2γ_T
+   to 2×10⁻³ (s = 1) and 6×10⁻⁵ (s = 2) relative, so there is no energetic penalty to cite.
+4. *Volume* — `min_piece_volume_A3`.
+5. *Wedge / chord rule R1* (optional, default off) — rejects splits whose coherent contact sides
+   carry a sliver (local chord < `lam_layers·d111` outside a δ = 3.2 Å band at the envelope and a
+   d111 band at an internal plane); the thin-tip area share is reported either way.
+6. *Atomistic* — the overlap/min-distance gate (G7) stays the final gate; no model is presented
+   with any pair, including periodic images, below the overlap cutoff.
+
+**Controls and what they mean.** `f3_target` is the COHERENT {111} Σ3 area fraction, not the
+strict-Σ3 fraction (strict also counts twin-related own-image faces that are not {111}).
+`p_multi` is the probability that a piece created on variant k is next cut by a different
+variant — the non-parallel crossing that makes Σ9 (and, one generation further, Σ27a/b);
+`twinned_fraction` φ selects the TRDs that may carry twins; `thickness` is a log-normal law with
+a hard floor at `m_min`. Σ27 is measured, not targeted. **Capacity** is limited by geometry:
+`f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min = m_min d111),
+η ≈ 0.41 from the CPC-revision size and geometry benchmarks (pre-check warning only).
+
+**Areas.** On convex envelopes (flat Voronoi / power) every piece is an exact convex polytope and
+all areas are exact polygon sums (closure to 1e-15, gate G27). On non-convex envelopes the
+sample-based engine measures the TRD–TRD area with the Crofton estimator S_V = 2 P_L (isotropic
+random lines of the `twins` stream; unbiased for any surface, ±0.6 % at the 95 % level for 16000
+lines) because a marching-cubes mesh area depends on the mesh (≈ +9 % on the self-affine
+family); twin-plane areas are quadrature sums.
+
+**Diagnostics.** The self-join diagnostic (G32), the Σ3ⁿ composition by boundary type, the
+triple-line J0–J3 distribution with the CSL product-rule check (Σ_aΣ_b = m²Σ_c), the thin-tip
+share, and the achieved-vs-target table are written to `twins_report.csv/.md`. Strict Σ uses the
+EXACT rotations (Σ9 = arccos(7/9) = 38.9424°, not the two-decimal table angle) and atan2-based
+angles; Brandon classification keeps the table.
+
+**Scope (v1).** FCC monatomic centrosymmetric crystals (Rule 31), orthogonal fully periodic box,
+≥ 2 grains, no multiphase / doping / `mdf_target` / `voxel_import`; N = 1 single crystals and
+CSL bicrystals need periodic twin *families* (twin-plane spacing ≡ 0 mod 3 layers) and are a
+separate, later mode. With few TRDs (N ≲ 10) several TRDs touch their own periodic image: see G32.
+
 ## References
 
 1. D. P. Bourne, P. J. J. Kok, S. M. Roper, W. D. T. Spanjer, *Laguerre

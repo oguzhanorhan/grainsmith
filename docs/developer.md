@@ -134,7 +134,7 @@ config = resolve_config(raw)     # runs the full pydantic validation + resolutio
 
 ### `RunResult`
 
-The single return value of `run()`. All 18 fields (`pipeline.RunResult`):
+The single return value of `run()`. All 19 fields (`pipeline.RunResult`):
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -156,6 +156,7 @@ The single return value of `run()`. All 18 fields (`pipeline.RunResult`):
 | `statistics` | `dict \| None` | publication statistics sections |
 | `peak_rss_bytes` | `float \| None` | peak resident memory, if monitored |
 | `provenance` | `io.common.Provenance \| None` | full config and producer-bound digests, seed and timestamp |
+| `twins` | `tessellation.twins.result.TwinResult \| None` | coherent-twin build record (`twins:` runs): piece/contact tables, diagnostics `report` |
 
 ### `CrystalData`
 

@@ -280,6 +280,24 @@ rest are fixed.</p>
 <td><code>doping.dopants</code> non-empty</td>
 </tr>
 <tr>
+<td><code>twins_report.csv</code></td>
+<td>report</td>
+<td><code>twins.report_csv</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
+<td><code>twins_report.md</code></td>
+<td>report</td>
+<td><code>twins.report_md</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
+<td><code>twins_contacts.csv</code></td>
+<td>report</td>
+<td><code>twins.contacts_csv</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
 <td><code>seeds.dat</code>, <code>edges.dat</code> / <code>gb_points.dat</code>, <code>box.dat</code>, <code>view.plt</code></td>
 <td>viz</td>
 <td>fixed</td>
@@ -467,6 +485,66 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 </tbody>
 </table>
+<p><strong>Coherent-twin columns</strong> (<code>twins:</code> runs only; a run without the block writes
+exactly the columns above). <code>grains.csv</code> gains, after the standard columns:</p>
+<table>
+<thead>
+<tr>
+<th>column</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>parent_envelope_id</code></td>
+<td>id of the twin-related domain (TRD, the grain of the underlying tessellation) the piece was cut from</td>
+</tr>
+<tr>
+<td><code>generation</code></td>
+<td>twin generation: 0 = parent orientation, +1 per mirror operation</td>
+</tr>
+<tr>
+<td><code>bsp_depth</code></td>
+<td>number of {111} cuts on the piece's path from its TRD</td>
+</tr>
+<tr>
+<td><code>twin_role</code></td>
+<td><code>root</code> (untouched TRD), <code>near</code> / <code>twin</code> / <code>far</code> (position in the creating operation; <code>far</code> has the parent orientation again)</td>
+</tr>
+<tr>
+<td><code>twin_plane_hkl</code></td>
+<td>{111} family of the creating plane in the piece's own crystal frame (<code>111</code>, <code>-111</code>, <code>1-11</code>, <code>11-1</code>); empty for roots</td>
+</tr>
+<tr>
+<td><code>twin_plane_nx/ny/nz</code></td>
+<td>lab-frame unit normal of the creating plane (0 for roots)</td>
+</tr>
+<tr>
+<td><code>lamella_layers</code></td>
+<td>cut-plane layers of the lamella this piece is (<code>twin</code> role), else -1</td>
+</tr>
+<tr>
+<td><code>mirror_separation</code></td>
+<td>mirror-layer separation s of that lamella, else -1</td>
+</tr>
+</tbody>
+</table>
+<p>For a twin piece <code>seed_x/y/z</code> is its <strong>lattice origin</strong> c (atom = c + R·lattice),
+not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.
+<code>boundaries.csv</code> gains: <code>coherent</code> (every contact of the pair is a coherent
+{111} twin), <code>coherent_area_A2</code>, <code>boundary_type</code> (type of the pair's largest contact:
+<code>coherent_twin</code> | <code>incoherent_S3</code> | <code>S9</code> | <code>S27a</code> | <code>S27b</code> | <code>own_image</code> | <code>random</code> |
+<code>identity_perfect</code> | <code>identity_inherited</code> | <code>identity_new_misfit</code>) and <code>sigma_exact</code>
+(strict Σ: within 1e-6° of the EXACT CSL rotation — Σ9 uses arccos(7/9) = 38.9424° —
+<code>3</code> | <code>9</code> | <code>27a</code> | <code>27b</code> | empty; <code>csl_sigma</code> keeps the Brandon assignment).</p>
+<p><strong><code>twins_report.csv</code> / <code>twins_report.md</code></strong> — every diagnostic of the construction: targets
+vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
+re-measurements behind G27–G30, thin-tip share, self-join diagnostic, triple lines
+(J0–J3 and the CSL product-rule check); the CSV is long-format
+(<code>quantity, subkey, value</code>), the Markdown is the human-readable version.
+<strong><code>twins_contacts.csv</code></strong> — one row per grain-boundary contact (exact polygon patch on the
+polytope path; plane/envelope sample group on the sample path): piece ids, area,
+normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations.</p>
 <p><strong><code>vertices.csv</code></strong> (flat and power/Laguerre geometry only) — Voronoi vertices
 (legacy <code>dump.dat</code> parity): vertex coordinates and the grains meeting there.</p>
 <p><strong><code>gb_curvature.csv</code></strong> (<code>analysis.gb_curvature</code>) — one row per retained local
@@ -857,7 +935,7 @@ reports rather than silently corrects</strong>:</p>
   for integrity/FAIR. Its comment header repeats the run's provenance line and
   then the two full-length (64-hex) digests and the payload schema id:</li>
 </ul>
-<p><code># grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+<p><code># grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
   # config_sha256 = &lt;64 hex&gt;
   # provenance_sha256 = &lt;64 hex&gt;
   # provenance_payload_schema = grainsmith-provenance/v1

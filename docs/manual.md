@@ -192,6 +192,28 @@ and the extended-XYZ `Lattice=` string carries the full 3×3 matrix
 `examples/cif/tini3_cif_hexagonal_single.yaml` (hexagonal, xy tilt) for worked
 examples.
 
+### Coherent twin lamellae (`twins:`)
+
+Add a `twins:` block to any FCC (Fm-3m, one 4a site) config and every grain becomes a
+twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent area fraction:
+
+```yaml
+twins:
+  f3_target: 0.30          # or: capacity  (largest reachable fraction, reported)
+  max_generation: 2        # twin-of-twin depth; p_multi sets the Σ9/Σ27 yield
+  thickness: {median_layers: 6, sigma: 0.5}   # optional log-normal lamella thickness
+```
+
+Every default (m_min = s_min = 3, `identity_gate: lattice_inherit`, tolerance 2e-3,
+budgets instead of wall-clock caps, Crofton line design, …) is explicit and overridable; see
+`docs/config_reference.md` (`TwinsConfig`) and the worked example
+`examples/twins/cu_hplus_twins.yaml`. The build draws from its own `twins` random stream, so
+the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
+to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
+addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `coherent`,
+`boundary_type` and `sigma_exact` columns. Scope in v1: monatomic FCC, orthogonal fully
+periodic box, ≥ 2 grains, no multiphase/doping/`mdf_target`/`voxel_import`.
+
 ## The four subcommands
 
 - **`grainsmith info --sg <N> [--setting S] [--site "x,y,z"]`** — inspect a space
@@ -259,6 +281,9 @@ of each:
    `docs/physics.md` §5b), or an imported voxel field. Gates G3–G6.
 4. **orientation** — assign each grain an orientation (random, fixed, fiber,
    explicit list, or ODF components); optional MDF assignment annealing (G12).
+4a. **twins** (optional, `twins:`) — cut every grain into coherent {111} Σ3 lamellae
+   (twin-related domains, G27–G32; see `docs/physics.md` §10). The fill and
+   everything after it then see the twin pieces as the grains.
 5. **fill** — fill each grain with atoms by tiling the rotated lattice into its
    cell (the `owns()` torus-tiling rule — no wrap-and-dedupe). Parallelized by
    `--jobs`.
@@ -370,7 +395,7 @@ Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
 commented file shows the first 12 hex of each:
 
 ```
-# grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+# grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
 ```
 
 ### Checking an archived run

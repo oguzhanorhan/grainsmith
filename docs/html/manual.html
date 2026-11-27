@@ -317,6 +317,23 @@ and the extended-XYZ <code>Lattice=</code> string carries the full 3×3 matrix
 <code>examples/cif/tini_cif_triclinic_single.yaml</code> (monoclinic, xz tilt) and
 <code>examples/cif/tini3_cif_hexagonal_single.yaml</code> (hexagonal, xy tilt) for worked
 examples.</p>
+<h3 id="coherent-twin-lamellae-twins">Coherent twin lamellae (<code>twins:</code>)</h3>
+<p>Add a <code>twins:</code> block to any FCC (Fm-3m, one 4a site) config and every grain becomes a
+twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent area fraction:</p>
+<pre><code class="language-yaml">twins:
+  f3_target: 0.30          # or: capacity  (largest reachable fraction, reported)
+  max_generation: 2        # twin-of-twin depth; p_multi sets the Σ9/Σ27 yield
+  thickness: {median_layers: 6, sigma: 0.5}   # optional log-normal lamella thickness
+</code></pre>
+<p>Every default (m_min = s_min = 3, <code>identity_gate: lattice_inherit</code>, tolerance 2e-3,
+budgets instead of wall-clock caps, Crofton line design, …) is explicit and overridable; see
+<code>docs/config_reference.md</code> (<code>TwinsConfig</code>) and the worked example
+<code>examples/twins/cu_hplus_twins.yaml</code>. The build draws from its own <code>twins</code> random stream, so
+the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
+to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
+addition (RSA)"). Read <code>twins_report.md</code> first; <code>boundaries.csv</code> carries the <code>coherent</code>,
+<code>boundary_type</code> and <code>sigma_exact</code> columns. Scope in v1: monatomic FCC, orthogonal fully
+periodic box, ≥ 2 grains, no multiphase/doping/<code>mdf_target</code>/<code>voxel_import</code>.</p>
 <h2 id="the-four-subcommands">The four subcommands</h2>
 <ul>
 <li><strong><code>grainsmith info --sg &lt;N&gt; [--setting S] [--site "x,y,z"]</code></strong> — inspect a space
@@ -376,7 +393,10 @@ of each:</p>
    for genuinely self-affine boundaries (G19/G20; see <code>docs/geometry.md</code> and
    <code>docs/physics.md</code> §5b), or an imported voxel field. Gates G3–G6.</li>
 <li><strong>orientation</strong> — assign each grain an orientation (random, fixed, fiber,
-   explicit list, or ODF components); optional MDF assignment annealing (G12).</li>
+   explicit list, or ODF components); optional MDF assignment annealing (G12).
+4a. <strong>twins</strong> (optional, <code>twins:</code>) — cut every grain into coherent {111} Σ3 lamellae
+   (twin-related domains, G27–G32; see <code>docs/physics.md</code> §10). The fill and
+   everything after it then see the twin pieces as the grains.</li>
 <li><strong>fill</strong> — fill each grain with atoms by tiling the rotated lattice into its
    cell (the <code>owns()</code> torus-tiling rule — no wrap-and-dedupe). Parallelized by
    <code>--jobs</code>.</li>
@@ -515,7 +535,7 @@ NumPy build links against, and it says so in its own header comments.</p>
 <p>Both are stored full-length (64 hex) in <code>MANIFEST.txt</code>, <code>summary.csv</code> and
 <code>microstructure.json</code>; the one-line provenance header at the top of every
 commented file shows the first 12 hex of each:</p>
-<pre><code># grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+<pre><code># grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
 </code></pre>
 <h3 id="checking-an-archived-run">Checking an archived run</h3>
 <pre><code class="language-bash">grainsmith verify ./out
@@ -605,6 +625,7 @@ written to a reproducible output file — only your own
 <li class="toc-l2"><a href="#quickstart">Quickstart</a></li>
 <li class="toc-l3"><a href="#crystal-input-manual-wyckoff-sites-or-directly-from-a-cif-file">Crystal input: manual Wyckoff sites, or directly from a CIF file</a></li>
 <li class="toc-l3"><a href="#triclinic-boxes-for-single-crystals-boxcells">Triclinic boxes for single crystals (box.cells)</a></li>
+<li class="toc-l3"><a href="#coherent-twin-lamellae-twins">Coherent twin lamellae (twins:)</a></li>
 <li class="toc-l2"><a href="#the-four-subcommands">The four subcommands</a></li>
 <li class="toc-l3"><a href="#running-on-a-cluster-slurm">Running on a cluster (SLURM)</a></li>
 <li class="toc-l2"><a href="#how-a-run-is-built-the-pipeline-stages">How a run is built (the pipeline stages)</a></li>

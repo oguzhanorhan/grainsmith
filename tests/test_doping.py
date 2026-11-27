@@ -14,7 +14,10 @@ from grainsmith.rng import STAGE_NAMES, make_rng
 def test_stage_names_doping_appended_last():
     assert STAGE_NAMES[:6] == ("seeding", "orientation", "fields",
                                "occupancy", "sizes", "mdf")
-    assert STAGE_NAMES[6] == "doping" and len(STAGE_NAMES) == 7
+    # 1.2.0 appends the ``twins`` stream (8th child); 'doping' keeps index 6, so every
+    # stream of a config without ``twins:`` draws exactly what 1.1.1 drew.
+    assert STAGE_NAMES[6] == "doping" and STAGE_NAMES[7] == "twins"
+    assert len(STAGE_NAMES) == 8
 
 
 def test_existing_streams_unchanged_by_new_stage():

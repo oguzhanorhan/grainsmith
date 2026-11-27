@@ -255,6 +255,13 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>Optional dopant insertion: GB-segregated substitutional and interstitial dopants, applied deterministically after overlap removal. Writes doping.csv; gates G17 (warn) and G18 (hard). Single-phase configs only.</td>
 </tr>
 <tr>
+<td><code>twins</code></td>
+<td><a href="#twinsconfig">TwinsConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Optional coherent-twin (H+) generator: every grain becomes a twin-related domain cut into {111} Sigma3 lamellae. Writes twins_report.csv/.md; gates G27-G32. Single-phase FCC centrosymmetric crystals, fully periodic orthogonal box. Absent from resolved_config.yaml when not configured.</td>
+</tr>
+<tr>
 <td><code>analysis</code></td>
 <td><a href="#analysisconfig">AnalysisConfig</a></td>
 <td>(sub-block defaults)</td>
@@ -1520,6 +1527,381 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 </tr>
 </tbody>
 </table>
+<h2 id="twinsconfig">TwinsConfig</h2>
+<p><a id="twinsconfig"></a></p>
+<p>Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.</p>
+<p><strong>Config path:</strong> <code>twins</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mode</code></td>
+<td>one of: 'lamella' | 'bsp'</td>
+<td><code>'lamella'</code></td>
+<td>—</td>
+<td>'lamella': two parallel planes per operation (X | T | X'); 'bsp': one plane per operation (X | T).</td>
+</tr>
+<tr>
+<td><code>f3_target</code></td>
+<td>float | one of: 'capacity'</td>
+<td><strong>required</strong></td>
+<td>—</td>
+<td>Target COHERENT {111} Sigma3 area fraction of the grain-boundary network (coherent twin area / all boundary area), or 'capacity' to build the largest fraction the constraints allow and report it. Coherent, not strict-Sigma3: strict counts twin-related own-image faces that are not {111}.</td>
+</tr>
+<tr>
+<td><code>f9_target</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0, &lt; 1.0</td>
+<td>Optional second target: strict Sigma9 area fraction (two-target acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10.</td>
+</tr>
+<tr>
+<td><code>tolerance</code></td>
+<td>float</td>
+<td><code>0.002</code></td>
+<td>&gt; 0.0</td>
+<td>Stop tolerance on |f3 - target| (and |f9 - target|).</td>
+</tr>
+<tr>
+<td><code>max_generation</code></td>
+<td>int</td>
+<td><code>2</code></td>
+<td>≥ 1, ≤ 6</td>
+<td>Maximum twin generation G (twin-of-twin depth).</td>
+</tr>
+<tr>
+<td><code>p_multi</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>≥ 0.0, ≤ 1.0</td>
+<td>Probability that a piece created by a twin operation on variant k is cut next by a DIFFERENT {111} variant (non-parallel plane -&gt; Sigma9-producing crossing) instead of the same one.</td>
+</tr>
+<tr>
+<td><code>twinned_fraction</code></td>
+<td>float</td>
+<td><code>1.0</code></td>
+<td>&gt; 0.0, ≤ 1.0</td>
+<td>Fraction phi of TRDs allowed to carry twins; with phi &lt; 1 each eligible TRD receives one forced first lamella.</td>
+</tr>
+<tr>
+<td><code>thickness</code></td>
+<td><a href="#twinthicknessconfig">TwinThicknessConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Log-normal lamella thickness law; null = uniform admissible window.</td>
+</tr>
+<tr>
+<td><code>m_min</code></td>
+<td>int</td>
+<td><code>3</code></td>
+<td>≥ 3</td>
+<td>Minimum cut-plane layers of any piece along a cut normal (MANDATORY &gt;= 3).</td>
+</tr>
+<tr>
+<td><code>s_min</code></td>
+<td>int</td>
+<td><code>3</code></td>
+<td>≥ 3</td>
+<td>Minimum mirror-layer separation s of a lamella (MANDATORY &gt;= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin.</td>
+</tr>
+<tr>
+<td><code>min_piece_volume_A3</code></td>
+<td>float</td>
+<td><code>300.0</code></td>
+<td>&gt; 0.0</td>
+<td>Smallest admissible piece volume (A^3).</td>
+</tr>
+<tr>
+<td><code>identity_gate</code></td>
+<td>one of: 'lattice_inherit' | 'reject'</td>
+<td><code>'lattice_inherit'</code></td>
+<td>—</td>
+<td>Same-orientation contacts: 'lattice_inherit' accepts them only if perfect (translation is a lattice vector) or inherited (same orientation as the parent TRD, same TRD, lattice-vector offset: the misfit equals the pre-existing self-join misfit eps0); 'reject' refuses every identity contact (freezes TRDs that touch their own periodic image).</td>
+</tr>
+<tr>
+<td><code>wedge_rule</code></td>
+<td><a href="#twinwedgeconfig">TwinWedgeConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Optional local chord rule R1 (default off).</td>
+</tr>
+<tr>
+<td><code>crofton</code></td>
+<td><a href="#twincroftonconfig">TwinCroftonConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Crofton area estimator (non-polytope envelopes only).</td>
+</tr>
+<tr>
+<td><code>budget</code></td>
+<td><a href="#twinbudgetconfig">TwinBudgetConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Iteration budgets (no wall-clock cap).</td>
+</tr>
+<tr>
+<td><code>sample</code></td>
+<td><a href="#twinsampleconfig">TwinSampleConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Sample-based engine parameters (non-convex envelopes).</td>
+</tr>
+<tr>
+<td><code>report_csv</code></td>
+<td>str</td>
+<td><code>'twins_report.csv'</code></td>
+<td>—</td>
+<td>Filename of the per-contact/diagnostics CSV report.</td>
+</tr>
+<tr>
+<td><code>report_md</code></td>
+<td>str</td>
+<td><code>'twins_report.md'</code></td>
+<td>—</td>
+<td>Filename of the human-readable twins report.</td>
+</tr>
+<tr>
+<td><code>contacts_csv</code></td>
+<td>str</td>
+<td><code>'twins_contacts.csv'</code></td>
+<td>—</td>
+<td>Filename of the per-contact table (one row per exact boundary patch).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinthicknessconfig">TwinThicknessConfig</h2>
+<p><a id="twinthicknessconfig"></a></p>
+<p>Log-normal lamella-thickness law (cut-plane layers).</p>
+<p><strong>Config path:</strong> <code>twins.thickness</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>median_layers</code></td>
+<td>float</td>
+<td><strong>required</strong></td>
+<td>≥ 3.0</td>
+<td>Median lamella thickness in {111} cut-plane layers (d111 each); the drawn thickness is max(m_min, round(median * exp(sigma * Z))), Z ~ N(0,1) — a thickness below m_min layers is never produced.</td>
+</tr>
+<tr>
+<td><code>sigma</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>≥ 0.0</td>
+<td>Log-normal shape parameter (std of ln thickness).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinwedgeconfig">TwinWedgeConfig</h2>
+<p><a id="twinwedgeconfig"></a></p>
+<p>Optional local chord ('wedge') rule R1.</p>
+<p><strong>Config path:</strong> <code>twins.wedge_rule</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enabled</code></td>
+<td>bool</td>
+<td><code>False</code></td>
+<td>—</td>
+<td>Reject a split whose new coherent contact sides carry more than 'sliver_atoms' atoms of area where the local chord of an adjacent piece is below lam_layers * d111 outside the exemption bands. OFF by default; the thin-tip area share is reported either way.</td>
+</tr>
+<tr>
+<td><code>delta_A</code></td>
+<td>float</td>
+<td><code>3.2</code></td>
+<td>&gt; 0.0</td>
+<td>Exemption band (A) next to the terminating TRD-TRD envelope surface (random-HAGB core half-width; relaxed 180 A Cu models: median 3.1-3.2 A).</td>
+</tr>
+<tr>
+<td><code>delta_int_A</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0</td>
+<td>Exemption band (A) next to an internal terminating twin plane; null = d111 of the crystal.</td>
+</tr>
+<tr>
+<td><code>lam_layers</code></td>
+<td>int | null</td>
+<td><code>None</code></td>
+<td>≥ 1</td>
+<td>Minimum local chord in {111} layers; null = m_min.</td>
+</tr>
+<tr>
+<td><code>sliver_atoms</code></td>
+<td>float</td>
+<td><code>1.0</code></td>
+<td>≥ 0.0</td>
+<td>Tolerated sliver area per contact side, in units of the area per atom of a {111} layer, sqrt(3)/2 d_nn^2.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twincroftonconfig">TwinCroftonConfig</h2>
+<p><a id="twincroftonconfig"></a></p>
+<p>Crofton line design used to estimate the boundary area of non-polytope envelopes.</p>
+<p><strong>Config path:</strong> <code>twins.crofton</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_lines</code></td>
+<td>int</td>
+<td><code>16000</code></td>
+<td>≥ 100</td>
+<td>Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark).</td>
+</tr>
+<tr>
+<td><code>step_A</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>&gt; 0.0</td>
+<td>Sampling step (A) along each line; step bias &lt;= 0.4 % at 0.5 A.</td>
+</tr>
+<tr>
+<td><code>length_factor</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Line length = length_factor * max(box length).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinbudgetconfig">TwinBudgetConfig</h2>
+<p><a id="twinbudgetconfig"></a></p>
+<p>Iteration budgets. There is deliberately NO wall-clock cap: a clock would make the result depend on machine load and break same-seed -&gt; bit-identical-model.</p>
+<p><strong>Config path:</strong> <code>twins.budget</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_candidates</code></td>
+<td>int</td>
+<td><code>200000</code></td>
+<td>≥ 1</td>
+<td>Hard cap on proposed splits (stop reason 'max_candidates').</td>
+</tr>
+<tr>
+<td><code>reject_streak_base</code></td>
+<td>int</td>
+<td><code>400</code></td>
+<td>≥ 1</td>
+<td>Stop after max(base, per_piece * n_pieces) consecutive rejections.</td>
+</tr>
+<tr>
+<td><code>reject_streak_per_piece</code></td>
+<td>float</td>
+<td><code>10.0</code></td>
+<td>≥ 0.0</td>
+<td>Per-piece term of the reject-streak limit.</td>
+</tr>
+<tr>
+<td><code>creep_window</code></td>
+<td>int</td>
+<td><code>200</code></td>
+<td>≥ 1</td>
+<td>Stop ('creep') if the last creep_window accepted splits improved the target distance by less than creep_min_gain.</td>
+</tr>
+<tr>
+<td><code>creep_min_gain</code></td>
+<td>float</td>
+<td><code>0.005</code></td>
+<td>≥ 0.0</td>
+<td>Minimum distance improvement over the creep window.</td>
+</tr>
+<tr>
+<td><code>forced_tries</code></td>
+<td>int</td>
+<td><code>400</code></td>
+<td>≥ 1</td>
+<td>Attempts per twinned TRD to place its forced first lamella (twinned_fraction &lt; 1 only).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinsampleconfig">TwinSampleConfig</h2>
+<p><a id="twinsampleconfig"></a></p>
+<p>Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries).</p>
+<p><strong>Config path:</strong> <code>twins.sample</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>h_plane_A</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Grid spacing (A) of the twin-plane area quadrature.</td>
+</tr>
+<tr>
+<td><code>h_mesh_A</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Marching-cubes spacing (A) of the envelope surface (needs scikit-image).</td>
+</tr>
+<tr>
+<td><code>max_edge_A</code></td>
+<td>float</td>
+<td><code>4.0</code></td>
+<td>&gt; 0.0</td>
+<td>Maximum edge (A) of the envelope surface samples.</td>
+</tr>
+<tr>
+<td><code>min_area_A2</code></td>
+<td>float</td>
+<td><code>10.0</code></td>
+<td>≥ 0.0</td>
+<td>Smallest contact area (A^2) that counts in a gate decision.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="analysisconfig">AnalysisConfig</h2>
 <p><a id="analysisconfig"></a></p>
 <p>Post-generation analysis options.</p>
@@ -1907,6 +2289,12 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <li class="toc-l2"><a href="#dopantconfig">DopantConfig</a></li>
 <li class="toc-l2"><a href="#sitescoordsconfig">SitesCoordsConfig</a></li>
 <li class="toc-l2"><a href="#gbsegregationconfig">GbSegregationConfig</a></li>
+<li class="toc-l2"><a href="#twinsconfig">TwinsConfig</a></li>
+<li class="toc-l2"><a href="#twinthicknessconfig">TwinThicknessConfig</a></li>
+<li class="toc-l2"><a href="#twinwedgeconfig">TwinWedgeConfig</a></li>
+<li class="toc-l2"><a href="#twincroftonconfig">TwinCroftonConfig</a></li>
+<li class="toc-l2"><a href="#twinbudgetconfig">TwinBudgetConfig</a></li>
+<li class="toc-l2"><a href="#twinsampleconfig">TwinSampleConfig</a></li>
 <li class="toc-l2"><a href="#analysisconfig">AnalysisConfig</a></li>
 <li class="toc-l2"><a href="#sectionconfig">SectionConfig</a></li>
 <li class="toc-l2"><a href="#outputconfig">OutputConfig</a></li>

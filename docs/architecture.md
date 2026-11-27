@@ -156,12 +156,12 @@ foundation. A test compares this table with a fresh AST extraction.
 | **foundation** | - | - | - | 2 | - | - | 1 | 1 | 1 |
 | **crystal** | 7 | - | - | - | - | - | - | - | - |
 | **orientation** | 11 | 1 | - | - | - | - | - | - | - |
-| **tessellation** | 20 | - | 1 | - | - | - | - | - | - |
+| **tessellation** | 23 | - | 4 | - | - | - | - | - | - |
 | **atoms** | 6 | 1 | 1 | 2 | - | - | - | 1 | - |
 | **analysis** | 5 | 1 | 4 | 11 | - | - | - | - | - |
-| **io** | 8 | - | 1 | 7 | 5 | 4 | - | - | 1 |
-| **config** | 6 | 2 | 2 | 1 | 1 | - | 1 | - | - |
-| **orchestration** | 15 | 4 | 5 | 7 | 4 | 4 | 4 | 3 | - |
+| **io** | 8 | - | 1 | 8 | 5 | 4 | - | - | 1 |
+| **config** | 6 | 2 | 2 | 2 | 1 | - | 1 | - | - |
+| **orchestration** | 15 | 4 | 5 | 11 | 4 | 4 | 5 | 3 | - |
 <!-- module-dependencies:end -->
 
 ## 6. Determinism & the RNG tree

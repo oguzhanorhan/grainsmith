@@ -135,6 +135,12 @@ rather than prose. All three run in 1.5–3 min on a laptop and pass every gate.
 | `mg_hcp_basal_fibre_curved.yaml` | **the reference curve is point-group specific.** Mg P6₃/mmc has 12 proper rotations, so its `haar_random_reference` in `mdf.csv` extends to ~94°, against ~63° for cubic — the same file next to the Cu one shows why "the Mackenzie distribution" is the wrong name for the general quantity. Basal fibre ([0001] ∥ ND), the classic rolled-Mg texture | 1.9×10⁶ |
 | `fe_bcc_rolling_texture_curved.yaml` | **the sampler term, isolated.** Classic BCC cold-rolling components ({001}⟨110⟩, {112}⟨110⟩, {111}⟨110⟩) and NO `mdf_target`, so the permutation is the identity and the annealer contributes exactly zero. At 10 grains the count basis is quantised to 0.30/0.30/0.40 while the volume basis reaches 0.280/0.302/0.418 against a configured 0.25/0.30/0.45 | 3.9×10⁶ |
 
+## twins
+
+| file | teaches | ~atoms |
+|---|---|---|
+| `cu_hplus_twins.yaml` | `twins:` (H+) — every power-diagram grain becomes a twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent area fraction `f3_target: 0.30`; `m_min`/`s_min` ≥ 3, `identity_gate: lattice_inherit`, `p_multi`/`max_generation` for Σ9/Σ27, log-normal lamella `thickness`; gates G27–G32, `twins_report.md`, `twins_contacts.csv` and the `coherent` / `boundary_type` / `sigma_exact` columns of `boundaries.csv`. 120 Å box, 10 TRDs → ~26 pieces; runs in ~2 s | 1.4×10⁵ |
+
 ## grain_geometry
 
 Grain-shape and boundary-curvature controls.
