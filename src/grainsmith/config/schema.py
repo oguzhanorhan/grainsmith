@@ -1759,6 +1759,283 @@ class DopingConfig(BaseModel):
     )
 
 
+
+# ---------------------------------------------------------------------------
+# Coherent twins (H+)
+# ---------------------------------------------------------------------------
+
+
+class TwinThicknessConfig(BaseModel):
+    """Log-normal lamella-thickness law (cut-plane layers)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    median_layers: float = Field(
+        ge=3.0,
+        description=(
+            "Median lamella thickness in {111} cut-plane layers (d111 each); "
+            "the drawn thickness is max(m_min, round(median * exp(sigma * Z))), "
+            "Z ~ N(0,1) — a thickness below m_min layers is never produced."
+        ),
+    )
+    sigma: float = Field(
+        default=0.5,
+        ge=0.0,
+        description="Log-normal shape parameter (std of ln thickness).",
+    )
+
+
+class TwinWedgeConfig(BaseModel):
+    """Optional local chord ('wedge') rule R1."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Reject a split whose new coherent contact sides carry more than "
+            "'sliver_atoms' atoms of area where the local chord of an adjacent "
+            "piece is below lam_layers * d111 outside the exemption bands. "
+            "OFF by default; the thin-tip area share is reported either way."
+        ),
+    )
+    delta_A: float = Field(
+        default=3.2,
+        gt=0.0,
+        description=(
+            "Exemption band (A) next to the terminating TRD-TRD envelope "
+            "surface (random-HAGB core half-width; relaxed 180 A Cu models: "
+            "median 3.1-3.2 A)."
+        ),
+    )
+    delta_int_A: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Exemption band (A) next to an internal terminating twin plane; "
+            "null = d111 of the crystal."
+        ),
+    )
+    lam_layers: int | None = Field(
+        default=None,
+        ge=1,
+        description="Minimum local chord in {111} layers; null = m_min.",
+    )
+    sliver_atoms: float = Field(
+        default=1.0,
+        ge=0.0,
+        description=(
+            "Tolerated sliver area per contact side, in units of the area per "
+            "atom of a {111} layer, sqrt(3)/2 d_nn^2."
+        ),
+    )
+
+
+class TwinCroftonConfig(BaseModel):
+    """Crofton line design used to estimate the boundary area of non-polytope envelopes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    n_lines: int = Field(
+        default=16000,
+        ge=100,
+        description=(
+            "Number of isotropic random lines (S_V = 2 P_L); replicate rms "
+            "scatter 0.25 % at 16000 lines (CPC-revision benchmark)."
+        ),
+    )
+    step_A: float = Field(
+        default=0.5,
+        gt=0.0,
+        description="Sampling step (A) along each line; step bias <= 0.4 % at 0.5 A.",
+    )
+    length_factor: float = Field(
+        default=2.0,
+        gt=0.0,
+        description="Line length = length_factor * max(box length).",
+    )
+
+
+class TwinBudgetConfig(BaseModel):
+    """Iteration budgets. There is deliberately NO wall-clock cap: a clock would make the
+    result depend on machine load and break same-seed -> bit-identical-model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_candidates: int = Field(
+        default=200000, ge=1,
+        description="Hard cap on proposed splits (stop reason 'max_candidates').",
+    )
+    reject_streak_base: int = Field(
+        default=400, ge=1,
+        description="Stop after max(base, per_piece * n_pieces) consecutive rejections.",
+    )
+    reject_streak_per_piece: float = Field(
+        default=10.0, ge=0.0,
+        description="Per-piece term of the reject-streak limit.",
+    )
+    creep_window: int = Field(
+        default=200, ge=1,
+        description=(
+            "Stop ('creep') if the last creep_window accepted splits improved "
+            "the target distance by less than creep_min_gain."
+        ),
+    )
+    creep_min_gain: float = Field(
+        default=0.005, ge=0.0,
+        description="Minimum distance improvement over the creep window.",
+    )
+    forced_tries: int = Field(
+        default=400, ge=1,
+        description=(
+            "Attempts per twinned TRD to place its forced first lamella "
+            "(twinned_fraction < 1 only)."
+        ),
+    )
+
+
+class TwinSampleConfig(BaseModel):
+    """Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    h_plane_A: float = Field(
+        default=2.0, gt=0.0,
+        description="Grid spacing (A) of the twin-plane area quadrature.",
+    )
+    h_mesh_A: float = Field(
+        default=2.0, gt=0.0,
+        description="Marching-cubes spacing (A) of the envelope surface (needs scikit-image).",
+    )
+    max_edge_A: float = Field(
+        default=4.0, gt=0.0,
+        description="Maximum edge (A) of the envelope surface samples.",
+    )
+    min_area_A2: float = Field(
+        default=10.0, ge=0.0,
+        description="Smallest contact area (A^2) that counts in a gate decision.",
+    )
+
+
+class TwinsConfig(BaseModel):
+    """Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
+
+    Every grain of the configured tessellation becomes a twin-related domain (TRD); inside
+    each TRD a multi-generation binary space partition by {111} planes of the piece's own
+    lattice creates coherent Sigma3 lamellae (each piece is the mirror image of its parent
+    across the cut plane). FCC centrosymmetric phases only (resolve Rule 30-35).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["lamella", "bsp"] = Field(
+        default="lamella",
+        description=(
+            "'lamella': two parallel planes per operation (X | T | X'); "
+            "'bsp': one plane per operation (X | T)."
+        ),
+    )
+    f3_target: float | Literal["capacity"] = Field(
+        description=(
+            "Target COHERENT {111} Sigma3 area fraction of the grain-boundary "
+            "network (coherent twin area / all boundary area), or 'capacity' to "
+            "build the largest fraction the constraints allow and report it. "
+            "Coherent, not strict-Sigma3: strict counts twin-related own-image "
+            "faces that are not {111}."
+        ),
+    )
+    f9_target: float | None = Field(
+        default=None, gt=0.0, lt=1.0,
+        description=(
+            "Optional second target: strict Sigma9 area fraction (two-target "
+            "acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10."
+        ),
+    )
+    tolerance: float = Field(
+        default=2.0e-3, gt=0.0,
+        description="Stop tolerance on |f3 - target| (and |f9 - target|).",
+    )
+    max_generation: int = Field(
+        default=2, ge=1, le=6,
+        description="Maximum twin generation G (twin-of-twin depth).",
+    )
+    p_multi: float = Field(
+        default=0.5, ge=0.0, le=1.0,
+        description=(
+            "Probability that a piece created by a twin operation on variant k "
+            "is cut next by a DIFFERENT {111} variant (non-parallel plane -> "
+            "Sigma9-producing crossing) instead of the same one."
+        ),
+    )
+    twinned_fraction: float = Field(
+        default=1.0, gt=0.0, le=1.0,
+        description=(
+            "Fraction phi of TRDs allowed to carry twins; with phi < 1 each "
+            "eligible TRD receives one forced first lamella."
+        ),
+    )
+    thickness: TwinThicknessConfig | None = Field(
+        default=None,
+        description="Log-normal lamella thickness law; null = uniform admissible window.",
+    )
+    m_min: int = Field(
+        default=3, ge=3,
+        description="Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3).",
+    )
+    s_min: int = Field(
+        default=3, ge=3,
+        description=(
+            "Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): "
+            "s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin."
+        ),
+    )
+    min_piece_volume_A3: float = Field(
+        default=300.0, gt=0.0,
+        description="Smallest admissible piece volume (A^3).",
+    )
+    identity_gate: Literal["lattice_inherit", "reject"] = Field(
+        default="lattice_inherit",
+        description=(
+            "Same-orientation contacts: 'lattice_inherit' accepts them only if "
+            "perfect (translation is a lattice vector) or inherited (same "
+            "orientation as the parent TRD, same TRD, lattice-vector offset: the "
+            "misfit equals the pre-existing self-join misfit eps0); 'reject' "
+            "refuses every identity contact (freezes TRDs that touch their own "
+            "periodic image)."
+        ),
+    )
+    wedge_rule: TwinWedgeConfig = Field(
+        default_factory=TwinWedgeConfig,
+        description="Optional local chord rule R1 (default off).",
+    )
+    crofton: TwinCroftonConfig = Field(
+        default_factory=TwinCroftonConfig,
+        description="Crofton area estimator (non-polytope envelopes only).",
+    )
+    budget: TwinBudgetConfig = Field(
+        default_factory=TwinBudgetConfig,
+        description="Iteration budgets (no wall-clock cap).",
+    )
+    sample: TwinSampleConfig = Field(
+        default_factory=TwinSampleConfig,
+        description="Sample-based engine parameters (non-convex envelopes).",
+    )
+    report_csv: str = Field(
+        default="twins_report.csv",
+        description="Filename of the per-contact/diagnostics CSV report.",
+    )
+    report_md: str = Field(
+        default="twins_report.md",
+        description="Filename of the human-readable twins report.",
+    )
+
+    @model_validator(mode="after")
+    def _check_f3(self) -> "TwinsConfig":
+        if not isinstance(self.f3_target, str) and not (0.0 < self.f3_target < 1.0):
+            raise ValueError(
+                f"twins.f3_target must be in (0, 1) or 'capacity', got {self.f3_target!r}.")
+        return self
+
 # ---------------------------------------------------------------------------
 # Top-level RunConfig
 # ---------------------------------------------------------------------------
@@ -1828,6 +2105,16 @@ class RunConfig(BaseModel):
             "G18 (hard).  Single-phase configs only."
         ),
     )
+    twins: TwinsConfig | None = Field(
+        default=None,
+        description=(
+            "Optional coherent-twin (H+) generator: every grain becomes a "
+            "twin-related domain cut into {111} Sigma3 lamellae. Writes "
+            "twins_report.csv/.md; gates G27-G32. Single-phase FCC "
+            "centrosymmetric crystals, fully periodic orthogonal box. Absent "
+            "from resolved_config.yaml when not configured."
+        ),
+    )
     analysis: AnalysisConfig = Field(
         default_factory=AnalysisConfig,
         description="Post-generation analysis options (voxel grid, GB character, CSL).",
@@ -1836,3 +2123,17 @@ class RunConfig(BaseModel):
         default_factory=OutputConfig,
         description="Output directory and per-format file settings.",
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_twins(self, handler):  # type: ignore[no-untyped-def]
+        """Drop ``twins: null`` from the serialised config.
+
+        ``resolved_config.yaml`` and ``config_sha256`` are built from this dump; a
+        config WITHOUT a ``twins`` block must stay byte-identical to the one v1.1.1
+        wrote (provenance contract), so the new optional block is serialised only when
+        it is configured.
+        """
+        data = handler(self)
+        if isinstance(data, dict) and data.get("twins") is None:
+            data.pop("twins", None)
+        return data

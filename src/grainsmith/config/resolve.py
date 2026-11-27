@@ -864,7 +864,161 @@ def resolve_config(
                         f"the host crystal {sorted(host_species)}."
                     )
 
+    # Rules 31-35: coherent twins (``twins:`` block).  Number 30 is reserved
+    # (T1 amorphous-input guard, docs notes); these follow it.
+    if config.twins is not None:
+        _resolve_twins(config)
+
     return config
+
+
+def _resolve_twins(config: RunConfig) -> None:
+    """Rules 31-35: cross-field rules of the ``twins:`` block (coherent-twin generator).
+
+    The physics behind each restriction (v1 scope): the twin construction mirrors a
+    FCC lattice through a {111} layer, which is an exact symmetry operation only for a
+    centrosymmetric monatomic FCC lattice (Rule 31); the periodic partner bookkeeping and
+    the atom fill assume an orthogonal, fully periodic box (Rule 32); quantities the
+    twin pieces would silently invalidate -- the MDF target is defined on TRD
+    boundaries, dopant segregation on random GBs -- are rejected, not approximated
+    (Rule 33); a lamella must physically fit inside a grain (Rule 34); targets must be
+    reachable by construction (Rule 35).
+    """
+    import math
+
+    tw = config.twins
+    assert tw is not None
+    where = "twins"
+
+    # Rule 31: FCC centrosymmetric phases only (v1), single phase.
+    if config.phases is not None:
+        raise ConfigError(
+            "twins cannot be combined with 'phases' (v1): a twin is the mirror image of "
+            "ONE lattice; interphase twin relationships are not defined. Remove 'twins' "
+            "or the multiphase definition.")
+    crys = config.crystal
+    assert crys is not None and crys.space_group is not None   # Rules 21/27
+    assert crys.wyckoff_sites is not None                      # Rule 27
+    lat = crys.lattice
+    sites = crys.wyckoff_sites
+    ok = (crys.space_group.number == 225 and lat is not None and lat.a is not None
+          and len(sites) == 1
+          and all(abs(((x + 0.5) % 1.0) - 0.5) < 1e-9 for x in sites[0].coords)
+          and (sites[0].letter is None or sites[0].letter.lstrip("0123456789") == "a"))
+    if not ok:
+        raise ConfigError(
+            "twins (Rule 31): the coherent-twin generator supports centrosymmetric "
+            "monatomic FCC crystals only (space group 225, Fm-3m, ONE 4a site at "
+            "[0, 0, 0], cubic lattice parameter a): the {111} twin is the mirror image "
+            "of the lattice through an atomic layer, an exact symmetry of that lattice "
+            "only. Got space group "
+            f"{crys.space_group.number} with {len(sites)} Wyckoff site(s). "
+            "Remove 'twins' for other structures.")
+
+    # Rule 32: orthogonal, fully periodic box; >= 2 grains; polytope or sample path.
+    if config.box.cells is not None:
+        raise ConfigError(
+            "twins (Rule 32a): triclinic boxes (box.cells) are not supported; the "
+            "periodic-partner bookkeeping is orthogonal. Use box.lengths.")
+    if not all(config.box.periodic) or config.box.vacuum > 0:
+        raise ConfigError(
+            "twins (Rule 32b): twins need a fully periodic box without vacuum "
+            "(box.periodic all true, box.vacuum 0): free surfaces are not part of the "
+            "periodic partner matching.")
+    if config.boundaries.geometry == "voxel_import":
+        raise ConfigError(
+            "twins (Rule 32c): boundaries.geometry 'voxel_import' is not supported: an "
+            "imported label field carries no envelope ownership predicate that is "
+            "consistent with the lattice-exact cut planes. Generate the TRDs with a "
+            "built-in tessellation instead.")
+    if config.grains.number is None or config.grains.number < 2:
+        raise ConfigError(
+            "twins (Rule 32d): grains.number >= 2 is required (the single-crystal / "
+            "bicrystal commensurate mode is a separate, future mode).")
+    if config.boundaries.geometry == "curved":
+        try:
+            import skimage  # noqa: F401
+        except ImportError as exc:  # pragma: no cover - environment dependent
+            raise ConfigError(
+                "twins (Rule 32e): non-convex (curved) envelopes use the sample-based "
+                "engine, which needs scikit-image (pip install 'grainsmith[mesh]').") from exc
+        if tw.wedge_rule.enabled:
+            raise ConfigError(
+                "twins (Rule 32f): twins.wedge_rule is implemented on exact convex "
+                "polytopes only; curved envelopes cannot enable it (thin-tip shares are "
+                "still reported).")
+
+    # Rule 33: incompatible combinations.
+    if config.orientation.mdf_target is not None:
+        raise ConfigError(
+            "twins (Rule 33a): orientation.mdf_target cannot be combined with twins: the "
+            "target is defined on the TRD boundary network, and the final network "
+            "(twin pieces) is dominated by Sigma3 boundaries, so gate G12 would measure "
+            "a different distribution than the one targeted.")
+    if config.doping is not None:
+        raise ConfigError(
+            "twins (Rule 33b): doping cannot be combined with twins (v1): GB segregation "
+            "is defined on the final boundary network and coherent twin planes are not "
+            "random HAGBs.")
+
+    # Rule 34: lamella thickness vs TRD size.
+    a = float(lat.a)
+    d111 = a / math.sqrt(3.0)
+    box_vol = _twins_box_volume(config)
+    n = int(config.grains.number)
+    d_eq = (6.0 * box_vol / (math.pi * n)) ** (1.0 / 3.0)
+    need = (3 if tw.mode == "lamella" else 2) * tw.m_min * d111
+    if d_eq < need:
+        raise ConfigError(
+            f"twins (Rule 34a): the mean TRD (equivalent-sphere diameter {d_eq:.1f} A) is "
+            f"smaller than the {need:.1f} A needed to host one {tw.mode} operation "
+            f"({3 if tw.mode == 'lamella' else 2} pieces x m_min={tw.m_min} layers x "
+            f"d111={d111:.3f} A). Enlarge the box, reduce grains.number or lower m_min "
+            "(m_min >= 3 is mandatory).")
+    if tw.thickness is not None and tw.thickness.median_layers * d111 > d_eq:
+        log.warning(
+            "twins (Rule 34b): the median lamella thickness (%.1f layers = %.1f A) exceeds "
+            "the mean TRD equivalent diameter (%.1f A); most thickness draws will be "
+            "rejected as 'thickness'.", tw.thickness.median_layers,
+            tw.thickness.median_layers * d111, d_eq)
+
+    # Rule 35: target feasibility.
+    if tw.f9_target is not None:
+        if tw.max_generation < 2 or tw.p_multi <= 0.0:
+            raise ConfigError(
+                "twins (Rule 35a): twins.f9_target (strict Sigma9) needs non-parallel "
+                "{111} crossings: set max_generation >= 2 and p_multi > 0 (Sigma9 = two "
+                "twin operations about different {111} variants).")
+        if isinstance(tw.f3_target, str):
+            raise ConfigError(
+                "twins (Rule 35b): f9_target cannot be combined with f3_target: "
+                "'capacity' (the capacity build has no f3 target to pair with).")
+        if tw.f3_target + tw.f9_target > 1.0:
+            raise ConfigError(
+                f"twins (Rule 35b): f3_target + f9_target = "
+                f"{tw.f3_target + tw.f9_target:.3f} > 1 (coherent Sigma3 and Sigma9 "
+                "areas are disjoint parts of the boundary network).")
+    if not isinstance(tw.f3_target, str):
+        # Capacity pre-check (warning, not an error): f3_max ~ 1/(1 + x/eta),
+        # x = S_V * lambda_min, S_V ~ 2.78 N^(1/3)/L_box (power-diagram law of the CPC
+        # size benchmark), eta = ETA_CAPACITY.  The pipeline repeats it with the REAL area.
+        from grainsmith.tessellation.twins.params import ETA_CAPACITY
+        L_eff = box_vol ** (1.0 / 3.0)
+        x = 2.78 * n ** (1.0 / 3.0) / L_eff * tw.m_min * d111
+        f3_max = 1.0 / (1.0 + x / ETA_CAPACITY)
+        if tw.f3_target > f3_max:
+            log.warning(
+                "twins (Rule 35c): f3_target=%.3f exceeds the estimated capacity "
+                "f3_max ~ 1/(1+x/eta) = %.3f (x = S_V*lambda_min = %.3f, eta = %.2f); the "
+                "build will probably stop on its reject streak below the target. Use "
+                "'capacity' to obtain the reachable value.", tw.f3_target, f3_max, x,
+                ETA_CAPACITY)
+
+
+def _twins_box_volume(config: RunConfig) -> float:
+    lengths = config.box.lengths
+    assert lengths is not None   # Rule 32a: box.cells excluded above
+    return float(lengths[0]) * float(lengths[1]) * float(lengths[2])
 
 
 def _resolve_box_cells(config: RunConfig) -> None:

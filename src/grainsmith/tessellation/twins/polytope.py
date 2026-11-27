@@ -108,6 +108,12 @@ class Piece:
         self.role: str = "root"
         self.n_split: np.ndarray | None = None
         self.kc: int = -1               # creating {111} variant (crystal frame); -1 = root
+        # BSP lineage: half-spaces (normal, offset, strict) restricting the TRD's home
+        # cell to this piece: ``normal.x <= offset`` (``< offset`` if strict).  The cut
+        # plane belongs to the piece on its NEAR (low n.x) side (ties never occur for
+        # lattice atoms: the cut sits at half-integer layer index).
+        self.hs: list[tuple[np.ndarray, float, bool]] = []
+        self.depth: int = 0
         self.verts = np.vstack([f.poly for f in faces])
         p0 = self.verts.mean(axis=0)
         self.area_faces = float(sum(poly_area(f.poly) for f in faces))

@@ -391,6 +391,12 @@ class TwinEngine:
                 return None, "thickness"
             Pc.parent, Pc.role, Pc.n_split = X.pid, ("near", "twin", "far")[i], n.copy()
             Pc.kc = int(k)
+            Pc.depth = X.depth + 1
+            Pc.hs = list(X.hs)
+            if i > 0:                                   # above plane i-1: n.x > q_{i-1}
+                Pc.hs.append((-n, -qs[i - 1], True))
+            if i < len(qs):                             # at/below plane i:  n.x <= q_i
+                Pc.hs.append((n.copy(), qs[i], False))
             pcs.append(Pc)
         new_ids = [p.pid for p in pcs]
         added: list[Contact] = []
