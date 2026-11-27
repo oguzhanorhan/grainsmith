@@ -103,6 +103,7 @@ class RunResult:
     statistics: dict[str, dict[str, Any]] | None = None  # §5 sections
     peak_rss_bytes: float | None = None  # optional total-RSS monitor (memory.py)
     provenance: Any = None           # io.common.Provenance for this run
+    twins: Any = None                # tessellation.twins.result.TwinResult (twins: runs)
 
 
 # ---------------------------------------------------------------------------
@@ -768,6 +769,42 @@ def _stage_mdf(config: RunConfig, tess, quats: np.ndarray,
 # ---------------------------------------------------------------------------
 
 
+def _stage_twins(config: RunConfig, tess, quats: np.ndarray, crystal: CrystalData,
+                 rng_bundle):
+    """Coherent-twin construction (``twins:`` block; docs/physics.md).
+
+    Every grain of the already-built tessellation becomes a twin-related domain (TRD)
+    and is cut into {111} lamellae by the ``twins`` RNG stream; returns the
+    ``TwinResult`` whose ``tess`` / ``quats`` replace the TRD-level ones for the fill.
+    Safety belt on the crystal: the construction mirrors a MONATOMIC FCC lattice, so the
+    cell matrix must be a*I and the basis exactly the four FCC sites (Rule 31 checks the
+    config; this checks what the crystal stage actually built).
+    """
+    from grainsmith.errors import ConfigError
+    from grainsmith.tessellation.flat import FlatTessellation
+    from grainsmith.tessellation.twins import params_from_config
+    from grainsmith.tessellation.twins.builder import build_exact
+    from grainsmith.tessellation.twins.crystallography import BASIS_FCC
+
+    assert config.twins is not None
+    a = float(crystal.A[0, 0])
+    frac = np.round(np.asarray(crystal.basis.frac, dtype=np.float64) % 1.0, 9) % 1.0
+    ref = np.round(BASIS_FCC % 1.0, 9)
+    same = (frac.shape == ref.shape
+            and sorted(map(tuple, frac.tolist())) == sorted(map(tuple, ref.tolist())))
+    if not (np.allclose(crystal.A, a * np.eye(3), atol=1e-9, rtol=0) and same):
+        raise ConfigError(
+            "twins: the crystal stage did not produce the conventional FCC cell "
+            "(A = a*I with the four sites 0 0 0 / 1/2 1/2 0 / 1/2 0 1/2 / 0 1/2 1/2); "
+            "the coherent-twin construction needs exactly that lattice.")
+    params = params_from_config(config.twins, a)
+    if isinstance(tess, FlatTessellation):
+        return build_exact(tess, quats, params, rng_bundle.twins)
+    from grainsmith.tessellation.twins.sampled import build_sampled
+    return build_sampled(tess, quats, params, rng_bundle.twins,
+                         np.asarray(config.box.lengths, dtype=np.float64))
+
+
 def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
                 quats: np.ndarray, rng_bundle, jobs: int = 1,
                 phase_of: np.ndarray | None = None):
@@ -962,6 +999,7 @@ def _summary_rows(
     phase_achieved: np.ndarray | None = None,
     curvature_rows: list | None = None,
     doping_rows: list | None = None,
+    twin_rows: list | None = None,
     environment: dict[str, str] | None = None,
     statistics: dict[str, dict[str, Any]] | None = None,
     memory_report: dict[str, Any] | None = None,
@@ -1418,6 +1456,8 @@ def _summary_rows(
 
     if doping_rows:
         rows.extend(doping_rows)
+    if twin_rows:
+        rows.extend(twin_rows)
 
     # Only gates that actually RAN get a row -- a deliberate contract, pinned
     # by tests/test_end_to_end.py::test_flat_all_gates_and_outputs (a flat run
@@ -2129,6 +2169,41 @@ def run(config: RunConfig, jobs: int = 1,
             else component_of
         )
 
+        # --- twins: cut every TRD into coherent {111} lamellae (twins: runs) ---
+        twin_res = None
+        trd_tess = tess
+        if config.twins is not None:
+            from grainsmith.qa import (
+                gate_g27_twin_closure,
+                gate_g29_twin_thickness,
+                gate_g30_twin_identity,
+                gate_g31_twin_targets,
+                gate_g32_selfjoin,
+            )
+
+            t = time.perf_counter()
+            twin_res = _stage_twins(config, tess, quats, crystal, rng)
+            tess, quats = twin_res.tess, twin_res.quats
+            n = tess.n_grains
+            _apply_runtime_limits(tess, config, memory_budget)
+            timings["twins"] = time.perf_counter() - t
+            tw_rep = twin_res.report
+            if tw_rep["engine"] == "polytope":
+                gates.require(gate_g27_twin_closure(tw_rep))
+            else:
+                gates.record(GateResult(
+                    "G27", True,
+                    message="n/a (sample-based engine: no exact B-rep closure; the "
+                            "sample bookkeeping is re-measured in the twins report)"))
+            gates.require(gate_g29_twin_thickness(
+                tw_rep, config.twins.s_min, config.twins.m_min))
+            gates.require(gate_g30_twin_identity(tw_rep))
+            gates.record(gate_g31_twin_targets(tw_rep))
+            gates.record(gate_g32_selfjoin(tw_rep))
+            log.info("twins: %d TRDs -> %d pieces; coherent f3 = %.4f (stop: %s)",
+                     twin_res.n_trd, twin_res.n_pieces, tw_rep["f3_coherent"],
+                     tw_rep["build_stop_reason"])
+
         # --- fill ---
         t = time.perf_counter()
         atoms = _stage_fill(config, tess, crystals, quats, rng, jobs=jobs,
@@ -2197,9 +2272,12 @@ def run(config: RunConfig, jobs: int = 1,
         # unwarped base. For flat + size_distribution `sdot_res.tess is
         # tess` (the SAME object, see the G11 call site comment above), so
         # this never double-reports G11 on identical volumes.
-        if sdot_res is not None and sdot_res.tess is not tess:
+        trd_volumes = (volumes if twin_res is None
+                       else np.bincount(twin_res.trd_of, weights=volumes,
+                                        minlength=twin_res.n_trd))
+        if sdot_res is not None and sdot_res.tess is not trd_tess:
             gates.record(gate_g24_final_volume_targets(
-                volumes, sdot_res.target_volumes))
+                trd_volumes, sdot_res.target_volumes))
         # G25 (report-only): configured texture-component weights vs the
         # REALISED count/volume fractions, sampler (pre-anneal) AND final
         # (post-anneal) -- the count-vs-volume gap behind the volume-
@@ -2214,7 +2292,7 @@ def run(config: RunConfig, jobs: int = 1,
             gates.record(gate_g25_component_fidelity(
                 np.array([c.weight for c in config.orientation.components],
                          dtype=np.float64),
-                component_of, component_of_final, volumes,
+                component_of, component_of_final, trd_volumes,
                 config.orientation.component_weight_basis))
         multiphase = phase_of is not None
         grain_reports = analyze_grains(
@@ -2248,6 +2326,14 @@ def run(config: RunConfig, jobs: int = 1,
             A_list=[c.A for c in crystals] if multiphase else None,
             jobs=jobs,
         )
+        if twin_res is not None:
+            from grainsmith.io.twins_report import n_deleted_coherent
+            from grainsmith.qa import gate_g28_twin_registry
+
+            # polytope path: the registry audit is exact; sample path: the audit
+            # reports the same fields from its re-measurement (twins/sampled.py)
+            gates.require(gate_g28_twin_registry(
+                twin_res.report, n_deleted_coherent(twin_res, boundary_reports)))
         # G8/G9: multiphase runs expect Σ_p ρ_p·V_p^assigned atoms and a
         # volume-weighted nominal composition mix.
         if phase_atom_weights is not None:
@@ -2417,9 +2503,15 @@ def run(config: RunConfig, jobs: int = 1,
             BOUNDARIES_COLUMNS_PHASES_CURVATURE,
             GRAINS_COLUMNS_PHASES,
         )
+        tw_grain_extra = tw_bound_extra = None
+        if twin_res is not None:
+            from grainsmith.io.twins_report import boundaries_extra, grains_extra
+
+            tw_grain_extra = grains_extra(twin_res)
+            tw_bound_extra = boundaries_extra(twin_res, boundary_reports)
         write_grains_csv(grain_reports, outdir / out.csv.grains,
                          columns=GRAINS_COLUMNS_PHASES if multiphase
-                                 else None)
+                                 else None, extra=tw_grain_extra)
         files.append(outdir / out.csv.grains)
         curv_on = curvature_res is not None
         if multiphase and curv_on:
@@ -2431,8 +2523,22 @@ def run(config: RunConfig, jobs: int = 1,
         else:
             bcols = None
         write_boundaries_csv(boundary_reports, outdir / out.csv.boundaries,
-                             columns=bcols)
+                             columns=bcols, extra=tw_bound_extra)
         files.append(outdir / out.csv.boundaries)
+        if twin_res is not None:
+            from grainsmith.io.twins_report import (
+                write_twins_contacts_csv,
+                write_twins_report_csv,
+                write_twins_report_md,
+            )
+
+            tcfg = config.twins
+            assert tcfg is not None
+            write_twins_report_csv(twin_res, outdir / tcfg.report_csv)
+            write_twins_report_md(twin_res, tcfg, outdir / tcfg.report_md)
+            write_twins_contacts_csv(twin_res, outdir / tcfg.contacts_csv)
+            files.extend([outdir / tcfg.report_csv, outdir / tcfg.report_md,
+                          outdir / tcfg.contacts_csv])
 
         # Texture outputs: MDF histogram + MTEX-ready ODF.
         # Multiphase runs write PER-PHASE files (mdf_<name>.csv,
@@ -2558,6 +2664,11 @@ def run(config: RunConfig, jobs: int = 1,
 
         # summary.csv last: it contains every gate result (incl. G10) and
         # the complete stage timings (its own serialization is excluded).
+        twin_summary_rows = None
+        if twin_res is not None:
+            from grainsmith.io.twins_report import summary_rows as _twin_summary
+
+            twin_summary_rows = _twin_summary(twin_res)
         rows = _summary_rows(config, provenance, crystals, tess, msd, cutoff,
                              type_map, n_generated, n_deleted, atoms,
                              timings, gates, sdot_res=sdot_res,
@@ -2570,6 +2681,7 @@ def run(config: RunConfig, jobs: int = 1,
                              doping_rows=(doping_res.summary_rows
                                           if doping_res is not None
                                           else None),
+                             twin_rows=twin_summary_rows,
                              environment=environment,
                              statistics=statistics,
                              analysis_grid=vg,
@@ -2605,6 +2717,7 @@ def run(config: RunConfig, jobs: int = 1,
             n_generated=n_generated, n_deleted=n_deleted, d_nn=d_nn_min,
             files=files, phase_of=phase_of, statistics=statistics,
             peak_rss_bytes=mem.peak_rss_bytes, provenance=provenance,
+            twins=twin_res,
         )
     except Exception as exc:
         log.exception("grainsmith generation failed: %s", exc)

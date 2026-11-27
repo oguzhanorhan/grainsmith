@@ -2028,6 +2028,10 @@ class TwinsConfig(BaseModel):
         default="twins_report.md",
         description="Filename of the human-readable twins report.",
     )
+    contacts_csv: str = Field(
+        default="twins_contacts.csv",
+        description="Filename of the per-contact table (one row per exact boundary patch).",
+    )
 
     @model_validator(mode="after")
     def _check_f3(self) -> "TwinsConfig":

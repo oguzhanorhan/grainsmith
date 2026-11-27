@@ -1,0 +1,90 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu polycrystal with COHERENT {111} Sigma3 twin lamellae (H+ generator).
+#
+# WHAT THIS TEACHES
+#   * twins: — every grain of the tessellation becomes a twin-related domain
+#     (TRD). Inside each TRD a multi-generation binary space partition by
+#     {111} planes of the piece's OWN lattice creates coherent Sigma3 lamellae:
+#     each piece is the mirror image of its parent across the cut plane
+#     (R_twin = R Rot180(v), origin shifted by 2 d111 n so the stacking is
+#     exactly coherent — no atom is ever deleted across a coherent plane).
+#   * f3_target — the target COHERENT {111} Sigma3 area fraction of the whole
+#     grain-boundary network (coherent twin area / all boundary area), met to
+#     `tolerance` (default 2e-3).  Use `f3_target: capacity` to build the
+#     largest fraction the constraints allow and report it.
+#   * m_min / s_min (both >= 3, mandatory): every piece keeps >= 3 {111}
+#     cut-plane layers and every lamella has a mirror-layer separation s >= 3
+#     (s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin).
+#   * identity_gate: lattice_inherit (default) — same-orientation contacts are
+#     accepted only if perfect or inherited from the untwinned periodic box.
+#   * p_multi / max_generation — Sigma9 (and Sigma27) arise where twin planes of
+#     different {111} variants cross; p_multi sets how often a twin is cut by a
+#     different variant, max_generation caps the twin-of-twin depth.
+#   * Every stochastic choice uses the dedicated `twins` RNG stream: same seed ->
+#     bit-identical model, and configs without a twins block are unaffected.
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins/cu_hplus_twins.yaml
+#   grainsmith generate examples/twins/cu_hplus_twins.yaml
+#   Read twins_report.md (targets, gates, Sigma3^n composition, triple lines),
+#   boundaries.csv (coherent, boundary_type, sigma_exact columns) and grains.csv
+#   (parent_envelope_id, generation, twin_role, ...).
+
+meta:
+  title: "FCC Cu, 10 TRDs, coherent {111} Sigma3 twin lamellae (f3 = 0.30)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261127
+
+box:
+  lengths: [120.0, 120.0, 120.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 10
+  min_seed_distance: auto
+  lloyd_iterations: 0
+  size_distribution:
+    type: lognormal
+    sigma_log: 0.35
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella
+  f3_target: 0.30
+  tolerance: 0.002
+  max_generation: 2
+  p_multi: 0.5
+  twinned_fraction: 1.0
+  thickness: {median_layers: 6, sigma: 0.5}
+  m_min: 3
+  s_min: 3
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_hplus_twins
+  lammps:
+    filename: cu_hplus_twins.lmp
+    atom_style: atomic

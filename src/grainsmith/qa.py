@@ -16,7 +16,9 @@ grain-count and volume fractions. G26 closes the LAST gap in that group:
 G22/odf_drift_max control the TESSELLATION-volume-weighted ODF, but the
 artefact shipped to an MD user is ATOM-count weighted, and G26 measures
 the (atoms/grain)^(-1/3) discretisation floor between the two.
-All results land in summary.csv regardless of which gates a given run
+G27-G32 are recorded only for runs with a ``twins:`` block (coherent-twin
+generator, docs/physics.md); they re-measure the construction from the finished
+geometry. All results land in summary.csv regardless of which gates a given run
 exercises.
 
 Gate locations
@@ -92,6 +94,29 @@ G26 atomistic ODF-weighting discretisation → gate_g26_odf_weighting_floor
                                             atom-count weight, the gap
                                             odf_drift_max does NOT cover —
                                             see docstring below)
+
+G27 twin geometry closure                 → gate_g27_twin_closure (hard;
+                                            ``twins:`` runs only — volume per
+                                            TRD, box volume and per-piece
+                                            surface area closure, exact
+                                            polytope path)
+G28 coherent-twin registry                → gate_g28_twin_registry (hard;
+                                            every coherent {111} contact is a
+                                            perfect 3-D twin, re-measured, and
+                                            no atom is deleted across a
+                                            purely coherent boundary)
+G29 lamella thickness                     → gate_g29_twin_thickness (hard;
+                                            mirror-layer separation >= s_min
+                                            and cut-plane layers >= m_min)
+G30 identity contacts                     → gate_g30_twin_identity (hard; no
+                                            same-orientation contact with a
+                                            NEW misfit)
+G31 twin-target fidelity                  → gate_g31_twin_targets (warn-only;
+                                            achieved vs target for f3 / f9,
+                                            capacity report)
+G32 self-join level                       → gate_g32_selfjoin (warn-only;
+                                            OK/INFO/WARN/SEVERE of the
+                                            TRD-touches-own-image artefact)
 
 Construction-enforced gates raise immediately; the evaluator functions here
 return GateResult so the pipeline can record every outcome into summary.csv.
@@ -1687,3 +1712,104 @@ def nominal_composition_phases(
         for sp, x in nom.items():
             fractions[sp] = fractions.get(sp, 0.0) + float(wp) * float(x)
     return fractions
+
+
+# ---------------------------------------------------------------------------
+# Coherent-twin gates G27-G32 (``twins:`` runs only)
+# ---------------------------------------------------------------------------
+
+TWIN_CLOSURE_TOL: float = 1.0e-9
+"""Relative closure tolerance of G27: volume/area sums of exact polytopes close to
+round-off (~1e-15 measured); 1e-9 leaves 6 orders of margin and is far below any
+physical effect."""
+
+
+def gate_g27_twin_closure(audit: dict) -> GateResult:
+    """G27 (hard): the twin pieces tile every TRD and the box exactly, and the contact
+    areas of every piece sum to its surface area (exact polytope path)."""
+    worst = max(audit["max_trd_volume_closure_rel"], audit["box_volume_closure_rel"],
+                audit["max_piece_area_closure_rel"],
+                audit["total_area_bookkeeping_err_rel"])
+    return GateResult(
+        gate="G27", passed=worst <= TWIN_CLOSURE_TOL, measured=worst,
+        message=(f"twin closure: TRD volume {audit['max_trd_volume_closure_rel']:.2e}, box "
+                 f"volume {audit['box_volume_closure_rel']:.2e}, piece surface area "
+                 f"{audit['max_piece_area_closure_rel']:.2e} (relative; tolerance "
+                 f"{TWIN_CLOSURE_TOL:g})"))
+
+
+def gate_g28_twin_registry(audit: dict, n_deleted_coherent: int | None) -> GateResult:
+    """G28 (hard): every coherent {111} contact re-measures as a perfect 3-D twin
+    (plane at a half-integer layer of both lattices and lattice b = mirror image of
+    lattice a through the mirror layer up to a FCC vector), and -- when the atomistic
+    ledger is available -- no atom is deleted across a boundary that is purely coherent."""
+    nfail = int(audit["n_registry_failures"])
+    ndel = 0 if n_deleted_coherent is None else int(n_deleted_coherent)
+    passed = nfail == 0 and ndel == 0
+    at = ("atomistic check not evaluated" if n_deleted_coherent is None
+          else f"{ndel} atoms deleted across purely coherent boundaries")
+    return GateResult(
+        gate="G28", passed=passed, measured=nfail + ndel,
+        message=(f"{nfail} of {audit['n_coherent_contacts']} coherent contacts fail the "
+                 f"3-D registry test; {at}"))
+
+
+def gate_g29_twin_thickness(audit: dict, s_min: int, m_min: int) -> GateResult:
+    """G29 (hard): every lamella has mirror-layer separation s >= s_min (s = 1 is an
+    intrinsic and s = 2 an extrinsic stacking fault, not a twin) and every piece bounded
+    by a coherent plane has >= m_min cut-plane layers along its normal."""
+    nbad = int(audit["n_separation_below_smin"])
+    mn = audit["min_coherent_slab_layers"]
+    layers_ok = (mn != mn) or mn >= m_min - 1e-6          # NaN: no coherent contact
+    sep = audit["min_mirror_separation"]
+    return GateResult(
+        gate="G29", passed=(nbad == 0 and layers_ok), measured=sep,
+        message=(f"{audit['n_lamella_separations']} lamella separation(s); minimum s = {sep} "
+                 f"(s_min {s_min}), {nbad} below s_min; minimum slab thickness "
+                 f"{mn:.3f} layers (m_min {m_min})"))
+
+
+def gate_g30_twin_identity(audit: dict) -> GateResult:
+    """G30 (hard): no contact between pieces of the SAME orientation creates a new
+    defect: each is a perfect continuation (translation = lattice vector) or an inherited
+    self-join (same TRD, misfit = the pre-existing eps0)."""
+    ic = audit["identity_contacts"]
+    return GateResult(
+        gate="G30", passed=ic["new_misfit"] == 0, measured=ic["new_misfit"],
+        message=(f"same-orientation contacts: {ic['perfect']} perfect, {ic['inherited']} "
+                 f"inherited, {ic['new_misfit']} new-misfit"))
+
+
+def gate_g31_twin_targets(report: dict) -> GateResult:
+    """G31 (warn-only): achieved vs target of every controlled quantity; 'capacity'
+    reports the reached value."""
+    f3, t3, tol = report["f3_coherent"], report["f3_target"], report["tolerance"]
+    parts = []
+    ok = True
+    if isinstance(t3, str):
+        parts.append(f"f3 capacity = {f3:.4f} (stop: {report['build_stop_reason']})")
+    else:
+        ok &= abs(f3 - t3) <= tol
+        parts.append(f"f3 {f3:.4f} vs target {t3:.4f} (|err| {abs(f3 - t3):.2e}, tol "
+                     f"{tol:g}; stop: {report['build_stop_reason']})")
+    t9 = report.get("f9_target")
+    if t9 is not None:
+        ok &= abs(report["f9_strict"] - t9) <= tol
+        parts.append(f"f9 {report['f9_strict']:.4f} vs target {t9:.4f}")
+    if report.get("capacity_warning"):
+        parts.append(f"capacity warning: target above f3_max ~ {report['capacity_f3_max_est']:.3f}")
+    level = "ok" if ok else "WARN"
+    return GateResult(gate="G31", passed=True, measured=f3,
+                      message=f"{level}: " + "; ".join(parts))
+
+
+def gate_g32_selfjoin(report: dict) -> GateResult:
+    """G32 (warn-only): self-join diagnostic level of the untwinned tessellation."""
+    lvl = report["selfjoin_level"]
+    return GateResult(
+        gate="G32", passed=True, measured=report["selfjoin_area_share"],
+        message=(f"{'WARN' if lvl in ('WARN', 'SEVERE') else 'ok'}: self-join level {lvl}: "
+                 f"{report['selfjoin_n_trd']} TRD(s) touch their own periodic image (volume "
+                 f"share {report['selfjoin_vol_share']:.3f}, area share "
+                 f"{report['selfjoin_area_share']:.2e}, area-weighted |eps0| "
+                 f"{report['selfjoin_eps0_aw']:.3f} A)"))

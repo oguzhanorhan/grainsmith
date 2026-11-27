@@ -1,0 +1,268 @@
+"""Twin outputs: grains.csv / boundaries.csv extra columns, twins report CSV/MD, summary rows.
+
+Output contract (``twins:`` runs only; runs without the block write none of this):
+
+grains.csv gains (after the standard columns)
+    parent_envelope_id   id of the twin-related domain (TRD) the piece was cut from
+    generation           twin generation (0 = parent orientation, +1 per mirror operation)
+    bsp_depth            number of {111} cuts on the piece's path from its TRD
+    twin_role            root | near | twin | far  (position in the creating operation)
+    twin_plane_hkl       {111} family of the creating plane in the piece's own crystal frame
+    twin_plane_nx/ny/nz  lab-frame unit normal of the creating plane (0 for roots)
+    lamella_layers       cut-plane layers of the lamella this piece IS (twin role), else -1
+    mirror_separation    mirror-layer separation s of that lamella, else -1
+    (``seed_x/y/z`` of a twin piece is its LATTICE ORIGIN c: atom = c + R @ lattice)
+
+boundaries.csv gains
+    coherent             true iff every contact of the pair is a coherent {111} twin
+    coherent_area_A2     coherent-twin area of the pair
+    boundary_type        type of the largest contact of the pair: coherent_twin |
+                         incoherent_S3 | S9 | S27a | S27b | own_image | random |
+                         identity_perfect | identity_inherited | identity_new_misfit
+    sigma_exact          strict (<= 1e-6 deg from the EXACT rotation) Sigma of the pair:
+                         3 | 9 | 27a | 27b | '' (``csl_sigma`` keeps the Brandon assignment)
+"""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+import numpy as np
+
+from grainsmith.io.common import atomic_writer, fmt
+from grainsmith.tessellation.twins import crystallography as xtal
+
+GRAINS_COLUMNS_TWINS: list[str] = [
+    "parent_envelope_id", "generation", "bsp_depth", "twin_role", "twin_plane_hkl",
+    "twin_plane_nx", "twin_plane_ny", "twin_plane_nz", "lamella_layers",
+    "mirror_separation",
+]
+BOUNDARIES_COLUMNS_TWINS: list[str] = [
+    "coherent", "coherent_area_A2", "boundary_type", "sigma_exact",
+]
+CONTACT_COLUMNS: list[str] = [
+    "piece_a", "piece_b", "kind", "area_A2", "nx", "ny", "nz", "shift_x", "shift_y",
+    "shift_z", "boundary_type", "sigma_exact", "strict_sigma3", "strict_sigma9", "coherent",
+    "plane_dev_a_deg", "plane_dev_b_deg", "disorientation_deg",
+]
+
+
+def grains_extra(res) -> dict[str, list]:
+    """Extra grains.csv columns, one value per piece (final piece-id order)."""
+    n = res.n_pieces
+    return {
+        "parent_envelope_id": [int(x) for x in res.trd_of],
+        "generation": [int(x) for x in res.generation],
+        "bsp_depth": [int(x) for x in res.depth],
+        "twin_role": list(res.role),
+        "twin_plane_hkl": list(res.variant),
+        "twin_plane_nx": [float(res.plane_normal[i, 0]) for i in range(n)],
+        "twin_plane_ny": [float(res.plane_normal[i, 1]) for i in range(n)],
+        "twin_plane_nz": [float(res.plane_normal[i, 2]) for i in range(n)],
+        "lamella_layers": [int(x) for x in res.lamella_layers],
+        "mirror_separation": [int(x) for x in res.mirror_sep],
+    }
+
+
+def pair_table(res) -> dict[tuple[int, int], dict]:
+    """Per piece pair (i<j): total/coherent area, dominant type, strict Sigma."""
+    ct = res.contacts
+    pairs: dict[tuple[int, int], dict] = {}
+    for k in range(len(ct["area"])):
+        a, b = int(ct["a"][k]), int(ct["b"][k])
+        if a == b:
+            continue
+        key = (min(a, b), max(a, b))
+        d = pairs.setdefault(key, dict(area=0.0, coh=0.0, by={}, code=int(ct["strict_code"][k])))
+        d["area"] += float(ct["area"][k])
+        lab = str(ct["label"][k])
+        d["by"][lab] = d["by"].get(lab, 0.0) + float(ct["area"][k])
+        if lab == "coherent_twin":
+            d["coh"] += float(ct["area"][k])
+    return pairs
+
+
+def boundaries_extra(res, boundary_reports) -> dict[str, list]:
+    pairs = pair_table(res)
+    out: dict[str, list] = {c: [] for c in BOUNDARIES_COLUMNS_TWINS}
+    for r in boundary_reports:
+        d = pairs.get((r.grain_i, r.grain_j))
+        if d is None:
+            out["coherent"].append(False)
+            out["coherent_area_A2"].append(0.0)
+            out["boundary_type"].append("")
+            out["sigma_exact"].append("")
+            continue
+        top = max(sorted(d["by"]), key=lambda k: d["by"][k])
+        out["coherent"].append(bool(d["coh"] >= d["area"] * (1.0 - 1e-12)))
+        out["coherent_area_A2"].append(float(d["coh"]))
+        out["boundary_type"].append(top)
+        out["sigma_exact"].append(xtal.KEYS[d["code"]] if d["code"] >= 0 else "")
+    return out
+
+
+def n_deleted_coherent(res, boundary_reports) -> int:
+    """Atoms deleted by overlap removal across boundaries that are purely coherent."""
+    pairs = pair_table(res)
+    tot = 0
+    for r in boundary_reports:
+        d = pairs.get((r.grain_i, r.grain_j))
+        if d is not None and d["coh"] >= d["area"] * (1.0 - 1e-12) and d["area"] > 0:
+            tot += int(r.n_overlap_deleted)
+    return tot
+
+
+def _scalar_rows(report: dict) -> list[tuple[str, str, object]]:
+    rows = []
+    for k, v in report.items():
+        if isinstance(v, dict):
+            for kk, vv in v.items():
+                rows.append((k, str(kk), vv))
+        elif isinstance(v, (list, tuple)):
+            if k.startswith("lamella_"):
+                arr = np.asarray(v)
+                rows.append((k, "count", int(arr.size)))
+                if arr.size:
+                    rows.append((k, "min", int(arr.min())))
+                    rows.append((k, "median", float(np.median(arr))))
+                    rows.append((k, "max", int(arr.max())))
+            else:
+                rows.append((k, "value", " ".join(str(x) for x in v)))
+        else:
+            rows.append((k, "value", v))
+    return rows
+
+
+def _fmt(v):
+    if isinstance(v, (np.generic,)):
+        v = v.item()
+    if isinstance(v, float):
+        return fmt(v) if np.isfinite(v) else ("nan" if np.isnan(v) else ("inf" if v > 0 else "-inf"))
+    return v
+
+
+def write_twins_report_csv(res, path: Path) -> None:
+    """twins_report.csv -- long format (key, sub, value) of every diagnostic."""
+    with atomic_writer(Path(path), newline="") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(["quantity", "subkey", "value"])
+        for k, sub, v in _scalar_rows(res.report):
+            w.writerow([k, sub, _fmt(v)])
+
+
+def write_twins_contacts_csv(res, path: Path) -> None:
+    """twins_contacts.csv -- one row per grain-boundary contact (exact polygon patch)."""
+    ct = res.contacts
+    with atomic_writer(Path(path), newline="") as fh:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(CONTACT_COLUMNS)
+        for k in range(len(ct["area"])):
+            code = int(ct["strict_code"][k])
+            w.writerow([
+                int(ct["a"][k]), int(ct["b"][k]), str(ct["kind"][k]), _fmt(float(ct["area"][k])),
+                *(_fmt(float(x)) for x in ct["n"][k]), *(_fmt(float(x)) for x in ct["shift"][k]),
+                str(ct["label"][k]), xtal.KEYS[code] if code >= 0 else "",
+                bool(ct["s3"][k]), bool(ct["s9"][k]), bool(ct["coh"][k]),
+                _fmt(float(ct["plane_dev_a"][k])), _fmt(float(ct["plane_dev_b"][k])),
+                _fmt(float(ct["disorientation_deg"][k]))])
+
+
+def summary_rows(res) -> list[tuple[str, str, object]]:
+    """``twins`` section of summary.csv: the scalar diagnostics."""
+    rows = []
+    for k, v in res.report.items():
+        if isinstance(v, (dict, list, tuple)) or v is None:
+            continue
+        rows.append(("twins", k, v))
+    return rows
+
+
+def write_twins_report_md(res, twins_cfg, path: Path) -> None:
+    """Human-readable twins report (what was built, the gates, the diagnostics)."""
+    r = res.report
+    t3 = r["f3_target"]
+    lines = [
+        "# Coherent-twin (H+) report",
+        "",
+        f"Engine: **{r['engine']}**; {r['n_trd']} twin-related domains (TRDs) -> "
+        f"{r['n_pieces']} pieces ({r['n_trd_twinned']} TRDs twinned); geometry sha256[:16] "
+        f"`{r['geometry_sha256_16']}`.",
+        "",
+        "## Targets",
+        "",
+        "| quantity | target | achieved | note |",
+        "|---|---|---|---|",
+        f"| coherent {{111}} Sigma3 area fraction f3 | {t3 if isinstance(t3, str) else f'{t3:.4f}'} "
+        f"| {r['f3_coherent']:.4f} | stop: {r['build_stop_reason']}; tolerance {r['tolerance']:g} |",
+    ]
+    if r.get("f9_target") is not None:
+        lines.append(f"| strict Sigma9 area fraction f9 | {r['f9_target']:.4f} | {r['f9_strict']:.4f} | |")
+    else:
+        lines.append(f"| strict Sigma9 area fraction f9 | (not targeted) | {r['f9_strict']:.4f} | |")
+    lines += [
+        "",
+        f"Capacity pre-check: S_V = {r['capacity_S_V_per_A']:.4g} 1/A, lambda_min = "
+        f"{r['capacity_lambda_min_A']:.3f} A, x = {r['capacity_x']:.3f}, "
+        f"f3_max ~ 1/(1+x/eta) = {r['capacity_f3_max_est']:.3f} (eta = {r['capacity_eta']}); "
+        f"warning: **{r['capacity_warning']}**.",
+        "",
+        "## Boundary network (area shares)",
+        "",
+        "| type | share |",
+        "|---|---|",
+    ]
+    for t in ("coherent_twin", "incoherent_S3", "S9", "S27a", "S27b", "own_image", "random",
+              "identity_perfect", "identity_inherited", "identity_new_misfit"):
+        lines.append(f"| {t} | {r['share_' + t]:.4f} |")
+    lines += [
+        "",
+        f"Strict Sigma3^n (exact CSL rotations): f3 = {r['strict_f3']:.4f}, f9 = {r['strict_f9']:.4f}, "
+        f"f27a = {r['strict_f27a']:.4f}, f27b = {r['strict_f27b']:.4f}; coherent share of strict "
+        f"Sigma3 = {r['share_coherent_of_strict_S3']:.4f}; f3 excluding perfect continuations = "
+        f"{r['f3_interface']:.4f}.",
+        "",
+        "## Gates re-measured from the finished geometry",
+        "",
+        f"* coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
+        f"**{r['n_registry_failures']}**",
+        f"* lamella mirror-layer separations: {r['n_lamella_separations']}; minimum s = "
+        f"**{r['min_mirror_separation']}** (s_min = {twins_cfg.s_min}); below s_min: "
+        f"**{r['n_separation_below_smin']}**",
+        f"* minimum coherent slab thickness: {r['min_coherent_slab_layers']:.3f} layers "
+        f"(m_min = {twins_cfg.m_min})",
+        f"* same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "
+        f"{r['identity_contacts']['inherited']} inherited, **{r['identity_contacts']['new_misfit']}** "
+        f"new-misfit (identity gate: {twins_cfg.identity_gate})",
+        f"* closure (relative): TRD volume {r['max_trd_volume_closure_rel']:.1e}, box volume "
+        f"{r['box_volume_closure_rel']:.1e}, piece surface area {r['max_piece_area_closure_rel']:.1e}",
+        "",
+        "## Thin tips (diagnostic; wedge rule R1 "
+        + ("ON" if twins_cfg.wedge_rule.enabled else "OFF") + ")",
+        "",
+        f"Thin-tip area (local chord < {r['thin_lam']:.2f} A): {r['thin_thin_tip_share']:.4f} of the "
+        f"coherent area; sliver area (outside the delta = {r['thin_delta']:.1f} A / delta_int = "
+        f"{r['thin_delta_int']:.2f} A bands): {r['thin_sliver_share']:.4f}.",
+        "",
+        "## Self-join diagnostic (untwinned tessellation)",
+        "",
+        f"Level **{r['selfjoin_level']}**: {r['selfjoin_n_trd']} TRD(s) touch their own periodic "
+        f"image (volume share {r['selfjoin_vol_share']:.3f}, area share "
+        f"{r['selfjoin_area_share']:.2e}); area-weighted |eps0| = {r['selfjoin_eps0_aw']:.3f} A "
+        f"(normal {r['selfjoin_eps0_normal_aw']:.3f}, in-plane {r['selfjoin_eps0_inplane_aw']:.3f}), "
+        f"max {r['selfjoin_eps0_max']:.3f} A; predicted deleted-atom fraction "
+        f"{r['selfjoin_f_del_pred']:.2e}.",
+        "",
+        "## Triple lines",
+        "",
+        f"{r['junction_n_lines']:.0f} lines: J0 = {r['junction_J0']:.0f}, J1 = {r['junction_J1']:.0f}, "
+        f"J2 = {r['junction_J2']:.0f}, J3 = {r['junction_J3']:.0f} (Brandon-special boundaries "
+        f"per line, Sigma <= 29); CSL product rule: strict {r['junction_strict_violating']:.0f} of "
+        f"{r['junction_strict_testable']:.0f} testable lines violate, Brandon "
+        f"{r['junction_brandon_violating']:.0f} of {r['junction_brandon_testable']:.0f}.",
+        "",
+        "Full quantities: `" + twins_cfg.report_csv + "`; per-contact table: `"
+        + twins_cfg.contacts_csv + "`.",
+        "",
+    ]
+    with atomic_writer(Path(path), newline="") as fh:
+        fh.write("\n".join(lines))
