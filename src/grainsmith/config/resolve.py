@@ -143,7 +143,8 @@ def resolve_config(
     # (a provided value is cross-checked against the derived count at
     # run time).  Checked early — later rules compare against it.
     if (config.grains.number is None
-            and config.boundaries.geometry != "voxel_import"):
+            and config.boundaries.geometry != "voxel_import"
+            and not _is_commensurate(config)):          # Rule 37: derived from the geometry
         raise ConfigError(
             "grains.number is required (it is derived from the label "
             "field only for boundaries.geometry 'voxel_import')."
@@ -208,6 +209,8 @@ def resolve_config(
     # box.cells (triclinic lattice-multiple single-crystal box)
     # preconditions.  Runs AFTER Rule 27 so config.crystal.lattice is
     # resolved for both the CIF and manual input paths.
+    if _is_commensurate(config):
+        _resolve_commensurate(config)        # Rules 36-40: derives box.lengths / grains.number
     _resolve_box_cells(config)
 
     # Rule 4: csl=true requires a cubic point group (§6.10).  The
@@ -872,25 +875,8 @@ def resolve_config(
     return config
 
 
-def _resolve_twins(config: RunConfig) -> None:
-    """Rules 31-35: cross-field rules of the ``twins:`` block (coherent-twin generator).
-
-    The physics behind each restriction (v1 scope): the twin construction mirrors a
-    FCC lattice through a {111} layer, which is an exact symmetry operation only for a
-    centrosymmetric monatomic FCC lattice (Rule 31); the periodic partner bookkeeping and
-    the atom fill assume an orthogonal, fully periodic box (Rule 32); quantities the
-    twin pieces would silently invalidate -- the MDF target is defined on TRD
-    boundaries, dopant segregation on random GBs -- are rejected, not approximated
-    (Rule 33); a lamella must physically fit inside a grain (Rule 34); targets must be
-    reachable by construction (Rule 35).
-    """
-    import math
-
-    tw = config.twins
-    assert tw is not None
-    where = "twins"
-
-    # Rule 31: FCC centrosymmetric phases only (v1), single phase.
+def _twins_rule31(config: RunConfig) -> None:
+    """Rule 31: coherent twins need ONE centrosymmetric monatomic FCC phase (v1)."""
     if config.phases is not None:
         raise ConfigError(
             "twins cannot be combined with 'phases' (v1): a twin is the mirror image of "
@@ -915,6 +901,36 @@ def _resolve_twins(config: RunConfig) -> None:
             f"{crys.space_group.number} with {len(sites)} Wyckoff site(s). "
             "Remove 'twins' for other structures.")
 
+
+def _resolve_twins(config: RunConfig) -> None:
+    """Rules 31-35: cross-field rules of the ``twins:`` block (coherent-twin generator).
+
+    The physics behind each restriction (v1 scope): the twin construction mirrors a
+    FCC lattice through a {111} layer, which is an exact symmetry operation only for a
+    centrosymmetric monatomic FCC lattice (Rule 31); the periodic partner bookkeeping and
+    the atom fill assume an orthogonal, fully periodic box (Rule 32); quantities the
+    twin pieces would silently invalidate -- the MDF target is defined on TRD
+    boundaries, dopant segregation on random GBs -- are rejected, not approximated
+    (Rule 33); a lamella must physically fit inside a grain (Rule 34); targets must be
+    reachable by construction (Rule 35).
+    """
+    import math
+
+    tw = config.twins
+    assert tw is not None
+    where = "twins"
+    if tw.mode == "commensurate":
+        return        # Rules 31, 32a-c, 33 and 36-40 were applied by _resolve_commensurate
+    if tw.commensurate is not None:
+        raise ConfigError(
+            "twins (Rule 36a): the 'twins.commensurate' block is only valid with "
+            "mode: commensurate (got mode '" + tw.mode + "').")
+
+    _twins_rule31(config)
+    crys = config.crystal
+    assert crys is not None
+    lat = crys.lattice
+
     # Rule 32: orthogonal, fully periodic box; >= 2 grains; polytope or sample path.
     if config.box.cells is not None:
         raise ConfigError(
@@ -933,8 +949,9 @@ def _resolve_twins(config: RunConfig) -> None:
             "built-in tessellation instead.")
     if config.grains.number is None or config.grains.number < 2:
         raise ConfigError(
-            "twins (Rule 32d): grains.number >= 2 is required (the single-crystal / "
-            "bicrystal commensurate mode is a separate, future mode).")
+            "twins (Rule 32d): grains.number >= 2 is required for the random-TRD modes "
+            "(lamella, bsp); N = 1 / N = 2 models with exact box commensurability are "
+            "twins.mode: commensurate (Rules 36-40).")
     if config.boundaries.geometry == "curved":
         try:
             import skimage  # noqa: F401
@@ -1013,6 +1030,211 @@ def _resolve_twins(config: RunConfig) -> None:
                 "build will probably stop on its reject streak below the target. Use "
                 "'capacity' to obtain the reachable value.", tw.f3_target, f3_max, x,
                 ETA_CAPACITY)
+
+
+
+# ---------------------------------------------------------------------------
+# Commensurate mode (Rules 36-40)
+# ---------------------------------------------------------------------------
+_COMM_KEYS: dict[str, tuple[str, ...]] = {
+    "single_crystal": ("cells", "families", "random_families"),
+    "film": ("lateral_cells", "layers", "n_domains", "total_layers"),
+    "bicrystal": ("boundary_plane", "sigma", "tilt_axis", "lateral_multiples", "grain_periods",
+                  "grain_thickness_A", "grain2_translation", "translation_steps", "families",
+                  "random_families"),
+}
+_COMM_ALL = sorted({k for v in _COMM_KEYS.values() for k in v})
+_COMM_DEFAULTS = {"grain2_translation": "scan", "translation_steps": 8}
+
+
+def _is_commensurate(config: RunConfig) -> bool:
+    return config.twins is not None and config.twins.mode == "commensurate"
+
+
+def _resolve_commensurate(config: RunConfig) -> None:
+    """Rules 36-40: the commensurate mode of the ``twins:`` block.
+
+    Why a separate mode.  A random-orientation crystal never fits a periodic box (its lattice
+    is not periodic with the box: the self-join defect).  Here the box vectors are, BY
+    DEFINITION, exact lattice vectors (of the crystal, and for bicrystals of the coincidence-site
+    lattice), so the user only chooses discrete parameters and the geometry (box lengths,
+    orientations, twin planes) is derived and written back (``box.lengths``, ``grains.number``,
+    ``twins.commensurate.resolved``).  Re-loading ``resolved_config.yaml`` is idempotent: the
+    derived values are recomputed and must agree.
+
+    Rule 36: applicability (36a block <-> mode, 36b keys per kind, 36c twins controls that have
+    no meaning here, 36d global blocks that are derived, 36e identity gate).
+    Rule 37: derived box / grain count (37a user values must agree, 37b minimum box).
+    Rule 38: film stacking (38a thickness >= s_min, 38b mod-3 rule).
+    Rule 39: bicrystal geometry (39a plane / Sigma / tilt axis, 39b lateral multiples,
+    39c grain widths and translation).
+    Rule 40: periodic twin families (40a feasibility, 40b exclusivity).
+    """
+    import numpy as np
+
+    from grainsmith.tessellation.twins import crystallography as xtal
+    from grainsmith.tessellation.twins.commensurate import families as fam
+    from grainsmith.tessellation.twins.commensurate import plan as cplan
+
+    tw = config.twins
+    assert tw is not None
+    cm = tw.commensurate
+    # Rule 36a
+    if cm is None:
+        raise ConfigError(
+            "twins (Rule 36a): mode 'commensurate' needs the 'twins.commensurate' block "
+            "(kind: single_crystal | film | bicrystal).")
+    _twins_rule31(config)
+    # shared twins rules 32a-c and 33 (same meaning in every twins mode)
+    if config.box.cells is not None:
+        raise ConfigError("twins (Rule 32a): triclinic boxes (box.cells) are not supported; the "
+                          "commensurate boxes are orthogonal and derived (Rule 36d).")
+    if not all(config.box.periodic) or config.box.vacuum > 0:
+        raise ConfigError("twins (Rule 32b): twins need a fully periodic box without vacuum "
+                          "(box.periodic all true, box.vacuum 0).")
+    if config.boundaries.geometry != "flat":
+        raise ConfigError(
+            f"twins (Rule 36d): mode 'commensurate' builds flat slab geometry; boundaries.geometry "
+            f"must be 'flat', got {config.boundaries.geometry!r} (Rule 32c for voxel_import).")
+    if config.orientation.mdf_target is not None:
+        raise ConfigError("twins (Rule 33a): orientation.mdf_target cannot be combined with twins.")
+    if config.doping is not None:
+        raise ConfigError("twins (Rule 33b): doping cannot be combined with twins (v1).")
+
+    # Rule 36b: only the keys of the chosen kind
+    allowed = set(_COMM_KEYS[cm.kind])
+    for key in _COMM_ALL:
+        val = getattr(cm, key)
+        if val is None or val == _COMM_DEFAULTS.get(key):
+            continue
+        if key not in allowed:
+            raise ConfigError(
+                f"twins.commensurate (Rule 36b): '{key}' does not apply to kind '{cm.kind}' "
+                f"(keys of {cm.kind}: {', '.join(_COMM_KEYS[cm.kind])}).")
+    # Rule 36c: stochastic H+ controls have no meaning in commensurate mode
+    from grainsmith.config.schema import TwinsConfig
+
+    for key in ("f3_target", "f9_target", "tolerance", "max_generation", "p_multi",
+                "twinned_fraction", "min_piece_volume_A3"):
+        default = TwinsConfig.model_fields[key].default
+        if getattr(tw, key) != default:
+            raise ConfigError(
+                f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate' (no random "
+                "tessellation, no f3/f9 target); remove it.")
+    for key in ("wedge_rule", "crofton", "budget", "sample"):
+        default = TwinsConfig.model_fields[key].default_factory()
+        if getattr(tw, key) != default:
+            raise ConfigError(f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate'; remove it.")
+    film_random = cm.kind == "film" and cm.layers is None
+    if film_random and (cm.n_domains is None or cm.total_layers is None):
+        raise ConfigError(
+            "twins.commensurate (film) (Rule 36b): give either 'layers: [t_1, ..., t_J]' or the "
+            "random stack 'n_domains' + 'total_layers' (+ twins.thickness for the thickness law).")
+    if tw.thickness is not None and not film_random:
+        raise ConfigError(
+            "twins.thickness (Rule 36c) applies in commensurate mode only to a random film stack "
+            "(kind: film without 'layers'); remove it.")
+    if film_random and tw.thickness is None:
+        raise ConfigError(
+            "twins.thickness (Rule 36c): a random film stack (n_domains + total_layers) needs the "
+            "thickness law twins.thickness: {median_layers, sigma}.")
+    # Rule 36e
+    if tw.identity_gate != "lattice_inherit":
+        raise ConfigError(
+            "twins.identity_gate (Rule 36e): commensurate mode requires 'lattice_inherit' (the "
+            "default): periodic images of a commensurate crystal are same-orientation contacts that "
+            "are PERFECT continuations; 'reject' would refuse them. Self-join defects are excluded "
+            "by construction and re-measured (gates G30, G32).")
+    # Rule 36d: global blocks are derived, not user input
+    from grainsmith.config.schema import BoundariesConfig, GrainsConfig, OrientationConfig
+
+    gd = GrainsConfig().model_dump()
+    gu = config.grains.model_dump()
+    gd.pop("number"), gu.pop("number")
+    if gu != gd:
+        raise ConfigError("grains (Rule 36d): in mode 'commensurate' only grains.number (optional "
+                          "cross-check) is meaningful; the grain count and sizes follow from the "
+                          "geometry. Remove the other grains keys.")
+    if config.orientation.model_dump() != OrientationConfig().model_dump():
+        raise ConfigError("orientation (Rule 36d): in mode 'commensurate' orientations are derived "
+                          "from the geometry (film z||[111]; bicrystal (hk0)[001]); remove the "
+                          "orientation block.")
+    if config.boundaries.model_dump() != BoundariesConfig().model_dump():
+        # overlap_removal is allowed to differ (its cutoff is a user choice of the gate G7)
+        bd, bu = BoundariesConfig().model_dump(), config.boundaries.model_dump()
+        bd.pop("overlap_removal", None), bu.pop("overlap_removal", None)
+        if bd != bu:
+            raise ConfigError("boundaries (Rule 36d): in mode 'commensurate' only "
+                              "boundaries.overlap_removal can be set (geometry is flat slabs).")
+
+    a = float(config.crystal.lattice.a)  # type: ignore[union-attr]  (Rule 31)
+    plan = cplan.make_plan(cm, a, tw.s_min)           # Rules 37b, 38, 39 raise ConfigError
+    # Rule 40: families
+    if cm.families is not None and cm.random_families is not None:
+        raise ConfigError("twins.commensurate (Rule 40b): 'families' and 'random_families' are "
+                          "mutually exclusive.")
+    if cm.kind == "film" and (cm.families or cm.random_families):
+        raise ConfigError("twins.commensurate (Rule 40b): a film is defined by its layer stack; "
+                          "'families' / 'random_families' do not apply.")
+    d111 = a / np.sqrt(3.0)
+    for i, f in enumerate(cm.families or []):
+        if f.grain >= plan.n_grains:
+            raise ConfigError(f"twins.commensurate.families[{i}].grain = {f.grain}: the model has "
+                              f"{plan.n_grains} grain(s) (Rule 40a).")
+        k = fam.VARIANT_NAMES.index(f.variant)
+        n = plan.slabs[f.grain].R @ xtal.VARIANTS[k]
+        n = n / np.linalg.norm(n)
+        Pn = fam.image_period_layers(n, plan.vecs, d111)
+        opts = fam.period_options(Pn, tw.s_min, tw.m_min)
+        where = f"twins.commensurate.families[{i}] (variant {f.variant}, grain {f.grain})"
+        if Pn is None:
+            raise ConfigError(
+                f"{where} (Rule 40a): the images of this {{111}} plane under the periodic box vectors "
+                "do not fall on atomic {111} layers, so the plane cannot be made periodic in this box. "
+                "Choose another variant or other box multiples.")
+        if f.period_layers not in opts:
+            raise ConfigError(
+                f"{where} (Rule 40a): period_layers = {f.period_layers} is not admissible. The plane "
+                f"images repeat every {Pn} layer(s) in this box, so the family period must divide "
+                f"{Pn} and leave room for two slabs of >= s_min = {tw.s_min} layers: admissible "
+                f"periods = {opts}.")
+        if f.thickness_layers % 3 != 0:
+            raise ConfigError(
+                f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} is not a multiple of 3. "
+                "The lamella and the matrix on its two sides differ by the offset 2 s d111 along the "
+                "plane normal, which is a lattice vector only if 3 | s (mod-3 rule): use "
+                f"{[h for h in fam.thickness_options(f.period_layers, tw.s_min, tw.m_min)]}.")
+        if f.thickness_layers < tw.s_min or (f.period_layers and f.period_layers - f.thickness_layers < tw.s_min):
+            raise ConfigError(
+                f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} and period_layers = "
+                f"{f.period_layers} leave a slab thinner than s_min = {tw.s_min} layers (stacking "
+                "fault, not a twin).")
+        if f.period_layers and f.offset_layers >= f.period_layers:
+            raise ConfigError(f"{where} (Rule 40a): offset_layers must be < period_layers.")
+    if cm.random_families is not None and cm.random_families.generation > 1:
+        log.warning("twins.commensurate.random_families.generation = %d: generation-g planes need "
+                    "box multiples of 3^(g-1) cells to be admissible; proposals that are not are "
+                    "rejected (counts in the twins report).", cm.random_families.generation)
+
+    # Rule 37a: derived box and grain count; user values (e.g. a re-loaded resolved_config) must agree
+    L = [float(v) for v in plan.L]
+    if config.box.lengths is not None and not np.allclose(config.box.lengths, L, rtol=1e-9, atol=0.0):
+        raise ConfigError(
+            f"box.lengths (Rule 37a): in mode 'commensurate' the box is derived from the lattice "
+            f"(derived {L}); remove box.lengths or use the derived value (given "
+            f"{list(config.box.lengths)}).")
+    if config.grains.number is not None and int(config.grains.number) != plan.n_grains:
+        raise ConfigError(
+            f"grains.number (Rule 37a): kind '{cm.kind}' has {plan.n_grains} grain(s); remove "
+            f"grains.number or set it to {plan.n_grains} (given {config.grains.number}).")
+    config.box.lengths = L
+    config.grains.number = plan.n_grains
+    info = dict(plan.info)
+    info.update(units="lengths in Angstrom, angles in degrees, quaternions scalar-first",
+                orientation_convention="R = crystal->lab rotation: atom = c + R @ (a (T + f)); rows of R "
+                                       "are the lab axes in the crystal frame",
+                s_min=int(tw.s_min), m_min=int(tw.m_min))
+    cm.resolved = info
 
 
 def _twins_box_volume(config: RunConfig) -> float:

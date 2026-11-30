@@ -1718,6 +1718,10 @@ def nominal_composition_phases(
 # Coherent-twin gates G27-G32 (``twins:`` runs only)
 # ---------------------------------------------------------------------------
 
+COMMENSURATE_EPS_TOL: float = 1.0e-6
+"""G32 in commensurate mode (A): the self-join misfit of an exactly commensurate box is 0 to
+round-off of the rational construction (~1e-13 A measured); 1e-6 A is ~7 orders above that."""
+
 TWIN_CLOSURE_TOL: float = 1.0e-9
 """Relative closure tolerance of G27: volume/area sums of exact polytopes close to
 round-off (~1e-15 measured); 1e-9 leaves 6 orders of margin and is far below any
@@ -1774,15 +1778,17 @@ def gate_g29_twin_thickness(audit: dict, s_min: int, m_min: int) -> GateResult:
                  f"{audit['coherent_area_share_below_mmin_layers']:.3f} (diagnostic)"))
 
 
-def gate_g30_twin_identity(audit: dict) -> GateResult:
+def gate_g30_twin_identity(audit: dict, strict: bool = False) -> GateResult:
     """G30 (hard): no contact between pieces of the SAME orientation creates a new
     defect: each is a perfect continuation (translation = lattice vector) or an inherited
     self-join (same TRD, misfit = the pre-existing eps0)."""
     ic = audit["identity_contacts"]
+    bad = ic["new_misfit"] + (ic["inherited"] if strict else 0)
+    note = " (commensurate: inherited self-join misfit is also refused)" if strict else ""
     return GateResult(
-        gate="G30", passed=ic["new_misfit"] == 0, measured=ic["new_misfit"],
+        gate="G30", passed=bad == 0, measured=bad,
         message=(f"same-orientation contacts: {ic['perfect']} perfect, {ic['inherited']} "
-                 f"inherited, {ic['new_misfit']} new-misfit"))
+                 f"inherited, {ic['new_misfit']} new-misfit{note}"))
 
 
 def gate_g31_twin_targets(report: dict) -> GateResult:
@@ -1808,8 +1814,23 @@ def gate_g31_twin_targets(report: dict) -> GateResult:
                       message=f"{level}: " + "; ".join(parts))
 
 
-def gate_g32_selfjoin(report: dict) -> GateResult:
-    """G32 (warn-only): self-join diagnostic level of the untwinned tessellation."""
+def gate_g32_selfjoin(report: dict, commensurate: bool = False) -> GateResult:
+    """G32 (warn-only): self-join diagnostic level of the untwinned tessellation.
+
+    ``commensurate=True`` (commensurate mode, HARD): the box is commensurate by construction, so the
+    misfit of every same-orientation contact of the FINISHED model (periodic images included) must
+    vanish (max |eps| <= ``COMMENSURATE_EPS_TOL``).  The untwinned parent may be incommensurate along
+    a twin-plane normal (a stack periodic only through its twin planes); that eps0 is reported, not
+    gated."""
+    if commensurate:
+        worst = float(report["final_identity_misfit_max_A"])
+        return GateResult(
+            gate="G32", passed=worst <= COMMENSURATE_EPS_TOL, measured=worst,
+            message=(f"commensurate self-join: {report['final_identity_contacts_n']} same-orientation "
+                     f"contact(s) of the finished model, max |eps| = {worst:.2e} A (tolerance "
+                     f"{COMMENSURATE_EPS_TOL:g} A; must be 0 by construction); untwinned parent: "
+                     f"{report['selfjoin_n_faces']} self-contact(s), max |eps0| = "
+                     f"{report['selfjoin_eps0_max']:.2e} A"))
     lvl = report["selfjoin_level"]
     return GateResult(
         gate="G32", passed=True, measured=report["selfjoin_area_share"],

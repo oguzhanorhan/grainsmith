@@ -805,6 +805,29 @@ def _stage_twins(config: RunConfig, tess, quats: np.ndarray, crystal: CrystalDat
                          np.asarray(config.box.lengths, dtype=np.float64))
 
 
+def _stage_twins_commensurate(config: RunConfig, plan, crystal: CrystalData, rng_bundle):
+    """Commensurate mode (``twins.mode: commensurate``): build the slab TRDs, the twin planes
+    and the audit on the exact engine; stochastic choices (random film stack, random families)
+    use the ``twins`` stream, the bicrystal translation scan is a deterministic grid."""
+    from grainsmith.errors import ConfigError
+    from grainsmith.tessellation.twins.commensurate import build_commensurate, params_from_config
+    from grainsmith.tessellation.twins.crystallography import BASIS_FCC
+
+    assert config.twins is not None and config.twins.commensurate is not None
+    a = float(crystal.A[0, 0])
+    frac = np.round(np.asarray(crystal.basis.frac, dtype=np.float64) % 1.0, 9) % 1.0
+    ref = np.round(BASIS_FCC % 1.0, 9)
+    same = (frac.shape == ref.shape
+            and sorted(map(tuple, frac.tolist())) == sorted(map(tuple, ref.tolist())))
+    if not (np.allclose(crystal.A, a * np.eye(3), atol=1e-9, rtol=0) and same):
+        raise ConfigError(
+            "twins: the crystal stage did not produce the conventional FCC cell (A = a*I with "
+            "the four sites 0 0 0 / 1/2 1/2 0 / 1/2 0 1/2 / 0 1/2 1/2); the commensurate "
+            "construction needs exactly that lattice.")
+    params = params_from_config(config.twins, a)
+    return build_commensurate(plan, config.twins.commensurate, params, rng_bundle.twins)
+
+
 def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
                 quats: np.ndarray, rng_bundle, jobs: int = 1,
                 phase_of: np.ndarray | None = None):
@@ -1826,6 +1849,9 @@ def run(config: RunConfig, jobs: int = 1,
         periodic = config.box.periodic
         flat = config.boundaries.geometry == "flat"
         vox_import = config.boundaries.geometry == "voxel_import"
+        commensurate_mode = (config.twins is not None
+                             and config.twins.mode == "commensurate")
+        comm_plan = None
 
         # --- crystal (G2; one per phase for multiphase runs) ---
         t = time.perf_counter()
@@ -1904,6 +1930,30 @@ def run(config: RunConfig, jobs: int = 1,
                                 "strict_connectivity=false)"))
             gates.record(GateResult(
                 "G6", True, message="n/a (no warp field)"))
+        elif commensurate_mode:
+            # --- commensurate mode (twins.mode: commensurate): N = 1 / N = 2 slab TRDs whose
+            #     box vectors are exact lattice vectors.  No seeding, no random orientation:
+            #     box, orientations and TRDs follow from the discrete parameters (Rules 36-40);
+            #     the twin planes and the grain-2 translation are built in the twins stage. ---
+            from grainsmith.tessellation.twins.commensurate import make_plan
+            from grainsmith.tessellation.twins.commensurate.slabs import SlabTessellation
+
+            t = time.perf_counter()
+            assert config.twins is not None and config.twins.commensurate is not None
+            comm_plan = make_plan(config.twins.commensurate, float(crystal.A[0, 0]),
+                                  config.twins.s_min)
+            n = comm_plan.n_grains
+            msd = wigner_seitz_radius(float(np.prod(L)), n)   # informative
+            tess = SlabTessellation(comm_plan.slabs, comm_plan.L)
+            sdot_res = None
+            timings["tessellation"] = time.perf_counter() - t
+            rel = abs(tess.total_volume() - float(np.prod(L))) / float(np.prod(L))
+            gates.record(GateResult(
+                "G3", True, measured=rel,
+                message="commensurate slabs: cell volumes sum to the box volume exactly"))
+            for _g in ("G4", "G5", "G6"):
+                gates.record(GateResult(
+                    _g, True, message="n/a (commensurate slab parents: exact planar slabs)"))
         elif config.grains.number == 1:
             # --- single crystal: trivial backend,
             #     NO seeding (centre seed, no rng consumption), exact
@@ -2137,9 +2187,14 @@ def run(config: RunConfig, jobs: int = 1,
 
         # --- orientation ---
         t = time.perf_counter()
-        quats, component_of = _stage_orientation(
-            config, n, crystal.A, rng.orientation,
-            imported_quats=imported_quats, grain_volumes=grain_vols)
+        if commensurate_mode:
+            # orientations are DERIVED from the geometry (film z||[111], bicrystal (hk0)[001]);
+            # nothing is sampled, no rng stream is consumed
+            quats, component_of = comm_plan.quats(), None
+        else:
+            quats, component_of = _stage_orientation(
+                config, n, crystal.A, rng.orientation,
+                imported_quats=imported_quats, grain_volumes=grain_vols)
         timings["orientation"] = time.perf_counter() - t
 
         # --- G14 (warn): single-crystal box/lattice commensurability
@@ -2182,7 +2237,10 @@ def run(config: RunConfig, jobs: int = 1,
             )
 
             t = time.perf_counter()
-            twin_res = _stage_twins(config, tess, quats, crystal, rng)
+            if commensurate_mode:
+                twin_res = _stage_twins_commensurate(config, comm_plan, crystal, rng)
+            else:
+                twin_res = _stage_twins(config, tess, quats, crystal, rng)
             tess, quats = twin_res.tess, twin_res.quats
             n = tess.n_grains
             _apply_runtime_limits(tess, config, memory_budget)
@@ -2197,9 +2255,18 @@ def run(config: RunConfig, jobs: int = 1,
                             "sample bookkeeping is re-measured in the twins report)"))
             gates.require(gate_g29_twin_thickness(
                 tw_rep, config.twins.s_min, config.twins.m_min))
-            gates.require(gate_g30_twin_identity(tw_rep))
-            gates.record(gate_g31_twin_targets(tw_rep))
-            gates.record(gate_g32_selfjoin(tw_rep))
+            if commensurate_mode:
+                # G30/G32 are HARD here: a commensurate model has no inherited self-join
+                # misfit by definition (docs/gates.md, G27-G32 in commensurate mode)
+                gates.require(gate_g30_twin_identity(tw_rep, strict=True))
+                gates.record(GateResult(
+                    "G31", True,
+                    message="n/a (commensurate mode: explicit construction, no f3/f9 target)"))
+                gates.require(gate_g32_selfjoin(tw_rep, commensurate=True))
+            else:
+                gates.require(gate_g30_twin_identity(tw_rep))
+                gates.record(gate_g31_twin_targets(tw_rep))
+                gates.record(gate_g32_selfjoin(tw_rep))
             log.info("twins: %d TRDs -> %d pieces; coherent f3 = %.4f (stop: %s)",
                      twin_res.n_trd, twin_res.n_pieces, tw_rep["f3_coherent"],
                      tw_rep["build_stop_reason"])

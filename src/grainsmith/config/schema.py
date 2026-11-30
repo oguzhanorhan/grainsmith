@@ -10,7 +10,7 @@ Rules enforced here:
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -1917,6 +1917,130 @@ class TwinSampleConfig(BaseModel):
     )
 
 
+class TwinFamilyConfig(BaseModel):
+    """Explicit periodic twin family (commensurate mode, ``single_crystal`` / ``bicrystal``).
+
+    The family cuts EVERY piece of the matrix lattice of one grain by all periodic images of a
+    pair of parallel {111} twin planes (docs/physics.md, commensurate subsection); the pieces
+    between the planes are coherent twin lamellae.  Layer indices are counted in {111}
+    layers (d111 = a / sqrt 3) along the plane normal, from the lattice origin of the grain.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    grain: int = Field(
+        default=0, ge=0,
+        description="Index (x order, 0-based) of the grain whose matrix lattice is cut.")
+    variant: Literal["111", "-111", "1-11", "11-1"] = Field(
+        default="111",
+        description="{111} plane family in the CRYSTAL frame of the grain (lab normal = R @ variant).")
+    period_layers: int = Field(
+        ge=0,
+        description=(
+            "Family period P in {111} layers. Must divide the image period of the plane "
+            "(derived from the box vectors; the error message lists the admissible values). 0 = a "
+            "single lamella (the plane contains every periodic vector)."))
+    thickness_layers: int = Field(
+        ge=3,
+        description=(
+            "Lamella thickness s = twin-plane separation in {111} layers: a multiple of 3 (mod-3 "
+            "rule), >= s_min, and period_layers - thickness_layers >= s_min."))
+    offset_layers: int = Field(
+        default=0, ge=0,
+        description="Layer index of the lower twin plane of the first period (0 <= offset < period).")
+
+
+class CommensurateRandomFamiliesConfig(BaseModel):
+    """Seeded random periodic twin families (the ``twins`` RNG stream)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    n_families: int = Field(ge=1, description="Number of families to place.")
+    generation: int = Field(
+        default=1, ge=1, le=3,
+        description="Maximum twin generation G (2 = twins of twins; needs a large box, see docs).")
+    variants: list[Literal["111", "-111", "1-11", "11-1"]] = Field(
+        default_factory=lambda: ["111", "-111", "1-11", "11-1"], min_length=1,
+        description="{111} variants proposed (crystal frame of the class being cut).")
+    trials: int = Field(
+        default=300, ge=1,
+        description="Maximum number of proposals; a family is kept iff the full contact audit passes.")
+
+
+class CommensurateConfig(BaseModel):
+    """Commensurate mode: periodic models whose box vectors are EXACT lattice vectors.
+
+    ``kind`` selects the construction; box, orientations and twin planes are derived from the
+    discrete parameters below (docs/physics.md).  Which keys apply to which kind is checked in
+    ``config/resolve.py`` (Rules 36-40).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["single_crystal", "film", "bicrystal"] = Field(
+        description=(
+            "'single_crystal': N = 1 cubic periodic crystal (optionally with periodic twin "
+            "families); 'film': N = 1 nanotwinned film, z || [111], parallel {111} twin planes; "
+            "'bicrystal': N = 2 symmetric tilt [001] CSL bicrystal (two boundaries), optionally "
+            "with internal twin families."))
+    # --- single_crystal ---
+    cells: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="single_crystal: [n1, n2, n3] cubic cells; box = (n1 a, n2 a, n3 a), x||[100], y||[010], z||[001].")
+    # --- film ---
+    lateral_cells: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="film: [nx, ny] lateral cells; Lx = nx a/sqrt2 (x||[1-10]), Ly = ny a sqrt6/2 (y||[11-2]).")
+    layers: list[int] | None = Field(
+        default=None,
+        description=(
+            "film: domain thicknesses t_1..t_J (twin-plane separations in {111} layers; domain 1 = "
+            "matrix). Lz = sum(t) d111. Must satisfy the mod-3 rule: sum(odd) - sum(even) = 0 (mod 3)."))
+    n_domains: int | None = Field(
+        default=None, ge=1,
+        description="film (random stack): number of domains J; thickness law = twins.thickness.")
+    total_layers: int | None = Field(
+        default=None, ge=3,
+        description="film (random stack): total number of {111} layers N (Lz = N d111).")
+    # --- bicrystal ---
+    boundary_plane: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="bicrystal: boundary plane [h, k, 0] (symmetric tilt about [001], h > k > 0, coprime).")
+    sigma: int | None = Field(
+        default=None, ge=3,
+        description="bicrystal: Sigma value; selects a default plane for 5/13/17 and is cross-checked otherwise.")
+    tilt_axis: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="bicrystal: tilt axis; only [0, 0, 1] is implemented (null = [0, 0, 1]).")
+    lateral_multiples: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: [m_y, m_z] multiples of the coincidence-site-lattice periods along y and z.")
+    grain_periods: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: number of lattice periods along x of each grain.")
+    grain_thickness_A: list[float] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: minimum grain thickness (A) along x, rounded UP to whole lattice periods; default [25, 25].")
+    grain2_translation: Literal["scan"] | list[float] = Field(
+        default="scan",
+        description=(
+            "bicrystal: rigid translation of grain 2 in fractions [u, v, w] of its conventional "
+            "cell, or 'scan' (deterministic grid minimising the number of overlapping pairs)."))
+    translation_steps: int = Field(
+        default=8, ge=1, le=32,
+        description="bicrystal: grid steps per axis of the translation scan (steps^3 candidates).")
+    # --- internal twins (single_crystal, bicrystal) ---
+    families: list[TwinFamilyConfig] | None = Field(
+        default=None, description="Explicit periodic twin families (generation 1).")
+    random_families: CommensurateRandomFamiliesConfig | None = Field(
+        default=None, description="Seeded random periodic twin families (exclusive with 'families').")
+    resolved: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "DERIVED (not user-set): box, axes, orientations (rotation matrices and quaternions), "
+            "lattice parameter and units resolved by config/resolve.py; recomputed on every load."))
+
+
 class TwinsConfig(BaseModel):
     """Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 
@@ -1928,14 +2052,18 @@ class TwinsConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["lamella", "bsp"] = Field(
+    mode: Literal["lamella", "bsp", "commensurate"] = Field(
         default="lamella",
         description=(
             "'lamella': two parallel planes per operation (X | T | X'); "
-            "'bsp': one plane per operation (X | T)."
+            "'bsp': one plane per operation (X | T); "
+            "'commensurate': periodic N = 1 / N = 2 models whose box vectors are exact "
+            "lattice vectors (requires the 'commensurate' block; box, orientations and "
+            "grain count are derived)."
         ),
     )
-    f3_target: float | Literal["capacity"] = Field(
+    f3_target: float | Literal["capacity"] | None = Field(
+        default=None,
         description=(
             "Target COHERENT {111} Sigma3 area fraction of the grain-boundary "
             "network (coherent twin area / all boundary area), or 'capacity' to "
@@ -2033,12 +2161,36 @@ class TwinsConfig(BaseModel):
         description="Filename of the per-contact table (one row per exact boundary patch).",
     )
 
+    commensurate: CommensurateConfig | None = Field(
+        default=None,
+        description=(
+            "Commensurate-mode block (required iff mode is 'commensurate', forbidden "
+            "otherwise); absent from resolved_config.yaml when not configured."
+        ),
+    )
+
     @model_validator(mode="after")
     def _check_f3(self) -> "TwinsConfig":
+        if self.mode == "commensurate":
+            return self                      # no stochastic target: Rule 36c checks the rest
+        if self.f3_target is None:
+            raise ValueError(
+                "twins.f3_target is required (a float in (0, 1) or 'capacity') unless "
+                "mode is 'commensurate'.")
         if not isinstance(self.f3_target, str) and not (0.0 < self.f3_target < 1.0):
             raise ValueError(
                 f"twins.f3_target must be in (0, 1) or 'capacity', got {self.f3_target!r}.")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_commensurate(self, handler):  # type: ignore[no-untyped-def]
+        """Drop ``commensurate: null`` (and the unused ``f3_target: null`` of commensurate
+        runs is kept explicit): a pre-existing ``twins:`` block must serialise byte-identically
+        to the one hplus (v1.2.0) wrote, so the new optional block appears only when set."""
+        data = handler(self)
+        if isinstance(data, dict) and data.get("commensurate") is None:
+            data.pop("commensurate", None)
+        return data
 
 # ---------------------------------------------------------------------------
 # Top-level RunConfig
