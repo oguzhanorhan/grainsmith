@@ -212,6 +212,8 @@ def _thin_and_junction_lines(r: dict, twins_cfg) -> list[str]:
 def write_twins_report_md(res, twins_cfg, path: Path) -> None:
     """Human-readable twins report (what was built, the gates, the diagnostics)."""
     r = res.report
+    if r.get("mode") == "commensurate":
+        return _write_commensurate_report_md(res, twins_cfg, path)
     t3 = r["f3_target"]
     lines = [
         "# Coherent-twin (H+) report",
@@ -285,6 +287,80 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         *_thin_and_junction_lines(r, twins_cfg),
         "Full quantities: `" + twins_cfg.report_csv + "`; per-contact table: `"
         + twins_cfg.contacts_csv + "`.",
+        "",
+    ]
+    with atomic_writer(Path(path), newline="") as fh:
+        fh.write("\n".join(lines))
+
+
+def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
+    """Report of a commensurate run: what was derived, what was built, the gates re-measured."""
+    r = res.report
+    cm = twins_cfg.commensurate
+    info = cm.resolved or {}
+    lines = [
+        "# Coherent-twin (H+) report -- commensurate mode",
+        "",
+        f"Kind **{cm.kind}**; engine {r['engine']}; {r['n_trd']} slab TRD(s) -> {r['n_pieces']} pieces; "
+        f"geometry sha256[:16] `{r['geometry_sha256_16']}`.",
+        "",
+        "## Derived geometry (no silent assumptions)",
+        "",
+        f"* lattice parameter a = {r['a_A']:g} A, d111 = {r['d111_A']:.5f} A; units: Angstrom, degrees",
+        f"* box = {r['box_Lx_A']:.6f} x {r['box_Ly_A']:.6f} x {r['box_Lz_A']:.6f} A, axes: {info.get('axes', '')}",
+        f"* ideal atom count 4 V / a^3 = {r['n_atoms_ideal']:.3f}",
+        "* orientation convention: R is crystal->lab (atom = c + R a (T + f)); matrices and quaternions in "
+        "`resolved_config.yaml` (`twins.commensurate.resolved.grains`)",
+    ]
+    if cm.kind == "bicrystal":
+        lines += [
+            f"* boundary ({info['boundary_plane'][0]} {info['boundary_plane'][1]} 0)[001], Sigma{info['sigma']}, "
+            f"misorientation angle {info['misorientation_angle_deg']:.4f} deg; CSL periods y {info['csl_period_y_A']:.4f} A, "
+            f"z {info['csl_period_z_A']:.4f} A, multiples {info['lateral_multiples']}; grain widths "
+            f"{info['grain_widths_A']} A ({info['grain_periods']} x-periods of {info['x_period_A']:.4f} A)",
+            f"* grain-2 translation ({r['translation_mode']}): fractions {r['translation_uvw']} of its conventional "
+            f"cell = {r['translation_lab_A']} A (lab); overlap pairs at the optimum (scan cutoff {r.get('translation_scan_cutoff_A', float('nan')):.4f} A): {r['translation_scan_overlap_pairs']}",
+        ]
+    if cm.kind == "film":
+        lines += [f"* film stack (layers): {r['film_layers']}; alternating sum {r['film_alternating_sum']} "
+                  f"(mod 3 = {r['film_alternating_sum_mod3']}; must be 0)"]
+    if r["n_families"] and cm.kind != "film":
+        lines += ["", "## Twin families", ""] + [f"* {s}" for s in r["families"]]
+    lines += [
+        "",
+        "## Boundary network (area shares)",
+        "",
+        "| type | share |",
+        "|---|---|",
+    ]
+    for t in ("coherent_twin", "incoherent_S3", "S9", "S27a", "S27b", "own_image", "random",
+              "identity_perfect", "identity_inherited", "identity_new_misfit"):
+        lines.append(f"| {t} | {r['share_' + t]:.4f} |")
+    lines += [
+        "",
+        "## Gates re-measured from the finished geometry (G27-G32 in commensurate mode)",
+        "",
+        f"* G27 closure (relative): TRD volume {r['max_trd_volume_closure_rel']:.1e}, box volume "
+        f"{r['box_volume_closure_rel']:.1e}, piece surface area {r['max_piece_area_closure_rel']:.1e}",
+        f"* G28 coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
+        f"**{r['n_registry_failures']}**",
+        f"* G29 lamella separations: {r['n_lamella_separations']}; minimum s = **{r['min_mirror_separation']}** "
+        f"(s_min = {twins_cfg.s_min}); below s_min: **{r['n_separation_below_smin']}**; smallest domain thickness "
+        f"at creation (period-aware) {r['creation_min_extent_layers']:.3f} layers (m_min = {twins_cfg.m_min}), "
+        f"below m_min: **{r['n_creation_below_mmin']}**",
+        f"* G30 same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "
+        f"{r['identity_contacts']['inherited']} inherited, **{r['identity_contacts']['new_misfit']}** new-misfit "
+        "(inherited and new-misfit must both be 0)",
+        "* G31 not applicable (no f3/f9 target)",
+        f"* G32 self-join misfit: {r['final_identity_contacts_n']} same-orientation contact(s) of the finished "
+        f"model, max |eps| = **{r['final_identity_misfit_max_A']:.2e} A** (must be 0); untwinned parent: "
+        f"{r['selfjoin_n_faces']} self-contact(s), max |eps0| = {r['selfjoin_eps0_max']:.2e} A "
+        "(a stack that is periodic only through its twin planes has eps0 != 0 here)",
+        "",
+        f"Pieces are convex fragments of periodic domains: {r['n_pieces']} pieces, "
+        f"{r['n_pieces_volume_below_one_atom']} with a volume below one atom (they hold no atom and no defect).",
+        "",
+        "Full quantities: `" + twins_cfg.report_csv + "`; per-contact table: `" + twins_cfg.contacts_csv + "`.",
         "",
     ]
     with atomic_writer(Path(path), newline="") as fh:

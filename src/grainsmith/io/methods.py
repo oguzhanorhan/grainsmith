@@ -51,6 +51,62 @@ def _lattice_str(cellpar) -> str:
     return ", ".join(parts)
 
 
+def _commensurate_geometry_text(config, twin_res) -> str:
+    """METHODS paragraph of the box/grain geometry of a commensurate run."""
+    r = twin_res.report
+    cm = config.twins.commensurate
+    info = cm.resolved or {}
+    L = config.box.lengths
+    head = (f"The periodic cell is COMMENSURATE with the crystal by construction (twins.mode "
+            f"'commensurate', kind '{cm.kind}'): its box vectors, {L[0]:.4f} × {L[1]:.4f} × "
+            f"{L[2]:.4f} Å along {info.get('axes', 'x, y, z')}, are exact vectors of the FCC lattice "
+            f"(a = {r['a_A']:g} Å)")
+    if cm.kind == "bicrystal":
+        head += (f" and of the coincidence-site lattice of the two grains (symmetric tilt boundary "
+                 f"({cm.resolved['boundary_plane'][0]} {cm.resolved['boundary_plane'][1]} 0)[001], "
+                 f"Σ{cm.resolved['sigma']}; two boundaries, one of them through the periodic wrap; "
+                 f"grain 2 is grain 1 rotated by 180° about the boundary normal and rigidly translated "
+                 f"by {r.get('translation_mode', 'n/a')} -> "
+                 f"({', '.join(f'{x:.3f}' for x in r.get('translation_uvw', []))}) of its conventional cell)")
+    return head + ", so the lattice misfit across every periodic face is zero (the self-join defect of random orientations is absent by definition)."
+
+
+def _commensurate_orientation_text(twin_res) -> str:
+    return ("crystal->lab rotations R (atom = c + R·a·(T + f)) from the box axes; the explicit matrices "
+            "and quaternions are recorded in resolved_config.yaml (twins.commensurate.resolved).")
+
+
+def _commensurate_twins_text(config, twin_res) -> str:
+    """METHODS paragraph of the twin planes of a commensurate run."""
+    tw = config.twins
+    r = twin_res.report
+    cm = tw.commensurate
+    if cm.kind == "film":
+        lay = r["film_layers"]
+        what = (f"The film is a stack of {len(lay)} domains with thicknesses {lay} {{111}} layers "
+                f"(d111 = {r['d111_A']:.4f} Å; "
+                + ("drawn from the 'twins' stream with a log-normal law, median "
+                   f"{tw.thickness.median_layers:g} layers, σ = {tw.thickness.sigma:g}, remainder fixed by "
+                   "the total and the stacking rule" if cm.layers is None else "explicit") + "); each "
+                f"interface is a coherent Σ3 twin plane at a half-integer layer index, the next domain being the "
+                f"mirror image of the previous one through the atomic layer below the plane. The stack is "
+                f"periodic along [111] iff the alternating thickness sum is divisible by 3 (derived and verified; "
+                f"here {r['film_alternating_sum']})")
+    else:
+        what = (f"{r['n_families']} periodic twin famil{'y' if r['n_families'] == 1 else 'ies'} "
+                f"({'seeded random' if cm.random_families is not None else 'explicit'}): every piece of a "
+                "lattice class is cut by all periodic images of pairs of parallel {111} twin planes, "
+                "lamella thickness a multiple of 3 layers")
+    return (what + f". Mirror-layer separations are at least s_min = {tw.s_min} layers (no stacking "
+            f"faults). The finished model contains {r['n_pieces']} pieces; {r['n_registry_failures']} of "
+            f"{r['n_coherent_contacts']} coherent contacts fail the re-measured three-dimensional "
+            f"registry test, the minimum mirror-layer separation is {r['min_mirror_separation']}, and "
+            f"{r['identity_contacts']['perfect']} same-orientation contacts are perfect continuations "
+            f"({r['identity_contacts']['inherited']} inherited, {r['identity_contacts']['new_misfit']} "
+            "new-misfit). Gates G27–G32 report these quantities (G30 and G32 are hard in this mode); the "
+            "same seed reproduces the model bit-for-bit.")
+
+
 def build_methods_md(
     *,
     config,
@@ -171,8 +227,10 @@ def build_methods_md(
                 f"spglib symmetry round-trip {cite('spglib')} (gate G2).")
         paras.append(crystal_para)
 
+    comm = twin_res is not None and twin_res.report.get("mode") == "commensurate"
+
     # --- seeding ---
-    if not single and not vox_import:
+    if not single and not vox_import and not comm:
         seed_txt = ("Grain centres were placed by random sequential "
                     f"addition (RSA) with a minimum centre separation of "
                     f"{msd:.4g} Å")
@@ -182,7 +240,9 @@ def build_methods_md(
         paras.append(seed_txt + ".")
 
     # --- tessellation ---
-    if single:
+    if comm:
+        paras.append(_commensurate_geometry_text(config, twin_res))
+    elif single:
         g14 = _gate(gates, "G14")
         eps = f"{float(g14.measured):.3g}" if g14 is not None else "n/a"
         commensurate = (g14 is not None
@@ -351,7 +411,10 @@ def build_methods_md(
 
     # --- orientation ---
     o = config.orientation
-    if o.scheme == "random_uniform":
+    if comm:
+        ori_txt = ("Grain orientations were derived from the geometry (no sampling, no random "
+                   "stream): " + _commensurate_orientation_text(twin_res))
+    elif o.scheme == "random_uniform":
         ori_txt = ("Grain orientations were drawn Haar-uniformly from "
                    "SO(3)")
     elif o.scheme == "fiber":
@@ -437,7 +500,9 @@ def build_methods_md(
     paras.append(fill_txt)
 
     # --- coherent twins ---
-    if twin_res is not None:
+    if comm:
+        paras.append(_commensurate_twins_text(config, twin_res))
+    elif twin_res is not None:
         tw = config.twins
         r = twin_res.report
         a_cu = r["a_A"]
