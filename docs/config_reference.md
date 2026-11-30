@@ -453,8 +453,8 @@ Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `mode` | one of: 'lamella' \| 'bsp' | `'lamella'` | — | 'lamella': two parallel planes per operation (X \| T \| X'); 'bsp': one plane per operation (X \| T). |
-| `f3_target` | float \| one of: 'capacity' | **required** | — | Target COHERENT {111} Sigma3 area fraction of the grain-boundary network (coherent twin area / all boundary area), or 'capacity' to build the largest fraction the constraints allow and report it. Coherent, not strict-Sigma3: strict counts twin-related own-image faces that are not {111}. |
+| `mode` | one of: 'lamella' \| 'bsp' \| 'commensurate' | `'lamella'` | — | 'lamella': two parallel planes per operation (X \| T \| X'); 'bsp': one plane per operation (X \| T); 'commensurate': periodic N = 1 / N = 2 models whose box vectors are exact lattice vectors (requires the 'commensurate' block; box, orientations and grain count are derived). |
+| `f3_target` | float \| one of: 'capacity' \| null | `None` | — | Target COHERENT {111} Sigma3 area fraction of the grain-boundary network (coherent twin area / all boundary area), or 'capacity' to build the largest fraction the constraints allow and report it. Coherent, not strict-Sigma3: strict counts twin-related own-image faces that are not {111}. |
 | `f9_target` | float \| null | `None` | > 0.0, < 1.0 | Optional second target: strict Sigma9 area fraction (two-target acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10. |
 | `tolerance` | float | `0.002` | > 0.0 | Stop tolerance on \|f3 - target\| (and \|f9 - target\|). |
 | `max_generation` | int | `2` | ≥ 1, ≤ 6 | Maximum twin generation G (twin-of-twin depth). |
@@ -472,6 +472,7 @@ Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 | `report_csv` | str | `'twins_report.csv'` | — | Filename of the per-contact/diagnostics CSV report. |
 | `report_md` | str | `'twins_report.md'` | — | Filename of the human-readable twins report. |
 | `contacts_csv` | str | `'twins_contacts.csv'` | — | Filename of the per-contact table (one row per exact boundary patch). |
+| `commensurate` | [CommensurateConfig](#commensurateconfig) \| null | `None` | — | Commensurate-mode block (required iff mode is 'commensurate', forbidden otherwise); absent from resolved_config.yaml when not configured. |
 
 ## TwinThicknessConfig
 
@@ -547,6 +548,65 @@ Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries).
 | `h_mesh_A` | float | `2.0` | > 0.0 | Marching-cubes spacing (A) of the envelope surface (needs scikit-image). |
 | `max_edge_A` | float | `4.0` | > 0.0 | Maximum edge (A) of the envelope surface samples. |
 | `min_area_A2` | float | `10.0` | ≥ 0.0 | Smallest contact area (A^2) that counts in a gate decision. |
+
+## CommensurateConfig
+
+<a id="commensurateconfig"></a>
+
+Commensurate mode: periodic models whose box vectors are EXACT lattice vectors.
+
+**Config path:** `twins.commensurate`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `kind` | one of: 'single_crystal' \| 'film' \| 'bicrystal' | **required** | — | 'single_crystal': N = 1 cubic periodic crystal (optionally with periodic twin families); 'film': N = 1 nanotwinned film, z \|\| [111], parallel {111} twin planes; 'bicrystal': N = 2 symmetric tilt [001] CSL bicrystal (two boundaries), optionally with internal twin families. |
+| `cells` | list[int] \| null | `None` | len ≥ 3, len ≤ 3 | single_crystal: [n1, n2, n3] cubic cells; box = (n1 a, n2 a, n3 a), x\|\|[100], y\|\|[010], z\|\|[001]. |
+| `lateral_cells` | list[int] \| null | `None` | len ≥ 2, len ≤ 2 | film: [nx, ny] lateral cells; Lx = nx a/sqrt2 (x\|\|[1-10]), Ly = ny a sqrt6/2 (y\|\|[11-2]). |
+| `layers` | list[int] \| null | `None` | — | film: domain thicknesses t_1..t_J (twin-plane separations in {111} layers; domain 1 = matrix). Lz = sum(t) d111. Must satisfy the mod-3 rule: sum(odd) - sum(even) = 0 (mod 3). |
+| `n_domains` | int \| null | `None` | ≥ 1 | film (random stack): number of domains J; thickness law = twins.thickness. |
+| `total_layers` | int \| null | `None` | ≥ 3 | film (random stack): total number of {111} layers N (Lz = N d111). |
+| `boundary_plane` | list[int] \| null | `None` | len ≥ 3, len ≤ 3 | bicrystal: boundary plane [h, k, 0] (symmetric tilt about [001], h > k > 0, coprime). |
+| `sigma` | int \| null | `None` | ≥ 3 | bicrystal: Sigma value; selects a default plane for 5/13/17 and is cross-checked otherwise. |
+| `tilt_axis` | list[int] \| null | `None` | len ≥ 3, len ≤ 3 | bicrystal: tilt axis; only [0, 0, 1] is implemented (null = [0, 0, 1]). |
+| `lateral_multiples` | list[int] \| null | `None` | len ≥ 2, len ≤ 2 | bicrystal: [m_y, m_z] multiples of the coincidence-site-lattice periods along y and z. |
+| `grain_periods` | list[int] \| null | `None` | len ≥ 2, len ≤ 2 | bicrystal: number of lattice periods along x of each grain. |
+| `grain_thickness_A` | list[float] \| null | `None` | len ≥ 2, len ≤ 2 | bicrystal: minimum grain thickness (A) along x, rounded UP to whole lattice periods; default [25, 25]. |
+| `grain2_translation` | one of: 'scan' \| list[float] | `'scan'` | — | bicrystal: rigid translation of grain 2 in fractions [u, v, w] of its conventional cell, or 'scan' (deterministic grid minimising the number of overlapping pairs). |
+| `translation_steps` | int | `8` | ≥ 1, ≤ 32 | bicrystal: grid steps per axis of the translation scan (steps^3 candidates). |
+| `families` | list[[TwinFamilyConfig](#twinfamilyconfig)] \| null | `None` | — | Explicit periodic twin families (generation 1). |
+| `random_families` | [CommensurateRandomFamiliesConfig](#commensuraterandomfamiliesconfig) \| null | `None` | — | Seeded random periodic twin families (exclusive with 'families'). |
+| `resolved` | dict[str, Any] \| null | `None` | — | DERIVED (not user-set): box, axes, orientations (rotation matrices and quaternions), lattice parameter and units resolved by config/resolve.py; recomputed on every load. |
+
+## TwinFamilyConfig
+
+<a id="twinfamilyconfig"></a>
+
+Explicit periodic twin family (commensurate mode, ``single_crystal`` / ``bicrystal``).
+
+**Config path:** `twins.commensurate.families[]`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `grain` | int | `0` | ≥ 0 | Index (x order, 0-based) of the grain whose matrix lattice is cut. |
+| `variant` | one of: '111' \| '-111' \| '1-11' \| '11-1' | `'111'` | — | {111} plane family in the CRYSTAL frame of the grain (lab normal = R @ variant). |
+| `period_layers` | int | **required** | ≥ 0 | Family period P in {111} layers. Must divide the image period of the plane (derived from the box vectors; the error message lists the admissible values). 0 = a single lamella (the plane contains every periodic vector). |
+| `thickness_layers` | int | **required** | ≥ 3 | Lamella thickness s = twin-plane separation in {111} layers: a multiple of 3 (mod-3 rule), >= s_min, and period_layers - thickness_layers >= s_min. |
+| `offset_layers` | int | `0` | ≥ 0 | Layer index of the lower twin plane of the first period (0 <= offset < period). |
+
+## CommensurateRandomFamiliesConfig
+
+<a id="commensuraterandomfamiliesconfig"></a>
+
+Seeded random periodic twin families (the ``twins`` RNG stream).
+
+**Config path:** `twins.commensurate.random_families`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `n_families` | int | **required** | ≥ 1 | Number of families to place. |
+| `generation` | int | `1` | ≥ 1, ≤ 3 | Maximum twin generation G (2 = twins of twins; needs a large box, see docs). |
+| `variants` | list[one of: '111' \| '-111' \| '1-11' \| '11-1'] | `['111', '-111', '1-11', '11-1']` | len ≥ 1 | {111} variants proposed (crystal frame of the class being cut). |
+| `trials` | int | `300` | ≥ 1 | Maximum number of proposals; a family is kept iff the full contact audit passes. |
 
 ## AnalysisConfig
 

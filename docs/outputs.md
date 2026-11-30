@@ -121,6 +121,12 @@ vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
 re-measurements behind G27–G30, thin-tip share, self-join diagnostic, triple lines
 (J0–J3 and the CSL product-rule check); the CSV is long-format
 (`quantity, subkey, value`), the Markdown is the human-readable version.
+In `twins.mode: commensurate` the same files are written with the commensurate report: `twins_report.md`
+lists the derived geometry (lattice parameter, units, box, axes, orientation convention, boundary Σ and CSL
+periods, grain-2 translation and scan result, film stack or families), the boundary network and the gate
+re-measurements G27–G32 (G31 `n/a`); `twins_report.csv` adds `kind`, `box_L*_A`, `n_atoms_ideal`, `film_layers`,
+`families`, `translation_*`, `final_identity_misfit_max_A` and `selfjoin_level = n/a (commensurate)`. `grains.csv` /
+`boundaries.csv` carry the twin columns above (`lamella_layers` = `mirror_separation` = the lamella thickness s).
 **`twins_contacts.csv`** — one row per grain-boundary contact (exact polygon patch on the
 polytope path; plane/envelope sample group on the sample path): piece ids, area,
 normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations.

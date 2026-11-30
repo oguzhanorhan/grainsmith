@@ -214,6 +214,34 @@ addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `co
 `boundary_type` and `sigma_exact` columns. Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/`mdf_target`/`voxel_import`.
 
+### Commensurate models: single crystals, nanotwinned films, CSL bicrystals (`twins.mode: commensurate`)
+
+A random-orientation crystal never fits a periodic box (the *self-join* defect, G32). For interface
+and nanotwin studies with N = 1 or N = 2 grains, the commensurate mode makes the box vectors exact lattice
+(or coincidence-site-lattice) vectors, so the misfit is 0 by construction. You give discrete parameters; the
+box, orientations and twin planes are derived and written to `resolved_config.yaml` (`box.lengths`,
+`grains.number`, `twins.commensurate.resolved`):
+
+```yaml
+box: {periodic: [true, true, true]}      # lengths are derived
+grains: {number: 1}                      # optional cross-check
+twins:
+  mode: commensurate
+  commensurate:
+    kind: film                           # single_crystal | film | bicrystal
+    lateral_cells: [8, 5]                # Lx = 8 a/sqrt2, Ly = 5 a sqrt6/2, z || [111]
+    layers: [9, 6, 9, 6]                 # twin-plane separations in {111} layers (mod-3 rule)
+```
+
+`kind: single_crystal` takes `cells: [n1, n2, n3]` and optional periodic twin `families` (or seeded
+`random_families`); `kind: bicrystal` takes a symmetric tilt `boundary_plane: [h, k, 0]` (and/or `sigma`),
+`lateral_multiples: [m_y, m_z]` of the CSL periods, grain widths, an optional explicit grain-2 translation and
+optional internal `families`. A stack that violates the mod-3 rule, a family whose period does not divide the
+image period, or a box below 3 d_nn is a clear `ConfigError` naming the rule (36–40) and the admissible values.
+See `docs/physics.md` §10.1, `docs/config_reference.md` (`CommensurateConfig`) and `examples/twins/cu_commensurate_*.yaml`.
+Random choices (random film stack, random families) use the same `twins` stream (same seed → bit-identical model);
+the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogonal box, geometric validation only.
+
 ## The four subcommands
 
 - **`grainsmith info --sg <N> [--setting S] [--site "x,y,z"]`** — inspect a space
@@ -283,7 +311,9 @@ of each:
    explicit list, or ODF components); optional MDF assignment annealing (G12).
 4a. **twins** (optional, `twins:`) — cut every grain into coherent {111} Σ3 lamellae
    (twin-related domains, G27–G32; see `docs/physics.md` §10). The fill and
-   everything after it then see the twin pieces as the grains.
+   everything after it then see the twin pieces as the grains. With `twins.mode:
+   commensurate` the seeding, tessellation and orientation stages are replaced by the
+   derived slab geometry (§10.1) and this stage builds the twin planes.
 5. **fill** — fill each grain with atoms by tiling the rotated lattice into its
    cell (the `owns()` torus-tiling rule — no wrap-and-dedupe). Parallelized by
    `--jobs`.

@@ -140,6 +140,10 @@ rather than prose. All three run in 1.5–3 min on a laptop and pass every gate.
 | file | teaches | ~atoms |
 |---|---|---|
 | `cu_hplus_twins.yaml` | `twins:` (H+) — every power-diagram grain becomes a twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent area fraction `f3_target: 0.30`; `m_min`/`s_min` ≥ 3, `identity_gate: lattice_inherit`, `p_multi`/`max_generation` for Σ9/Σ27, log-normal lamella `thickness`; gates G27–G32, `twins_report.md`, `twins_contacts.csv` and the `coherent` / `boundary_type` / `sigma_exact` columns of `boundaries.csv`. 120 Å box, 10 TRDs → ~26 pieces; runs in ~2 s | 1.4×10⁵ |
+| `cu_commensurate_film.yaml` | `twins.mode: commensurate`, `kind: film` — periodic nanotwinned film, z‖[111], `layers: [9, 6, 9, 6]` (twin-plane separations; **mod-3 stacking rule** Σ_odd − Σ_even ≡ 0, an even domain count puts a twin plane on the periodic boundary); box and `grains.number` are derived; G27–G32 with G30/G32 hard. 2400 atoms; runs in ~1 s | 2.4×10³ |
+| `cu_commensurate_bicrystal_s5_twins.yaml` | `kind: bicrystal` — Σ5 (310)[001] symmetric tilt bicrystal (two boundaries), lateral box = multiples of the CSL periods, deterministic grain-2 translation scan, internal periodic twin `families` (period 6 / thickness 3 layers per grain); no atom deleted across coherent planes. 3600 atoms generated, ~3.5×10³ after overlap removal; ~3 s | 3.5×10³ |
+| `cu_commensurate_bicrystal_s13.yaml` | `kind: bicrystal` — plain Σ13 (510)[001] bicrystal (`sigma: 13`); explicit `grain2_translation` as an alternative to the scan. 1560 generated, 1520 after overlap removal; ~1 s | 1.5×10³ |
+| `cu_commensurate_single_crystal_twins.yaml` | `kind: single_crystal` — 9×9×9 cubic cells with one periodic {111} twin family (`period_layers: 9`, `thickness_layers: 3`, the image period and mod-3 rule); 2916 atoms, nothing deleted; ~1 s | 2.9×10³ |
 
 ## grain_geometry
 

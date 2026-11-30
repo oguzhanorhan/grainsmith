@@ -334,6 +334,29 @@ to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequ
 addition (RSA)"). Read <code>twins_report.md</code> first; <code>boundaries.csv</code> carries the <code>coherent</code>,
 <code>boundary_type</code> and <code>sigma_exact</code> columns. Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/<code>mdf_target</code>/<code>voxel_import</code>.</p>
+<h3 id="commensurate-models-single-crystals-nanotwinned-films-csl-bicrystals-twinsmode-commensurate">Commensurate models: single crystals, nanotwinned films, CSL bicrystals (<code>twins.mode: commensurate</code>)</h3>
+<p>A random-orientation crystal never fits a periodic box (the <em>self-join</em> defect, G32). For interface
+and nanotwin studies with N = 1 or N = 2 grains, the commensurate mode makes the box vectors exact lattice
+(or coincidence-site-lattice) vectors, so the misfit is 0 by construction. You give discrete parameters; the
+box, orientations and twin planes are derived and written to <code>resolved_config.yaml</code> (<code>box.lengths</code>,
+<code>grains.number</code>, <code>twins.commensurate.resolved</code>):</p>
+<pre><code class="language-yaml">box: {periodic: [true, true, true]}      # lengths are derived
+grains: {number: 1}                      # optional cross-check
+twins:
+  mode: commensurate
+  commensurate:
+    kind: film                           # single_crystal | film | bicrystal
+    lateral_cells: [8, 5]                # Lx = 8 a/sqrt2, Ly = 5 a sqrt6/2, z || [111]
+    layers: [9, 6, 9, 6]                 # twin-plane separations in {111} layers (mod-3 rule)
+</code></pre>
+<p><code>kind: single_crystal</code> takes <code>cells: [n1, n2, n3]</code> and optional periodic twin <code>families</code> (or seeded
+<code>random_families</code>); <code>kind: bicrystal</code> takes a symmetric tilt <code>boundary_plane: [h, k, 0]</code> (and/or <code>sigma</code>),
+<code>lateral_multiples: [m_y, m_z]</code> of the CSL periods, grain widths, an optional explicit grain-2 translation and
+optional internal <code>families</code>. A stack that violates the mod-3 rule, a family whose period does not divide the
+image period, or a box below 3 d_nn is a clear <code>ConfigError</code> naming the rule (36–40) and the admissible values.
+See <code>docs/physics.md</code> §10.1, <code>docs/config_reference.md</code> (<code>CommensurateConfig</code>) and <code>examples/twins/cu_commensurate_*.yaml</code>.
+Random choices (random film stack, random families) use the same <code>twins</code> stream (same seed → bit-identical model);
+the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogonal box, geometric validation only.</p>
 <h2 id="the-four-subcommands">The four subcommands</h2>
 <ul>
 <li><strong><code>grainsmith info --sg &lt;N&gt; [--setting S] [--site "x,y,z"]</code></strong> — inspect a space
@@ -396,7 +419,9 @@ of each:</p>
    explicit list, or ODF components); optional MDF assignment annealing (G12).
 4a. <strong>twins</strong> (optional, <code>twins:</code>) — cut every grain into coherent {111} Σ3 lamellae
    (twin-related domains, G27–G32; see <code>docs/physics.md</code> §10). The fill and
-   everything after it then see the twin pieces as the grains.</li>
+   everything after it then see the twin pieces as the grains. With <code>twins.mode:
+   commensurate</code> the seeding, tessellation and orientation stages are replaced by the
+   derived slab geometry (§10.1) and this stage builds the twin planes.</li>
 <li><strong>fill</strong> — fill each grain with atoms by tiling the rotated lattice into its
    cell (the <code>owns()</code> torus-tiling rule — no wrap-and-dedupe). Parallelized by
    <code>--jobs</code>.</li>
@@ -626,6 +651,7 @@ written to a reproducible output file — only your own
 <li class="toc-l3"><a href="#crystal-input-manual-wyckoff-sites-or-directly-from-a-cif-file">Crystal input: manual Wyckoff sites, or directly from a CIF file</a></li>
 <li class="toc-l3"><a href="#triclinic-boxes-for-single-crystals-boxcells">Triclinic boxes for single crystals (box.cells)</a></li>
 <li class="toc-l3"><a href="#coherent-twin-lamellae-twins">Coherent twin lamellae (twins:)</a></li>
+<li class="toc-l3"><a href="#commensurate-models-single-crystals-nanotwinned-films-csl-bicrystals-twinsmode-commensurate">Commensurate models: single crystals, nanotwinned films, CSL bicrystals (twins.mode: commensurate)</a></li>
 <li class="toc-l2"><a href="#the-four-subcommands">The four subcommands</a></li>
 <li class="toc-l3"><a href="#running-on-a-cluster-slurm">Running on a cluster (SLURM)</a></li>
 <li class="toc-l2"><a href="#how-a-run-is-built-the-pipeline-stages">How a run is built (the pipeline stages)</a></li>

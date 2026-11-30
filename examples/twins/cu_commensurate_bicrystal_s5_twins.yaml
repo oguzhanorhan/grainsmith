@@ -1,0 +1,81 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu Sigma5 (310)[001] SYMMETRIC TILT BICRYSTAL with internal coherent twins.
+#
+# WHAT THIS TEACHES
+#   * kind: bicrystal — N = 2 grains, two boundaries (one in the box, one through the
+#     periodic wrap).  Grain 2 is grain 1 rotated by 180 deg about the boundary
+#     normal; Sigma and disorientation are re-measured in boundaries.csv.
+#   * The LATERAL box vectors are exact coincidence-site-lattice (CSL) vectors:
+#     lateral_multiples = [m_y, m_z] are multiples of the CSL periods (5.716 A,
+#     3.615 A for Sigma5 (310)); the length along x is free (grain widths are whole
+#     numbers of lattice periods, >= grain_thickness_A).  Lateral vectors NOT in the
+#     CSL would give each grain a self-join defect — they cannot be requested.
+#   * The rigid translation of grain 2 is chosen by a deterministic grid scan
+#     (fewest overlapping pairs; recorded in twins_report.md) — a geometric
+#     criterion, not an energy minimisation.
+#   * families: periodic twin FAMILIES inside the grains.  A family cuts a grain by all
+#     periodic images of two parallel {111} planes: period_layers must divide the image
+#     period of the plane in this box (6 layers for every variant here),
+#     thickness_layers is a multiple of 3 (mod-3 rule) with
+#     s_min <= thickness <= period - s_min.  Here period 6 / thickness 3 is the
+#     thinnest admissible nanotwin (3-layer lamella, 3-layer matrix).
+#     (random_families: {n_families, generation, trials} draws them with the
+#     `twins` RNG stream instead.)
+#   * Hard gates G27-G32: no pair below 0.85 d_nn across coherent faces, no atom
+#     deleted across a coherent plane, perfect periodic continuations only.
+#
+# HOW TO RUN
+#   grainsmith generate examples/twins/cu_commensurate_bicrystal_s5_twins.yaml
+#   Expect ~3500 atoms; overlap removal acts only at the two Sigma5 boundaries
+#   and the incoherent twin/boundary junctions.
+
+meta:
+  title: "FCC Cu Sigma5 (310)[001] bicrystal with internal twin families (commensurate)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261130
+
+box:
+  periodic: [true, true, true]
+
+grains:
+  number: 2                # optional cross-check
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}            # Cu, A (explicit: everything below is derived from it)
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: commensurate
+  commensurate:
+    kind: bicrystal
+    boundary_plane: [3, 1, 0]     # symmetric tilt about [001]; Sigma5
+    sigma: 5                      # cross-checked against the plane
+    lateral_multiples: [6, 6]     # of the CSL periods -> Ly = 34.29 A, Lz = 21.69 A
+    grain_thickness_A: [25.0, 25.0]   # rounded UP to whole x periods (5 x 5.716 A)
+    grain2_translation: scan
+    translation_steps: 8
+    families:
+      - {grain: 0, variant: "111",  period_layers: 6, thickness_layers: 3, offset_layers: 0}
+      - {grain: 1, variant: "-111", period_layers: 6, thickness_layers: 3, offset_layers: 2}
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_commensurate_bicrystal_s5_twins
+  lammps:
+    filename: cu_commensurate_bicrystal_s5_twins.lmp
+    atom_style: atomic

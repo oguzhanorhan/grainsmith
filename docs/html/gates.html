@@ -182,7 +182,7 @@ shipped defaults; thresholds set per-run via the config are noted.</p>
 <tbody>
 <tr>
 <td>G1</td>
-<td>config schema + 29 cross-field rules (+ 5 twins rules 31–35 with a <code>twins:</code> block)</td>
+<td>config schema + 29 cross-field rules (+ 5 twins rules 31–35 with a <code>twins:</code> block, + 5 commensurate-mode rules 36–40)</td>
 <td>hard</td>
 <td>pydantic <code>extra='forbid'</code> + <code>config/resolve.py</code></td>
 </tr>
@@ -383,13 +383,24 @@ a misspelt key is an error, not a silent no-op. Beyond single-field validation,
 <code>crystal</code> or <code>phases</code></em>; <em><code>vacuum</code> needs a non-periodic axis</em>; <em><code>csl</code> requires a
 cubic point group</em>; SDOT feasibility — smallest target volume above the
 floor). A config with a <code>twins:</code> block is additionally checked by Rules 31–35
-(Rule 30 is reserved): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
+(Rule 30 is reserved; Rules 36–40 below): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
 site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 <code>voxel_import</code>, curved envelopes need scikit-image and exclude the wedge rule; 33 no
 <code>mdf_target</code>, no doping; 34 a lamella must fit inside the mean grain (error) and the
 median thickness should (warning); 35 <code>f9_target</code> needs <code>p_multi &gt; 0</code> and
 <code>max_generation ≥ 2</code>, <code>f3 + f9 ≤ 1</code>, and a warning if <code>f3_target</code> exceeds the estimated
 capacity.
+<code>twins.mode: commensurate</code> is checked by Rules 31, 32a–c, 33 and 36–40: <strong>36</strong> applicability
+(36a block ⇔ mode, 36b only the keys of the chosen <code>kind</code>, 36c the stochastic H+ controls
+<code>f3_target</code>/<code>f9_target</code>/<code>p_multi</code>/<code>max_generation</code>/<code>tolerance</code>/<code>twinned_fraction</code>/<code>wedge_rule</code>/… must be unset,
+<code>twins.thickness</code> only for a random film stack, 36d <code>orientation</code>, <code>grains</code> (except the optional
+<code>number</code>), <code>boundaries</code> (except <code>overlap_removal</code>) are derived and must be at their defaults, 36e
+<code>identity_gate: lattice_inherit</code>); <strong>37</strong> derived box (37a a given <code>box.lengths</code> / <code>grains.number</code> must equal
+the derived value, so <code>resolved_config.yaml</code> re-loads; 37b every box length ≥ 3 d_nn); <strong>38</strong> film stacking
+(38a every separation integer ≥ <code>s_min</code>, 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); <strong>39</strong> bicrystal (39a plane /
+Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); <strong>40</strong> periodic twin families (40a
+period divides the image period, thickness a multiple of 3, <code>s_min</code>, offset range; 40b <code>families</code> and
+<code>random_families</code> are exclusive and do not apply to films).
 <strong>Trips when.</strong> Unknown key, wrong type, out-of-range value, or a violated
 cross-field rule. <strong>What to do.</strong> Read the message — it names the field/rule and
 the offending value. Cross-reference <code>docs/config_reference.md</code> for the field's
@@ -1171,6 +1182,7 @@ areas touching a piece sum to its surface area, re-measured against
 error (polygon clipping), not a configuration problem — report it with the seed. The
 sample-based engine (curved envelopes) has no exact closure: G27 is recorded as n/a and the
 quadrature/Crofton uncertainty is reported in <code>twins_report.md</code>.</p>
+<p><strong>Commensurate mode.</strong> Applies unchanged (exact polytope slabs; closure ~1e-16 measured).</p>
 <h2 id="g28--coherent-twin-registry-hard-twins-runs">G28 — Coherent-twin registry (hard; <code>twins:</code> runs)</h2>
 <p><strong>Checks.</strong> Every contact between strict-Σ3 pieces whose plane is {111} in both lattices
 is re-tested from the final orientations and origins: the plane sits at a half-integer layer of both
@@ -1180,6 +1192,9 @@ test alone misses in-plane offsets, which put atoms on top of each other across 
 Atomistically, no atom may be deleted by overlap removal across a boundary that is
 purely coherent. <strong>Trips when</strong> any coherent contact fails or any such atom is deleted.
 <strong>What to do.</strong> Internal error; report with the seed.</p>
+<p><strong>Commensurate mode.</strong> Applies unchanged and is the central physical gate: every coherent contact — including
+the ones that cross a periodic face — is re-measured as a perfect 3-D twin, and no atom is deleted across a purely
+coherent boundary (measured: 0 in every validation structure).</p>
 <h2 id="g29--lamella-thickness-hard-twins-runs">G29 — Lamella thickness (hard; <code>twins:</code> runs)</h2>
 <p><strong>Checks.</strong> (i) Every pair of parallel coherent planes bounding one piece has mirror-layer
 separation s ≥ <code>s_min</code> (s = 1 is an intrinsic and s = 2 an extrinsic stacking fault of the
@@ -1191,6 +1206,11 @@ an OLDER plane normal can be smaller after an oblique cut (a wedge tip): it is r
 (<code>min_coherent_slab_layers</code>, area share below <code>m_min</code>, thin-tip share) but not gated; the optional
 wedge rule <code>twins.wedge_rule</code> limits it. <strong>Trips when</strong> a lamella has s &lt; <code>s_min</code> or a piece
 violates <code>m_min</code> at creation. <strong>What to do.</strong> Internal error; report with the seed.</p>
+<p><strong>Commensurate mode.</strong> <code>s ≥ s_min</code> is evaluated on the FINAL geometry from the true mirror-layer
+separations read from the contacts (a stack that closes periodically only on the other mirror-layer parity at
+the boundary would show a separation shifted by one layer and is refused as specified). <code>m_min</code> at creation is
+the smaller of lamella and matrix thickness of every family (period-aware: a fragment cut by a box face is part of a
+longer periodic domain).</p>
 <h2 id="g30--same-orientation-contacts-hard-twins-runs">G30 — Same-orientation contacts (hard; <code>twins:</code> runs)</h2>
 <p><strong>Checks.</strong> A contact between two pieces of the same orientation is either <strong>perfect</strong> (the
 translation between their lattices is a lattice vector: one continuous crystal) or
@@ -1200,6 +1220,10 @@ the misfit equals the pre-existing self-join misfit ε0 of the untwinned periodi
 Anything else is a NEW rigid-translation boundary. <strong>Trips when</strong> such a contact exists.
 <code>identity_gate: reject</code> refuses every identity contact (and freezes TRDs that touch their
 own periodic image).</p>
+<p><strong>Commensurate mode (strict).</strong> <code>inherited</code> contacts are ALSO refused: the self-join defect is excluded by
+construction, so every same-orientation contact must be a perfect continuation (<code>identity_gate</code> must stay
+<code>lattice_inherit</code>, Rule 36e: periodic images of a commensurate crystal ARE same-orientation contacts, which <code>reject</code>
+would refuse).</p>
 <h2 id="g31--twin-target-fidelity-warn-only-twins-runs">G31 — Twin-target fidelity (warn-only; <code>twins:</code> runs)</h2>
 <p>Reports the achieved coherent f3 (and strict f9) against each configured target and the stop
 reason (<code>tolerance</code>, <code>streak</code>, <code>creep</code>, <code>max_candidates</code>, <code>no_piece</code>); <code>f3_target: capacity</code> reports
@@ -1208,6 +1232,7 @@ the reached capacity and the capacity pre-check <code>f3_max ≈ 1/(1 + x/η)</c
 is missed by more than <code>twins.tolerance</code>. <strong>What to do.</strong> Raise <code>twins.max_generation</code>,
 lower <code>twins.thickness.median_layers</code>, use <code>identity_gate: lattice_inherit</code>, or accept the
 reported capacity.</p>
+<p><strong>Commensurate mode.</strong> Not applicable (explicit construction, no f3/f9 target): recorded as <code>n/a</code>, never skipped silently.</p>
 <h2 id="g32--self-join-level-warn-only-twins-runs">G32 — Self-join level (warn-only; <code>twins:</code> runs)</h2>
 <p>A grain that touches its own periodic image is joined to itself across the face by a box
 vector; its lattice is generally not periodic with the box, so the join is a rigid-translation
@@ -1219,6 +1244,11 @@ self-touching TRDs hold ≥ 50 % of the volume). A self-join face deletes ≈ 0.
 area-weighted ε0 and its normal/in-plane parts, predicted deleted-atom fraction).
 <strong>What to do.</strong> Use more or smaller grains (the effect falls as 0.36 / 0.14 / 0.012 / 0.0001 of
 the boundary area for N = 2 / 4 / 10 / 30 TRDs).</p>
+<p><strong>Commensurate mode (HARD).</strong> G32 measures the misfit of every same-orientation contact of the FINISHED model
+(periodic images included): <code>max |eps| ≤ 1e-6 Å</code> is required (measured ~1e-15 Å). The untwinned parent may be
+incommensurate along a twin-plane normal (a stack of 13 layers such as [4,5,4] is periodic only THROUGH its twin
+planes: parent ε0 = 1.48 Å, finished-model misfit 0); that ε0 is reported (<code>selfjoin_*</code>) but not gated. The
+self-join level (OK/INFO/WARN/SEVERE) of the random-TRD modes is reported as <code>n/a (commensurate)</code>.</p>
 <div class="prevnext">
 <a class="prev" href="config_reference.html"><span>← Previous</span><strong>Configuration reference</strong></a>
 <a class="next" href="outputs.html"><span>Next →</span><strong>Outputs</strong></a>

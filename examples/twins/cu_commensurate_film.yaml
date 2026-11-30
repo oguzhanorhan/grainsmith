@@ -1,0 +1,72 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu NANOTWINNED FILM — periodic, z || [111], parallel coherent {111} twin planes.
+#
+# WHAT THIS TEACHES
+#   * twins.mode: commensurate — the box is NOT typed in: the box vectors are exact
+#     vectors of the crystal lattice by construction (misfit exactly 0, gate G32), so
+#     the self-join defect of random-orientation periodic boxes is absent by definition.
+#     box.lengths and grains.number are DERIVED and written to resolved_config.yaml
+#     (box.lengths may be given only if it equals the derived value).
+#   * kind: film — ONE crystal (N = 1), x||[1-10] (a/sqrt2 per cell), y||[11-2]
+#     (a sqrt6/2 per cell), z||[111] (d111 per layer).  `layers` are the twin-plane
+#     separations s_1..s_J in {111} layers; domain 1 is the matrix, the next one its
+#     twin, and so on.  Every s_j >= s_min = 3 (s = 1, 2 are stacking faults, G29).
+#   * THE MOD-3 STACKING RULE (derived and verified, docs/physics.md): the stack is
+#     periodic along z iff  sum(odd) - sum(even) = 0 (mod 3).  Here 9 + 9 - 6 - 6 = 6.
+#     Try layers: [9, 6, 9, 5] -> a clear ConfigError (Rule 38b).
+#   * An even number of domains puts a twin plane on the periodic boundary (a
+#     periodic X|T|X|T... nanotwin); an odd number wraps the matrix through it.
+#   * Gates: G27 closure, G28 registry (no atom deleted across a coherent plane),
+#     G29 s >= 3, G30 perfect continuations only, G31 n/a (no f3 target), G32 misfit 0.
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins/cu_commensurate_film.yaml
+#   grainsmith generate examples/twins/cu_commensurate_film.yaml
+#   Read twins_report.md (derived geometry, gates) and grains.csv (lamella_layers,
+#   mirror_separation, twin_role).
+
+meta:
+  title: "FCC Cu nanotwinned film, z||[111], layers 9-6-9-6 (commensurate)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261130          # the film is explicit: no stage draws random numbers
+
+box:
+  periodic: [true, true, true]   # lengths are derived (Rule 37)
+
+grains:
+  number: 1                # optional cross-check; derived (N = 1 for a film)
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}            # Cu, A (explicit: everything below is derived from it)
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: commensurate
+  m_min: 3
+  s_min: 3
+  commensurate:
+    kind: film
+    lateral_cells: [8, 5]        # Lx = 8 a/sqrt2, Ly = 5 a sqrt6/2
+    layers: [9, 6, 9, 6]         # twin-plane separations (layers); Lz = 30 d111
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_commensurate_film
+  lammps:
+    filename: cu_commensurate_film.lmp
+    atom_style: atomic
