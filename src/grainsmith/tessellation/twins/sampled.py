@@ -943,6 +943,22 @@ class TwinSampledTessellation(Tessellation):
     def parent(self):
         return self._parent
 
+    # Envelope (parent) quantities.  The twin cuts do not change the TRD
+    # envelope, so these two summary values are the parent's own; they are
+    # exposed by name (no generic attribute forwarding) and raise
+    # AttributeError for a parent that has no such quantity.
+    @property
+    def n_colors(self) -> int:
+        """Number of scalar fields the ``perturbed_distance`` envelope
+        synthesized (graph-colouring result + fixed slack) -- parent value."""
+        return self._parent.n_colors
+
+    @property
+    def reassigned_fraction(self) -> float:
+        """Fraction of analysis voxels the parent's G5 connectivity repair
+        reassigned (``perturbed_distance`` envelope) -- parent value."""
+        return self._parent.reassigned_fraction
+
 
 # --------------------------------------------------------------------------
 def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,
