@@ -1018,18 +1018,19 @@ def _resolve_twins(config: RunConfig) -> None:
     if not isinstance(tw.f3_target, str):
         # Capacity pre-check (warning, not an error): f3_max ~ 1/(1 + x/eta),
         # x = S_V * lambda_min, S_V ~ 2.78 N^(1/3)/L_box (power-diagram law of the CPC
-        # size benchmark), eta = ETA_CAPACITY.  The pipeline repeats it with the REAL area.
-        from grainsmith.tessellation.twins.params import ETA_CAPACITY
+        # size benchmark), eta = twins.capacity_eta.  The pipeline repeats it with the
+        # REAL area.
+        eta = float(tw.capacity_eta)
         L_eff = box_vol ** (1.0 / 3.0)
         x = 2.78 * n ** (1.0 / 3.0) / L_eff * tw.m_min * d111
-        f3_max = 1.0 / (1.0 + x / ETA_CAPACITY)
+        f3_max = 1.0 / (1.0 + x / eta)
         if tw.f3_target > f3_max:
             log.warning(
                 "twins (Rule 35c): f3_target=%.3f exceeds the estimated capacity "
-                "f3_max ~ 1/(1+x/eta) = %.3f (x = S_V*lambda_min = %.3f, eta = %.2f); the "
+                "f3_max ~ 1/(1+x/eta) = %.3f (x = S_V*lambda_min = %.3f, eta = %.3f); the "
                 "build will probably stop on its reject streak below the target. Use "
                 "'capacity' to obtain the reachable value.", tw.f3_target, f3_max, x,
-                ETA_CAPACITY)
+                eta)
 
 
 

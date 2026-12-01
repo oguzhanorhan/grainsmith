@@ -29,7 +29,7 @@ def params_from_config(cfg, a: float) -> TwinParams:
         thickness_median=None if th is None else float(th.median_layers),
         thickness_sigma=0.5 if th is None else float(th.sigma),
         m_min=cfg.m_min, s_min=cfg.s_min, min_piece_volume=cfg.min_piece_volume_A3,
-        identity_gate=cfg.identity_gate,
+        identity_gate=cfg.identity_gate, capacity_eta=float(cfg.capacity_eta),
         wedge=WedgeRule(enabled=cfg.wedge_rule.enabled, delta=cfg.wedge_rule.delta_A,
                         delta_int=cfg.wedge_rule.delta_int_A,
                         lam_layers=cfg.wedge_rule.lam_layers,

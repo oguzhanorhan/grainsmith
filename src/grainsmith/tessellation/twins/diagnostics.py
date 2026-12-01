@@ -368,13 +368,15 @@ def audit(eng: TwinEngine) -> dict:
 
 
 def capacity_check(S_V: float, p) -> dict:
-    """f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min (see ``params.ETA_CAPACITY``)."""
+    """f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min, eta = ``p.capacity_eta``
+    (config ``twins.capacity_eta``; default ``params.ETA_CAPACITY``)."""
+    eta = float(getattr(p, "capacity_eta", ETA_CAPACITY))
     lam = p.m_min * xtal.Fcc(p.a).d111
     x = S_V * lam
-    f3_max = 1.0 / (1.0 + x / ETA_CAPACITY)
+    f3_max = 1.0 / (1.0 + x / eta)
     warn = (p.f3_target is not None) and (p.f3_target > f3_max)
     return dict(capacity_S_V_per_A=float(S_V), capacity_lambda_min_A=float(lam),
-                capacity_x=float(x), capacity_eta=ETA_CAPACITY, capacity_f3_max_est=float(f3_max),
+                capacity_x=float(x), capacity_eta=eta, capacity_f3_max_est=float(f3_max),
                 capacity_warning=bool(warn))
 
 

@@ -464,6 +464,7 @@ Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 | `m_min` | int | `3` | ≥ 3 | Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3). |
 | `s_min` | int | `3` | ≥ 3 | Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin. |
 | `min_piece_volume_A3` | float | `300.0` | > 0.0 | Smallest admissible piece volume (A^3). |
+| `capacity_eta` | float | `0.515` | > 0.0 | Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min (warning and report only; never changes a model). Default 0.515 = pooled fit of the production capacity builds (120-360 A, 10 TRDs, flat/power); eta depends on box size and boundary family (0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family. |
 | `identity_gate` | one of: 'lattice_inherit' \| 'reject' | `'lattice_inherit'` | — | Same-orientation contacts: 'lattice_inherit' accepts them only if perfect (translation is a lattice vector) or inherited (same orientation as the parent TRD, same TRD, lattice-vector offset: the misfit equals the pre-existing self-join misfit eps0); 'reject' refuses every identity contact (freezes TRDs that touch their own periodic image). |
 | `wedge_rule` | [TwinWedgeConfig](#twinwedgeconfig) | (sub-block defaults) | — | Optional local chord rule R1 (default off). |
 | `crofton` | [TwinCroftonConfig](#twincroftonconfig) | (sub-block defaults) | — | Crofton area estimator (non-polytope envelopes only). |

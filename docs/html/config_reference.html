@@ -1620,6 +1620,13 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>Smallest admissible piece volume (A^3).</td>
 </tr>
 <tr>
+<td><code>capacity_eta</code></td>
+<td>float</td>
+<td><code>0.515</code></td>
+<td>&gt; 0.0</td>
+<td>Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min (warning and report only; never changes a model). Default 0.515 = pooled fit of the production capacity builds (120-360 A, 10 TRDs, flat/power); eta depends on box size and boundary family (0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family.</td>
+</tr>
+<tr>
 <td><code>identity_gate</code></td>
 <td>one of: 'lattice_inherit' | 'reject'</td>
 <td><code>'lattice_inherit'</code></td>

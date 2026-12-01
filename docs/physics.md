@@ -825,7 +825,12 @@ variant — the non-parallel crossing that makes Σ9 (and, one generation furthe
 `twinned_fraction` φ selects the TRDs that may carry twins; `thickness` is a log-normal law with
 a hard floor at `m_min`. Σ27 is measured, not targeted. **Capacity** is limited by geometry:
 `f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min = m_min d111),
-η ≈ 0.41 from the CPC-revision size and geometry benchmarks (pre-check warning only).
+η = `twins.capacity_eta` (pre-check warning and report only). Default 0.515: least-squares fit to the
+capacity builds of the production code (polytope engine, flat + power, 10 TRDs, 120/180/360 Å,
+n = 23; CPC-revision validation campaign `hplus_sizelaw_eta_fits.csv`). η is not a universal
+constant: the same fit gives 0.469 for the 360 Å boxes alone (n = 11) and 0.535 for 120/180 Å
+(n = 12), and the earlier prototype value 0.41 underestimates the production capacity, so set
+`capacity_eta` for the model family at hand.
 
 **Areas.** On convex envelopes (flat Voronoi / power) every piece is an exact convex polytope and
 all areas are exact polygon sums (closure to 1e-15, gate G27). On non-convex envelopes the

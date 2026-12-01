@@ -2121,6 +2121,16 @@ class TwinsConfig(BaseModel):
         default=300.0, gt=0.0,
         description="Smallest admissible piece volume (A^3).",
     )
+    capacity_eta: float = Field(
+        default=0.515, gt=0.0,
+        description=(
+            "Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), "
+            "x = S_V * lambda_min (warning and report only; never changes a model). "
+            "Default 0.515 = pooled fit of the production capacity builds (120-360 A, "
+            "10 TRDs, flat/power); eta depends on box size and boundary family "
+            "(0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family."
+        ),
+    )
     identity_gate: Literal["lattice_inherit", "reject"] = Field(
         default="lattice_inherit",
         description=(

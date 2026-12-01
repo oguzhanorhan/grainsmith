@@ -160,7 +160,7 @@ foundation. A test compares this table with a fresh AST extraction.
 | **atoms** | 6 | 1 | 1 | 2 | - | - | - | 1 | - |
 | **analysis** | 5 | 1 | 4 | 11 | - | - | - | - | - |
 | **io** | 8 | - | 1 | 8 | 5 | 4 | - | - | 1 |
-| **config** | 6 | 2 | 2 | 5 | 1 | - | 1 | - | - |
+| **config** | 6 | 2 | 2 | 4 | 1 | - | 1 | - | - |
 | **orchestration** | 15 | 4 | 5 | 13 | 4 | 4 | 5 | 3 | - |
 <!-- module-dependencies:end -->
 

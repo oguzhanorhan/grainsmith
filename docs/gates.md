@@ -909,7 +909,8 @@ would refuse).
 Reports the achieved coherent f3 (and strict f9) against each configured target and the stop
 reason (`tolerance`, `streak`, `creep`, `max_candidates`, `no_piece`); `f3_target: capacity` reports
 the reached capacity and the capacity pre-check `f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min,
-η = 0.41 (CPC-revision size/geometry benchmarks). The message carries `WARN` when a target
+η = `twins.capacity_eta` (default 0.515, pooled fit of the production capacity builds; η depends
+on box size and family, 0.469 at 360 Å, 0.535 at 120/180 Å). The message carries `WARN` when a target
 is missed by more than `twins.tolerance`. **What to do.** Raise `twins.max_generation`,
 lower `twins.thickness.median_layers`, use `identity_gate: lattice_inherit`, or accept the
 reported capacity.

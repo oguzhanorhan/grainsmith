@@ -15,11 +15,16 @@ CAPACITY_TARGET: float = 1.0
 the acceptance rule 'f3 strictly closer to the target' reduces to 'f3 increases' and the
 build stops on its reject-streak / budget rules (reported as the capacity)."""
 
-ETA_CAPACITY: float = 0.41
-"""Capacity-law constant eta in ``f3_max ~ 1/(1 + x/eta)``, x = S_V * lambda_min.
-Source: the H+ size/geometry benchmarks of the CPC revision (size benchmark: eta = 0.413,
-95 % CI 0.384-0.445, N >= 10 TRDs, power diagrams; geometry-family benchmark: pooled
-0.410).  Used ONLY for the capacity pre-check WARNING; never changes a model."""
+ETA_CAPACITY: float = 0.515
+"""Default of ``twins.capacity_eta``: capacity-law constant eta in
+``f3_max ~ 1/(1 + x/eta)``, x = S_V * lambda_min.
+Source: least-squares fit to the capacity builds of the PRODUCTION code (CPC-revision H+
+validation campaign, benchmarks/hplus_smoke/hplus_sizelaw_eta_fits.csv, polytope engine,
+flat + power, 10 TRDs): pooled 120/180/360 A eta = 0.515 (n = 23).  eta depends on the box
+size and family: 360 A only 0.469 (n = 11), 120/180 A only 0.535 (n = 12); the earlier
+prototype value 0.41 underestimates the production capacity.  Override per run with
+``twins.capacity_eta``.  Used ONLY for the capacity pre-check WARNING and the report;
+never changes a model."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +96,7 @@ class TwinParams:
     s_min: int = 3
     min_piece_volume: float = 300.0            # A^3
     identity_gate: str = "lattice_inherit"     # | 'reject'
+    capacity_eta: float = ETA_CAPACITY          # capacity-law eta (pre-check warning only)
     wedge: WedgeRule = field(default_factory=WedgeRule)
     budget: Budget = field(default_factory=Budget)
     crofton: CroftonParams = field(default_factory=CroftonParams)
