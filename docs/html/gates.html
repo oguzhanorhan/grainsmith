@@ -1191,7 +1191,10 @@ up to an FCC lattice vector and a cubic symmetry (3-D: in-plane and normal offse
 test alone misses in-plane offsets, which put atoms on top of each other across the plane).
 Atomistically, no atom may be deleted by overlap removal across a boundary that is
 purely coherent. <strong>Trips when</strong> any coherent contact fails or any such atom is deleted.
-<strong>What to do.</strong> Internal error; report with the seed.</p>
+<strong>What to do.</strong> Internal error; report with the seed. On the sample-based engine (curved envelopes) the
+build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
+behind this gate cannot be tripped by a sliver the build never looked at (<code>twins.sample.min_area_A2</code> has no
+effect on this decision).</p>
 <p><strong>Commensurate mode.</strong> Applies unchanged and is the central physical gate: every coherent contact — including
 the ones that cross a periodic face — is re-measured as a perfect 3-D twin, and no atom is deleted across a purely
 coherent boundary (measured: 0 in every validation structure).</p>
@@ -1217,7 +1220,10 @@ translation between their lattices is a lattice vector: one continuous crystal) 
 <strong>inherited</strong> (<code>identity_gate: lattice_inherit</code>: same orientation as the parent TRD, same
 TRD, face descends from a TRD/own-image face and the lattice offset is a lattice vector, so
 the misfit equals the pre-existing self-join misfit ε0 of the untwinned periodic box).
-Anything else is a NEW rigid-translation boundary. <strong>Trips when</strong> such a contact exists.
+Anything else is a NEW rigid-translation boundary. <strong>Trips when</strong> such a contact exists. On the
+sample-based engine the build judges every same-orientation sample group of any area, exactly as this
+gate does; a twin-oriented piece touching its own periodic image is a new misfit (only pieces of the
+parent orientation can inherit the self-join).
 <code>identity_gate: reject</code> refuses every identity contact (and freezes TRDs that touch their
 own periodic image).</p>
 <p><strong>Commensurate mode (strict).</strong> <code>inherited</code> contacts are ALSO refused: the self-join defect is excluded by

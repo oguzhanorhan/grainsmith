@@ -548,7 +548,7 @@ Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries).
 | `h_plane_A` | float | `2.0` | > 0.0 | Grid spacing (A) of the twin-plane area quadrature. |
 | `h_mesh_A` | float | `2.0` | > 0.0 | Marching-cubes spacing (A) of the envelope surface (needs scikit-image). |
 | `max_edge_A` | float | `4.0` | > 0.0 | Maximum edge (A) of the envelope surface samples. |
-| `min_area_A2` | float | `10.0` | ≥ 0.0 | Smallest contact area (A^2) that counts in a gate decision. |
+| `min_area_A2` | float | `10.0` | ≥ 0.0 | No effect on gate decisions (kept for configuration compatibility): the sample-engine build gates judge every contact of any area, exactly as the final audit does. A non-default value is reported with a warning. |
 
 ## CommensurateConfig
 

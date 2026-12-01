@@ -1015,6 +1015,17 @@ def _resolve_twins(config: RunConfig) -> None:
                 f"twins (Rule 35b): f3_target + f9_target = "
                 f"{tw.f3_target + tw.f9_target:.3f} > 1 (coherent Sigma3 and Sigma9 "
                 "areas are disjoint parts of the boundary network).")
+    # B3: the sample-based engine's build-time gates judge every sample group of ANY area (the
+    # same threshold-0 measurement as the final audit).  ``sample.min_area_A2`` therefore no
+    # longer affects any gate decision; a non-default value set by the user is reported once
+    # (a re-loaded resolved_config.yaml carries the default and stays silent).
+    _ma = type(tw.sample).model_fields["min_area_A2"].default
+    if "min_area_A2" in tw.sample.model_fields_set and tw.sample.min_area_A2 != _ma:
+        log.warning(
+            "twins.sample.min_area_A2=%g has no effect on gate decisions (B3 fix): the "
+            "build-time gates now judge every contact of any area, exactly as the final "
+            "audit does (default %g). The key is kept for configuration compatibility only.",
+            tw.sample.min_area_A2, _ma)
     if not isinstance(tw.f3_target, str):
         # Capacity pre-check (warning, not an error): f3_max ~ 1/(1 + x/eta),
         # x = S_V * lambda_min, S_V ~ 2.78 N^(1/3)/L_box (power-diagram law of the CPC

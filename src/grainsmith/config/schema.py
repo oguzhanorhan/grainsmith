@@ -1913,7 +1913,9 @@ class TwinSampleConfig(BaseModel):
     )
     min_area_A2: float = Field(
         default=10.0, ge=0.0,
-        description="Smallest contact area (A^2) that counts in a gate decision.",
+        description=("No effect on gate decisions (kept for configuration compatibility): the "
+                     "sample-engine build gates judge every contact of any area, exactly as "
+                     "the final audit does. A non-default value is reported with a warning."),
     )
 
 

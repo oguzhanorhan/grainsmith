@@ -77,7 +77,7 @@ class SampleParams:
     h_plane: float = 2.0           # twin-plane sampling spacing (A)
     h_mesh: float = 2.0            # marching-cubes spacing of the envelope surface (A)
     max_edge: float = 4.0          # surface-sample edge length (A)
-    min_area: float = 10.0         # A^2: smallest contact area that counts for a gate
+    min_area: float = 10.0         # A^2: NO effect on gate decisions (B3: every contact is gated); config compat
 
 
 @dataclass(frozen=True)

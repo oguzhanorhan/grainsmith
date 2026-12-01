@@ -837,7 +837,12 @@ all areas are exact polygon sums (closure to 1e-15, gate G27). On non-convex env
 sample-based engine measures the TRD–TRD area with the Crofton estimator S_V = 2 P_L (isotropic
 random lines of the `twins` stream; unbiased for any surface, ±0.6 % at the 95 % level for 16000
 lines) because a marching-cubes mesh area depends on the mesh (≈ +9 % on the self-affine
-family); twin-plane areas are quadrature sums.
+family); twin-plane areas are quadrature sums. The build-time acceptance tests of the sample engine
+(registry of every coherent plane group, identity class of every same-orientation group) judge every
+sample group of **any** area — one 4 Å² plane sample already is a real contact of at least half its cell
+and is atomically mis-registered over a few atoms when its lattices are not mirror-related — i.e. exactly
+the set the threshold-0 final audit (G28/G30) re-measures; `twins.sample.min_area_A2` is a documented no-op
+kept for configuration compatibility.
 
 **Diagnostics.** The self-join diagnostic (G32), the Σ3ⁿ composition by boundary type, the
 triple-line J0–J3 distribution with the CSL product-rule check (Σ_aΣ_b = m²Σ_c), the thin-tip

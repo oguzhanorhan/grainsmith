@@ -863,7 +863,10 @@ up to an FCC lattice vector and a cubic symmetry (3-D: in-plane and normal offse
 test alone misses in-plane offsets, which put atoms on top of each other across the plane).
 Atomistically, no atom may be deleted by overlap removal across a boundary that is
 purely coherent. **Trips when** any coherent contact fails or any such atom is deleted.
-**What to do.** Internal error; report with the seed.
+**What to do.** Internal error; report with the seed. On the sample-based engine (curved envelopes) the
+build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
+behind this gate cannot be tripped by a sliver the build never looked at (`twins.sample.min_area_A2` has no
+effect on this decision).
 
 **Commensurate mode.** Applies unchanged and is the central physical gate: every coherent contact — including
 the ones that cross a periodic face — is re-measured as a perfect 3-D twin, and no atom is deleted across a purely
@@ -895,7 +898,10 @@ translation between their lattices is a lattice vector: one continuous crystal) 
 **inherited** (`identity_gate: lattice_inherit`: same orientation as the parent TRD, same
 TRD, face descends from a TRD/own-image face and the lattice offset is a lattice vector, so
 the misfit equals the pre-existing self-join misfit ε0 of the untwinned periodic box).
-Anything else is a NEW rigid-translation boundary. **Trips when** such a contact exists.
+Anything else is a NEW rigid-translation boundary. **Trips when** such a contact exists. On the
+sample-based engine the build judges every same-orientation sample group of any area, exactly as this
+gate does; a twin-oriented piece touching its own periodic image is a new misfit (only pieces of the
+parent orientation can inherit the self-join).
 `identity_gate: reject` refuses every identity contact (and freezes TRDs that touch their
 own periodic image).
 

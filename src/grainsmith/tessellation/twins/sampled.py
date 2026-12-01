@@ -29,9 +29,14 @@ the exact polygon clipping), so A_tot, A_coherent are plain sums of sample weigh
 proposal law, budgets and acceptance rule are identical to the exact engine (shared
 ``control.propose`` / ``control.build``).  What differs, and is reported: areas carry the
 quadrature/Crofton uncertainty (Crofton +-0.6 % at the 95 % level for the default 16000
-lines), contacts below ``min_area`` are not gated (they cannot be resolved by the quadrature;
-``audit`` re-measures at threshold 0 and reports them separately), and there is no exact
-volume/area closure (gate G27 is n/a).
+lines), and there is no exact volume/area closure (gate G27 is n/a).
+
+Build-time gates and final audit judge the SAME contacts: ``plan_split`` gates every sample group of
+ANY area, exactly what ``audit_samples`` (threshold 0, source of the hard gates G28/G30)
+re-measures.  A single plane sample (h_plane^2 = 4 A^2) is a real contact of at least half its cell
+by central symmetry, and at atom level it is mis-registered over a few atoms when its lattices are
+not mirror-related; an exemption below an area floor (the former ``sample.min_area_A2``, now a
+documented no-op) let such slivers through the build and abort the finished run (B3).
 """
 from __future__ import annotations
 
@@ -428,20 +433,17 @@ class SampledEngine(TwinEngine):
 
     # -- identity gate ----------------------------------------------------
     def _identity_gate(self, u, idn, a_new, b_new, Wu, base, specs, X) -> str:
-        """'' if every same-orientation sample group (a, b, shift, env) with area >= a_min is a
-        perfect or (lattice_inherit) inherited contact."""
+        """'' if every same-orientation sample group (a, b, shift, env) -- of ANY area, exactly
+        what ``audit_samples`` classifies at threshold 0 -- is a perfect or (lattice_inherit)
+        inherited contact."""
         if self.P.identity_gate == "reject":
-            key = a_new[idn].astype(np.int64) * BIG + b_new[idn]
-            _, inv = np.unique(key, return_inverse=True)
-            return "identity" if (np.bincount(inv, weights=Wu[idn]) >= self.a_min).any() else ""
+            return "identity"          # the caller guarantees ``idn.any()``: a group of any area
         sel = np.flatnonzero(idn)
         S = self.S[u][sel]
         env = (self.PL[u][sel] < 0)
         key = np.column_stack([a_new[sel], b_new[sel], np.round(S * 1000.0).astype(np.int64),
                                env.astype(np.int64)])
-        _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
-        inv = inv.ravel()
-        wsum = np.bincount(inv, weights=Wu[sel])
+        _, first = np.unique(key, axis=0, return_index=True)
 
         def look(pid):
             if pid < base:
@@ -449,7 +451,7 @@ class SampledEngine(TwinEngine):
                 return p.R, p.c, p.trd
             R, c, _g = specs[pid - base]
             return R, c, X.trd
-        for gi in np.flatnonzero(wsum >= self.a_min):
+        for gi in range(len(first)):
             e = sel[first[gi]]
             pa, pb = int(a_new[e]), int(b_new[e])
             Ra, ca, ta = look(pa)
@@ -544,7 +546,7 @@ class SampledEngine(TwinEngine):
                 e = idx_sel[first[g]]
                 pl = int(pl_u[e])
                 groups.append((int(a_new[e]), int(b_new[e]), self.PN[pl], float(self.PQ[pl]),
-                               bool(wsum[g] >= self.a_min), idx_sel[inv == g]))
+                               True, idx_sel[inv == g]))
         for j in range(nc - 1):
             if s3p[j]:
                 groups.append((int(ids[j]), int(ids[j + 1]), n, float(qs[j]), True, None))
