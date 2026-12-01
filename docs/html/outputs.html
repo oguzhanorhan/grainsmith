@@ -485,6 +485,22 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 </tbody>
 </table>
+<p><strong>Amorphous-phase outputs</strong> (<code>phase_kind: amorphous</code>; a run without an amorphous phase writes
+exactly the columns above). The orientation columns of <code>grains.csv</code> (<code>q_*</code>, <code>euler_*</code>, <code>axis_*</code>,
+<code>angle_deg</code>, <code>z_plane_*</code>, <code>x_dir_*</code>) are <code>nan</code> / empty for a grain of an amorphous phase — a glass has
+no crystal orientation — and <code>grains.csv</code> gains, after the standard columns (all <code>nan</code> for the
+crystalline grains of a mixed run): <code>glass_shift_a/b/c</code> (translation of the periodic glass cell in
+fractional cell coordinates, uniform in [0, 1)) and <code>glass_q_w/x/y/z</code> (rotation of the glass cell in
+the lab frame, scalar-first, active, identity when <code>random_rotation: false</code>); the grain's atoms are
+<code>R(q) A (T + f + t) + c_i</code>. In <code>boundaries.csv</code> a boundary between two amorphous grains has
+<code>character = amorphous</code>, <code>misorientation_deg = nan</code>, <code>axis_* = (0 0 0)</code> with <code>axis_dev_deg = nan</code>,
+<code>character_angle_deg = nan</code>, <code>plane_i_hkl = plane_j_hkl = (0 0 0)</code> and an empty <code>csl_sigma</code>; a
+crystalline–amorphous boundary is <code>interphase</code> with plane indices on the crystalline side only
+(<code>null</code> for every <code>nan</code> in <code>microstructure.json</code>). No <code>mdf*.csv</code> / <code>odf_mtex*.txt</code> is written for an
+amorphous phase; <code>statistics.csv</code> gains <code>area_fraction_amorphous</code>. <code>summary.csv</code> records, per
+amorphous phase, <code>d_ref_A</code>, <code>d_ref_source</code>, <code>glass_r1_A</code>, <code>glass_d_min_A</code>,
+<code>glass_shortest_lattice_vector_A</code>, and in <code>overlap</code> the length scale the cutoff expression resolved
+to (<code>cutoff_length_scale_A</code>, <code>cutoff_length_scale_rule</code>); gates G33–G35 are listed in <code>gates</code>.</p>
 <p><strong>Coherent-twin columns</strong> (<code>twins:</code> runs only; a run without the block writes
 exactly the columns above). <code>grains.csv</code> gains, after the standard columns:</p>
 <table>

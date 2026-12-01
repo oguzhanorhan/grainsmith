@@ -567,7 +567,14 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>one of: 'crystalline' | 'amorphous' | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' (glass / melt-quench cell) is not supported yet and is rejected with a ConfigError. Orientation, disorientation and CSL are only defined for a crystal; the overlap length d_nn is a crystal nearest-neighbour distance. Omitted from resolved_config.yaml when unset.</td>
+<td>Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' declares a glass / melt-quench cell: its spglib-detected group must be P1 (Rule 30a), every grain of the phase is a randomly translated (and rotated) window of the periodic cell, the overlap length is the g(r) first peak instead of d_nn, and orientation, disorientation, CSL, textures, MDF targets, doping and twins are refused for it (Rules 30b-30f); a grain larger than the cell is refused (gate G34). Omitted from resolved_config.yaml when unset.</td>
+</tr>
+<tr>
+<td><code>amorphous</code></td>
+<td><a href="#amorphousconfig">AmorphousConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Options of an amorphous phase (d_ref, random_rotation); only valid with phase_kind: amorphous (Rule 30g). Omitted from resolved_config.yaml when unset; the defaults apply when phase_kind is amorphous and this block is absent.</td>
 </tr>
 </tbody>
 </table>
@@ -727,6 +734,37 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td><code>0.0001</code></td>
 <td>&gt; 0.0</td>
 <td>spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure — analogous to constants.VERIFY_SYMPREC used for the manual-path G2 round-trip. Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="amorphousconfig">AmorphousConfig</h2>
+<p><a id="amorphousconfig"></a></p>
+<p>Options of an amorphous phase (<code>crystal.phase_kind: amorphous</code>, resolve Rule 30). Only valid together with that <code>phase_kind</code> (Rule 30g).</p>
+<p><strong>Config path:</strong> <code>crystal.amorphous</code> · <code>phases[].crystal.amorphous</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_ref</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0</td>
+<td>Length scale d_ref (A) that the overlap-cutoff expression '<f>*d_nn' resolves to for this phase. Unset (default): the position r1 of the first peak of the glass cell's g(r) (histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half the cell's smallest perpendicular width). A crystal's d_nn is its bond length; the shortest pair of a finite glass cell is an extreme-value statistic well below the first-peak position, so the g(r) peak is the glass' own scale. The value used and its source are written to summary.csv and METHODS.md. Gate G33 refuses a run whose resulting cutoff is not below the glass cell's own shortest pair.</td>
+</tr>
+<tr>
+<td><code>random_rotation</code></td>
+<td>bool</td>
+<td><code>True</code></td>
+<td>—</td>
+<td>Rotate each grain's window of the glass cell by a Haar-uniform random SO(3) rotation (RNG stream 'amorphous') in addition to the random translation. Default true: a glass is statistically isotropic, so the rotation changes no property of a single grain, but it breaks the common lattice registry the periodic images of different grains would otherwise share (identically oriented windows are translated copies of ONE periodic structure). false: translation only (grains keep the cell's own axes). The per-grain translation and rotation are written to grains.csv.</td>
 </tr>
 </tbody>
 </table>
@@ -2527,6 +2565,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <li class="toc-l2"><a href="#latticeconfig">LatticeConfig</a></li>
 <li class="toc-l2"><a href="#wyckoffsiteconfig">WyckoffSiteConfig</a></li>
 <li class="toc-l2"><a href="#cifconfig">CifConfig</a></li>
+<li class="toc-l2"><a href="#amorphousconfig">AmorphousConfig</a></li>
 <li class="toc-l2"><a href="#phaseconfig">PhaseConfig</a></li>
 <li class="toc-l2"><a href="#orientationconfig">OrientationConfig</a></li>
 <li class="toc-l2"><a href="#orientationfixedconfig">OrientationFixedConfig</a></li>

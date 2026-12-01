@@ -930,10 +930,11 @@ are listed in `twins_report.md` of each run and in the validation table (Σ5 (31
 need other lateral algebra; random-family models are seeded samples, not capacities; geometric validation only
 (no energy, no relaxation, no MD).
 
-## 11. Amorphous cells and P1 crystals (Rule 30)
+## 11. Amorphous cells and P1 crystals (Rule 30, `phase_kind: amorphous`)
 
-grainsmith builds every grain as a rotated copy of one **periodic crystal cell**. Three of its
-quantities presuppose crystal symmetry:
+grainsmith builds every grain as a rotated copy of one **periodic cell**. For a crystal that is
+the physical picture (one nucleus, one lattice, growth to impingement). Three of its quantities
+presuppose crystal symmetry, and a glass breaks all three:
 
 - *orientation / disorientation / CSL* — defined through the point-group rotations of the
   crystal; for a P1 cell the group has only the identity, so a computed "misorientation" is a
@@ -944,19 +945,84 @@ quantities presuppose crystal symmetry:
   (A3: `d_nn` = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
   measures with the same cutoff, so it cannot detect the mismatch;
 - *grain interiors* — a grain larger than the cell repeats the cell, which is harmless for a
-  crystal and an artificial periodicity for a glass.
+  crystal and an artificial periodicity for a glass (A3: the on-lattice structure factor of a
+  grain rises by the number of cell copies it contains).
 
 An amorphous Cu cell of 640 atoms (benchmarks/A3, grainsmith 1.1.0) was accepted without any
 warning before Rule 30 (`G2 OK: SG 1 P1`, 12/12 gates). spglib cannot distinguish such a cell from
 a genuine low-symmetry **P1 crystal**, so **Rule 30** asks the user: a cell whose spglib-*detected*
 space group is P1 and that holds more than `AMORPHOUS_P1_ATOMS_MIN` (= 64, `constants.py`)
-atoms is refused unless `crystal.phase_kind: crystalline` states that it is a crystal.
-`phase_kind: amorphous` is refused as **not supported yet**; this is a stated limitation of the
-current version, not a silent fallback. The group tested is the detected one, so CIF files
-exported under a P1 header whose true symmetry is higher (TiO₂ anatase → I4₁/amd, TiNi₃ →
-P6₃/mmc) are not affected. The threshold is a design value: it does not classify (a P1 crystal
-above it must add one line), and its rationale and the shipped-CIF scan behind it are in the
-docstring of `constants.AMORPHOUS_P1_ATOMS_MIN`.
+atoms is refused unless `crystal.phase_kind` says what it is: `crystalline` (a real P1 crystal)
+or `amorphous` (a glass, below). The group tested is the detected one, so CIF files exported
+under a P1 header whose true symmetry is higher (TiO₂ anatase → I4₁/amd, TiNi₃ → P6₃/mmc) are not
+affected. The threshold is a design value: it does not classify (a P1 crystal above it must add
+one line), and its rationale and the shipped-CIF scan behind it are in the docstring of
+`constants.AMORPHOUS_P1_ATOMS_MIN`.
+
+### 11.1 The amorphous mode
+
+`phase_kind: amorphous` (single phase `crystal:` or any `phases[].crystal`) turns the supplied
+periodic cell into a **template of a glass**, not a crystal:
+
+1. **Window, not orientation.** A glass has no crystal orientation, so none is assigned. Every
+   grain of an amorphous phase is a *window of the periodic images of the glass cell*: its atoms
+   are `R(q) A (T + f + t) + c_i` (`T` lattice translations, `f` the cell's atoms, `c_i` the grain
+   seed, `A` the cell matrix), clipped to the grain's cell. The only random elements are the
+   fractional translation `t` (uniform in [0,1)³ — a lattice vector changes nothing, so this is the
+   whole translation space) and, by default (`crystal.amorphous.random_rotation: true`), a
+   Haar-uniform SO(3) rotation `q`. For an isotropic glass the rotation changes no property of a
+   single grain; it is on by default because identically oriented windows are translated copies of
+   ONE periodic structure and would share a common lattice registry between grains. Both are drawn
+   from the dedicated RNG stream `amorphous` (the ninth, appended after `twins`: the eight
+   earlier streams, hence every existing config's output, are bit-identical) and written per grain
+   to `grains.csv` (`glass_shift_a/b/c`, fractional; `glass_q_w..z`, scalar-first active rotation of
+   the cell). The crystal-orientation columns (`q_*`, Euler, axis/angle, hkl/uvw) of an amorphous
+   grain are `nan` / empty: the glass-cell rotation is a record of the construction, not an
+   orientation.
+2. **Boundaries.** Between two amorphous grains `character = "amorphous"` and the misorientation,
+   axis, tilt/twist angle, boundary-plane indices (both sides) and CSL are undefined (`nan`,
+   `(0 0 0)`, empty — the sentinels already used for degenerate and interphase boundaries; `null`
+   in `microstructure.json`). A crystalline–amorphous boundary is `interphase` as for any two
+   phases, with plane indices on the crystalline side only. No `mdf*.csv` / `odf_mtex*.txt` is
+   written for an amorphous phase; `statistics.csv` gains `area_fraction_amorphous`.
+3. **Length scale.** The cutoff expression `<f>*d_nn` resolves, for an amorphous phase, to
+   `<f>*d_ref` with `d_ref = r1`, the centre of the highest 0.02 Å bin of the cell's g(r)
+   (`constants.AMORPHOUS_GR_BIN_A`, to half the smallest perpendicular width of the cell,
+   `AMORPHOUS_GR_RMAX_FRACTION`; reproduces A3's r₁ = 2.47 Å), or `crystal.amorphous.d_ref` if
+   given. The resolution of r₁ is one bin (0.02 Å); a cell of fewer than `AMORPHOUS_GR_ATOMS_MIN`
+   = 200 atoms needs an explicit `d_ref`. The substitution is **written**: `summary.csv`
+   (`d_ref_A`, `d_ref_source`, `glass_r1_A`, `glass_d_min_A`, `overlap,cutoff_length_scale_A` and
+   `_rule`), METHODS.md and gate G33. With several phases the existing semantics holds — one
+   cutoff, `<f>` times the **minimum** over phases of the phase length scale (`d_nn` of a
+   crystalline phase, `d_ref` of an amorphous one); a per-phase-pair cutoff is not implemented, so
+   in a Cu–glass composite the Cu–Cu boundaries also use `0.85 · min(2.556, 2.47)`.
+4. **Intra-grain distance.** Atoms of one grain are exact copies of the cell, so the smallest
+   distance inside a grain is the cell's own shortest pair `d_min` (all periodic images). The
+   overlap stage treats a same-grain pair below the cutoff as a build error; gate **G33** therefore
+   requires `cutoff < d_min` (A3: 2.0995 Å < 2.3278 Å) and every cross-grain pair is judged with the
+   `d_ref`-based cutoff (in A3's geometry the v1.1.1 cutoff left 95 cross-grain pairs between
+   0.85 r_min and 0.85 r₁; none remain).
+5. **Artificial periodicity** — gate **G34** (hard, before the fill): every amorphous grain's
+   diameter must be below the cell's shortest lattice vector (`AMORPHOUS_PERIODICITY_MAX_FRACTION`),
+   else "provide a larger glass cell". The condition is exact in the sense that no two points of
+   such a grain are separated by a nonzero lattice vector, so no two atoms are replicas of each
+   other; it is conservative for elongated grains.
+6. **Diagnostic** — gate **G35** (warn): g(r) of the interior atoms of the output grains against
+   the input cell (relative L2 over the first two shells, boundary shell excluded).
+
+**Refused with an amorphous phase** (resolve Rules 30a–30g): a non-P1 detected cell (a symmetric
+cell is a crystal, 30a), any `orientation.scheme` but `random_uniform` (30b), `mdf_target` (30c),
+`analysis.csl` (30d), `doping` (30e), `twins` (30f); `crystal.amorphous` without
+`phase_kind: amorphous` (30g). With `random_uniform` the crystalline grains of a mixed run draw
+their orientations as if the amorphous grains were crystalline (one draw per grain; the amorphous
+grains' draws are discarded), so adding an amorphous phase does not reshuffle the crystals' orientations.
+
+**Limits (stated).** The glass is whatever the input cell is: grainsmith neither generates nor
+relaxes it (`examples/amorphous/make_synthetic_glass.py` makes a *synthetic model* glass — an RSA +
+Lennard-Jones quench, not a melt-quenched or MD glass); the grains are windows of one cell, so
+their short-range order is that of the cell but their number of distinct environments is bounded by
+the cell size (G34); there is no intergranular amorphous film and no relaxation (geometric
+validation only, no MD); a glass whose `d_min/r1` is below `<f>` needs a smaller factor (G33).
 
 ## References
 

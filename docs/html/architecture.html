@@ -480,9 +480,9 @@ foundation. A test compares this table with a fresh AST extraction.</p>
 </tr>
 <tr>
 <td><strong>atoms</strong></td>
-<td>6</td>
+<td>8</td>
 <td>1</td>
-<td>1</td>
+<td>2</td>
 <td>2</td>
 <td>-</td>
 <td>-</td>
@@ -532,7 +532,7 @@ foundation. A test compares this table with a fresh AST extraction.</p>
 <td>4</td>
 <td>5</td>
 <td>13</td>
-<td>4</td>
+<td>5</td>
 <td>4</td>
 <td>5</td>
 <td>3</td>
@@ -544,12 +544,16 @@ foundation. A test compares this table with a fresh AST extraction.</p>
 
 <h2 id="6-determinism--the-rng-tree">6. Determinism &amp; the RNG tree</h2>
 <p>Reproducibility is treated as physics, not polish. A run draws all randomness
-from a single seed via <code>rng.RNGBundle</code>, which spawns seven independent NumPy
+from a single seed via <code>rng.RNGBundle</code>, which spawns nine independent NumPy
 <code>SeedSequence</code> streams, one per stochastic stage, in spawn order: <code>seeding</code>,
 <code>orientation</code>, <code>fields</code> (domain-warp GRF synthesis), <code>occupancy</code>
 (stochastic site-occupancy sampling), <code>sizes</code> (SDOT log-normal target-volume
-sampling), <code>mdf</code> (orientation-assignment annealing), and <code>doping</code> (dopant
-insertion). Because the streams are spawned deterministically from the
+sampling), <code>mdf</code> (orientation-assignment annealing), <code>doping</code> (dopant
+insertion), <code>twins</code> (coherent-twin construction) and <code>amorphous</code> (per-grain
+window translation / rotation of an amorphous phase's glass cell). New streams
+are only ever appended, and child <em>k</em> of <code>SeedSequence.spawn</code> depends on <em>k</em>
+alone, so a config that does not use a stage draws exactly what it drew before the
+stage existed. Because the streams are spawned deterministically from the
 root seed, <strong>the same seed produces a bit-identical model</strong> — the atom positions
 hash identically across runs (only the output timestamp and the config-hash line
 in the LAMMPS header differ). The seed actually used is recorded in

@@ -266,10 +266,29 @@ unless the crystal block says what it is:</p>
   cif: {file: my_triclinic_crystal.cif}
   phase_kind: crystalline   # I assert this P1 cell is a real crystal
 </code></pre>
-<p><code>phase_kind: amorphous</code> is recognised but <strong>not supported yet</strong> and is refused. The key is also
+<p>Write <code>phase_kind: amorphous</code> instead if the cell is a glass (see below). The key is also
 accepted in each <code>phases[].crystal</code> block. Cells of 64 atoms or fewer, and every cell with a
 detected group other than P1, need no <code>phase_kind</code>; leaving it unset is the default and is not
 written to <code>resolved_config.yaml</code>.</p>
+<h3 id="amorphous-phases-phase_kind-amorphous">Amorphous phases (<code>phase_kind: amorphous</code>)</h3>
+<pre><code class="language-yaml">crystal:                                  # or any phases[].crystal
+  cif: {file: my_glass.cif}               # periodic glass cell, detected space group P1
+  phase_kind: amorphous
+  amorphous:                              # optional
+    d_ref: 2.47                           # A; default: first g(r) peak of the cell
+    random_rotation: true                 # default: translate AND rotate each grain's window
+</code></pre>
+<p>Each grain of an amorphous phase is a randomly translated (and, by default, rotated) window of the
+periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30a–30g refuse a
+texture, <code>mdf_target</code>, <code>analysis.csl</code>, doping and twins together with it). The overlap cutoff
+<code>0.85*d_nn</code> uses <code>d_ref</code> — the first g(r) peak, <strong>not</strong> the cell's shortest pair — for this
+phase, and <code>summary.csv</code> / METHODS.md say so. Grains must be smaller than the glass cell (gate
+G34: grain diameter below the shortest lattice vector, else "provide a larger glass cell"), and the
+cutoff must stay below the cell's own shortest pair (G33). <code>grains.csv</code> records the window of every
+amorphous grain (<code>glass_shift_*</code>, <code>glass_q_*</code>); <code>boundaries.csv</code> labels amorphous–amorphous
+boundaries <code>amorphous</code> (undefined misorientation) and crystalline–amorphous ones <code>interphase</code>.
+<code>examples/amorphous/</code> builds a Cu + amorphous nanocomposite from a synthetic model glass;
+<code>docs/physics.md</code> §11 gives the construction and its limits.</p>
 <h3 id="triclinic-boxes-for-single-crystals-boxcells">Triclinic boxes for single crystals (<code>box.cells</code>)</h3>
 <p><code>box</code> normally takes <code>lengths: [Lx, Ly, Lz]</code> for an axis-aligned orthogonal
 box. For a <strong>single crystal</strong> (<code>grains.number: 1</code>) whose own conventional
@@ -666,6 +685,7 @@ written to a reproducible output file — only your own
 <li class="toc-l2"><a href="#install">Install</a></li>
 <li class="toc-l2"><a href="#quickstart">Quickstart</a></li>
 <li class="toc-l3"><a href="#crystal-input-manual-wyckoff-sites-or-directly-from-a-cif-file">Crystal input: manual Wyckoff sites, or directly from a CIF file</a></li>
+<li class="toc-l3"><a href="#amorphous-phases-phase_kind-amorphous">Amorphous phases (phase_kind: amorphous)</a></li>
 <li class="toc-l3"><a href="#triclinic-boxes-for-single-crystals-boxcells">Triclinic boxes for single crystals (box.cells)</a></li>
 <li class="toc-l3"><a href="#coherent-twin-lamellae-twins">Coherent twin lamellae (twins:)</a></li>
 <li class="toc-l3"><a href="#commensurate-models-single-crystals-nanotwinned-films-csl-bicrystals-twinsmode-commensurate">Commensurate models: single crystals, nanotwinned films, CSL bicrystals (twins.mode: commensurate)</a></li>

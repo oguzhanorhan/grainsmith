@@ -139,10 +139,33 @@ crystal:
   phase_kind: crystalline   # I assert this P1 cell is a real crystal
 ```
 
-`phase_kind: amorphous` is recognised but **not supported yet** and is refused. The key is also
+Write `phase_kind: amorphous` instead if the cell is a glass (see below). The key is also
 accepted in each `phases[].crystal` block. Cells of 64 atoms or fewer, and every cell with a
 detected group other than P1, need no `phase_kind`; leaving it unset is the default and is not
 written to `resolved_config.yaml`.
+
+### Amorphous phases (`phase_kind: amorphous`)
+
+```yaml
+crystal:                                  # or any phases[].crystal
+  cif: {file: my_glass.cif}               # periodic glass cell, detected space group P1
+  phase_kind: amorphous
+  amorphous:                              # optional
+    d_ref: 2.47                           # A; default: first g(r) peak of the cell
+    random_rotation: true                 # default: translate AND rotate each grain's window
+```
+
+Each grain of an amorphous phase is a randomly translated (and, by default, rotated) window of the
+periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30a–30g refuse a
+texture, `mdf_target`, `analysis.csl`, doping and twins together with it). The overlap cutoff
+`0.85*d_nn` uses `d_ref` — the first g(r) peak, **not** the cell's shortest pair — for this
+phase, and `summary.csv` / METHODS.md say so. Grains must be smaller than the glass cell (gate
+G34: grain diameter below the shortest lattice vector, else "provide a larger glass cell"), and the
+cutoff must stay below the cell's own shortest pair (G33). `grains.csv` records the window of every
+amorphous grain (`glass_shift_*`, `glass_q_*`); `boundaries.csv` labels amorphous–amorphous
+boundaries `amorphous` (undefined misorientation) and crystalline–amorphous ones `interphase`.
+`examples/amorphous/` builds a Cu + amorphous nanocomposite from a synthetic model glass;
+`docs/physics.md` §11 gives the construction and its limits.
 
 ### Triclinic boxes for single crystals (`box.cells`)
 

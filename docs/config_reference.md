@@ -133,7 +133,8 @@ Crystal structure definition: EITHER a manual space group + Wyckoff-site motif, 
 | `lattice` | [LatticeConfig](#latticeconfig) \| null | `None` | — | Lattice parameters for the crystal family (§6.1). Required for the manual path; forbidden together with 'cif'. |
 | `wyckoff_sites` | list[[WyckoffSiteConfig](#wyckoffsiteconfig)] \| null | `None` | len ≥ 1 | List of representative Wyckoff sites defining the motif. Required for the manual path; forbidden together with 'cif'. |
 | `cif` | [CifConfig](#cifconfig) \| null | `None` | — | Direct CIF input (ASE read + spglib symmetry detection). Mutually exclusive with the space_group/lattice/wyckoff_sites trio — exactly one of the two input forms must be given. |
-| `phase_kind` | one of: 'crystalline' \| 'amorphous' \| null | `None` | — | Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' (glass / melt-quench cell) is not supported yet and is rejected with a ConfigError. Orientation, disorientation and CSL are only defined for a crystal; the overlap length d_nn is a crystal nearest-neighbour distance. Omitted from resolved_config.yaml when unset. |
+| `phase_kind` | one of: 'crystalline' \| 'amorphous' \| null | `None` | — | Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' declares a glass / melt-quench cell: its spglib-detected group must be P1 (Rule 30a), every grain of the phase is a randomly translated (and rotated) window of the periodic cell, the overlap length is the g(r) first peak instead of d_nn, and orientation, disorientation, CSL, textures, MDF targets, doping and twins are refused for it (Rules 30b-30f); a grain larger than the cell is refused (gate G34). Omitted from resolved_config.yaml when unset. |
+| `amorphous` | [AmorphousConfig](#amorphousconfig) \| null | `None` | — | Options of an amorphous phase (d_ref, random_rotation); only valid with phase_kind: amorphous (Rule 30g). Omitted from resolved_config.yaml when unset; the defaults apply when phase_kind is amorphous and this block is absent. |
 
 ## SpaceGroupConfig
 
@@ -191,6 +192,19 @@ Direct crystal-structure input from a CIF file (ASE + spglib path).
 |---|---|---|---|---|
 | `file` | str | **required** | — | Path to a CIF file (any format ase.io.read accepts for '.cif'). Read with ASE; the space group is then determined by spglib — the file's own _symmetry_Int_Tables_number (if present) is cross-checked against the spglib-detected number; a mismatch only WARNS (the spglib-detected group is always the one used), since a CIF legally under-declaring its own symmetry (e.g. exporting every atom under 'P 1') is common and not itself an error. A relative path is resolved against the working directory first, then against the directory of the YAML file it appears in. |
 | `symprec` | float | `0.0001` | > 0.0 | spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure — analogous to constants.VERIFY_SYMPREC used for the manual-path G2 round-trip. Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings. |
+
+## AmorphousConfig
+
+<a id="amorphousconfig"></a>
+
+Options of an amorphous phase (``crystal.phase_kind: amorphous``, resolve Rule 30). Only valid together with that ``phase_kind`` (Rule 30g).
+
+**Config path:** `crystal.amorphous` · `phases[].crystal.amorphous`
+
+| field | type | default | constraints | description |
+|---|---|---|---|---|
+| `d_ref` | float \| null | `None` | > 0.0 | Length scale d_ref (A) that the overlap-cutoff expression '<f>*d_nn' resolves to for this phase. Unset (default): the position r1 of the first peak of the glass cell's g(r) (histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half the cell's smallest perpendicular width). A crystal's d_nn is its bond length; the shortest pair of a finite glass cell is an extreme-value statistic well below the first-peak position, so the g(r) peak is the glass' own scale. The value used and its source are written to summary.csv and METHODS.md. Gate G33 refuses a run whose resulting cutoff is not below the glass cell's own shortest pair. |
+| `random_rotation` | bool | `True` | — | Rotate each grain's window of the glass cell by a Haar-uniform random SO(3) rotation (RNG stream 'amorphous') in addition to the random translation. Default true: a glass is statistically isotropic, so the rotation changes no property of a single grain, but it breaks the common lattice registry the periodic images of different grains would otherwise share (identically oriented windows are translated copies of ONE periodic structure). false: translation only (grains keep the cell's own axes). The per-grain translation and rotation are written to grains.csv. |
 
 ## PhaseConfig
 

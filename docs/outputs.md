@@ -93,6 +93,23 @@ convention (OVITO/ASE-readable).
 | `K_mean_invA2`, `K_std_invA2` | area-weighted mean/std local Gaussian curvature (1/Å²); `analysis.gb_curvature` only |
 | `curv_n_samples` | number of retained (non-degenerate) local curvature samples for this boundary; `analysis.gb_curvature` only |
 
+**Amorphous-phase outputs** (`phase_kind: amorphous`; a run without an amorphous phase writes
+exactly the columns above). The orientation columns of `grains.csv` (`q_*`, `euler_*`, `axis_*`,
+`angle_deg`, `z_plane_*`, `x_dir_*`) are `nan` / empty for a grain of an amorphous phase — a glass has
+no crystal orientation — and `grains.csv` gains, after the standard columns (all `nan` for the
+crystalline grains of a mixed run): `glass_shift_a/b/c` (translation of the periodic glass cell in
+fractional cell coordinates, uniform in [0, 1)) and `glass_q_w/x/y/z` (rotation of the glass cell in
+the lab frame, scalar-first, active, identity when `random_rotation: false`); the grain's atoms are
+`R(q) A (T + f + t) + c_i`. In `boundaries.csv` a boundary between two amorphous grains has
+`character = amorphous`, `misorientation_deg = nan`, `axis_* = (0 0 0)` with `axis_dev_deg = nan`,
+`character_angle_deg = nan`, `plane_i_hkl = plane_j_hkl = (0 0 0)` and an empty `csl_sigma`; a
+crystalline–amorphous boundary is `interphase` with plane indices on the crystalline side only
+(`null` for every `nan` in `microstructure.json`). No `mdf*.csv` / `odf_mtex*.txt` is written for an
+amorphous phase; `statistics.csv` gains `area_fraction_amorphous`. `summary.csv` records, per
+amorphous phase, `d_ref_A`, `d_ref_source`, `glass_r1_A`, `glass_d_min_A`,
+`glass_shortest_lattice_vector_A`, and in `overlap` the length scale the cutoff expression resolved
+to (`cutoff_length_scale_A`, `cutoff_length_scale_rule`); gates G33–G35 are listed in `gates`.
+
 **Coherent-twin columns** (`twins:` runs only; a run without the block writes
 exactly the columns above). `grains.csv` gains, after the standard columns:
 

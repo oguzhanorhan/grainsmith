@@ -1,4 +1,4 @@
-# grainsmith QA gates (G1–G32)
+# grainsmith QA gates (G1–G35)
 
 QA gates are the **user interface of the physics constraints**: every gate is a
 construction-time check that either *raises* (hard) or *records a WARN row*
@@ -48,26 +48,35 @@ shipped defaults; thresholds set per-run via the config are noted.
 | G30 | same-orientation contacts create no new misfit (perfect or inherited only) | hard | exact (0 new-misfit contacts) |
 | G31 | achieved vs target for every twin target (f3, f9) and the capacity report | warn | `twins.tolerance` (default `2e-3`) |
 | G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume |
+| G33 | overlap cutoff below the glass cell's own shortest pair (amorphous phases) | hard | `cutoff < d_min(glass)`; `cutoff = f·d_ref` |
+| G34 | no amorphous grain can contain two exact replicas of its glass cell (before the fill) | hard | `AMORPHOUS_PERIODICITY_MAX_FRACTION = 1.0` (grain diameter / shortest lattice vector) |
+| G35 | g(r) of the interior atoms of the output amorphous grains vs the input glass | warn | `AMORPHOUS_GR_DIAG_WARN = 0.25` (relative L2) |
 
-`d_nn` = ideal-crystal nearest-neighbour distance.
+`d_nn` = ideal-crystal nearest-neighbour distance (for an amorphous phase `d_ref`, the g(r)
+first-peak position, replaces it in the cutoff expression: see G33 and `docs/physics.md` §11).
 
 ## G1 — Configuration schema + cross-field rules (hard)
 
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
 a misspelt key is an error, not a silent no-op. Beyond single-field validation,
-`config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30; e.g. *exactly one of
+`config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
 cubic point group*; SDOT feasibility — smallest target volume above the
-floor). **Rule 30 (`crystal.phase_kind`, P1-cell guard)** applies to every crystal block
-(`crystal` and each `phases[].crystal`): `phase_kind: amorphous` is refused with
-"amorphous phases are not supported yet" (orientation, misorientation, CSL and the
-`d_nn`-based overlap cutoff are only defined for a crystal; `docs/physics.md` §11); a cell whose
+floor). ****Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
+every crystal block (`crystal` and each `phases[].crystal`). *Rule 30:* a cell whose
 **spglib-detected** space group is P1 (not the CIF header's group — a P1-header export such as
 the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
 `AMORPHOUS_P1_ATOMS_MIN` = 64 atoms (`constants.py`, with its rationale) is refused unless
-`phase_kind: crystalline` is written explicitly; on the manual path a P1 `space_group` counts
-one atom per listed site. An unset `phase_kind` is not written to `resolved_config.yaml`
+`phase_kind: amorphous` (a glass) or `phase_kind: crystalline` (a genuine low-symmetry P1
+crystal) is written explicitly; on the manual path a P1 `space_group` counts one atom per
+listed site. *30a:* `phase_kind: amorphous` needs a detected-P1 cell (a cell with symmetry is a
+crystal, not a glass). With an amorphous phase, orientation, misorientation and CSL are
+undefined, so: *30b* `orientation.scheme` must be `random_uniform` (no fixed / fiber / from_list
+/ odf_components / imported texture), *30c* no `orientation.mdf_target`, *30d* no
+`analysis.csl`, *30e* no `doping`, *30f* no `twins` (all refused with the rule number in the
+message); *30g* the `crystal.amorphous` options (`d_ref`, `random_rotation`) need
+`phase_kind: amorphous` (`docs/physics.md` §11). An unset `phase_kind` is not written to `resolved_config.yaml`
 (its SHA-256 and every existing output stay unchanged). A config with a `twins:` block is
 additionally checked by Rules 31–35
 (Rules 36–40 below): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
@@ -951,3 +960,50 @@ the boundary area for N = 2 / 4 / 10 / 30 TRDs).
 incommensurate along a twin-plane normal (a stack of 13 layers such as [4,5,4] is periodic only THROUGH its twin
 planes: parent ε0 = 1.48 Å, finished-model misfit 0); that ε0 is reported (`selfjoin_*`) but not gated. The
 self-join level (OK/INFO/WARN/SEVERE) of the random-TRD modes is reported as `n/a (commensurate)`.
+
+## G33 — Overlap cutoff below the glass' own shortest pair (hard; amorphous phases)
+
+**Checks.** Every atom of an amorphous grain is an exact copy of an atom of the periodic glass
+cell, so the cell's own shortest pair `d_min` (all periodic images; reported as `d_nn_A`) is the
+smallest distance that occurs *inside* a grain. Overlap removal treats a same-grain pair closer than
+the cutoff as a crystal-build error, and G7 counts any pair at or below the cutoff, so the resolved
+cutoff must satisfy `cutoff < d_min` for every amorphous phase. The cutoff expression `<f>*d_nn`
+resolves to `<f>*d_ref` for an amorphous phase (`d_ref` = the g(r) first peak, or
+`crystal.amorphous.d_ref`); with several phases the smallest length scale over all phases is used
+(the existing multiphase semantics; a per-phase-pair cutoff is **not** implemented). The message
+lists, per phase, `d_min`, `r1`, `d_ref` and the source of `d_ref`; the same values are written to
+`summary.csv` (`crystal`/`phase:<name>` sections, `overlap,cutoff_length_scale_*`) and METHODS.md.
+**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; A3 glass:
+0.85·2.47 Å = 2.0995 Å < 2.3278 Å passes, a user `d_ref` of 3.0 Å (cutoff 2.55 Å) fails.
+**What to do.** Use a factor below `d_min / d_ref` (printed) or an absolute cutoff smaller than the
+shortest pair; a strongly relaxed glass with `d_min / r1` below 0.85 needs a smaller factor.
+
+## G34 — No artificial periodicity (hard; amorphous phases; evaluated before the fill)
+
+**Checks.** A grain contains two exact replicas of its glass cell if it contains two points whose
+separation is a nonzero lattice vector `t` of the cell, which needs the grain's diameter `D` (largest
+distance between two of its points) to be at least `|t|`. The gate therefore requires
+`D < AMORPHOUS_PERIODICITY_MAX_FRACTION · l_min` (= 1.0 · the shortest nonzero lattice vector of the
+Niggli-reduced cell) for every amorphous grain. `D` is exact for a polyhedral cell (largest
+vertex–vertex distance) and `2 × bounding radius` (a bound) for backends without explicit cells. It is
+a sufficient, conservative criterion; for an orthogonal cell it is the brief's “covering radius < half
+the smallest perpendicular width”. Such replicas give an artificial Bragg-like order that the input
+glass does not have (A3: S(G) larger by a factor equal to the number of cell copies per grain).
+**Trips when.** Any amorphous grain is as large as the glass cell's shortest lattice vector;
+the message names the worst grain, its diameter, and the cell size that would pass.
+**What to do.** Provide a larger glass cell (grains must be smaller than the cell), or use more,
+smaller grains. The gate runs before any atom is generated.
+
+## G35 — g(r) of the output amorphous grains vs the input glass (warn-only)
+
+**Checks.** The window construction copies the glass exactly, so the pair distribution of the
+output must agree with the input up to the finite sample of centres. G35 compares
+`g_out(r)` of the **interior** atoms of the amorphous grains (at least `r_hi` from their boundary,
+so every neighbour within `r_hi` is in the grain; `r_hi = 2·d_ref`) with `g_in(r)` of the input cell,
+in 0.1 Å bins from the glass' own shortest pair to `r_hi`, as the relative L2 distance
+`sqrt(Σ(g_out−g_in)²)/sqrt(Σ(g_in−1)²)`. It warns above `AMORPHOUS_GR_DIAG_WARN = 0.25`; the value is
+calibrated on sampling noise (`benchmarks/T1_amorphous/g35_calibration.csv`: 99th percentile 0.23
+for 25 random centres, 0.037 for 400). Fewer than `AMORPHOUS_GR_DIAG_MIN_CENTRES = 25` interior atoms
+(grains smaller than ~2·`r_hi`) give an explicit `NOT EVALUATED`, never a pass. It never fails.
+**What to do.** A WARN means the output is not a sample of the input glass: check for a construction
+fault or use larger grains; NOT EVALUATED means the grains are too small for a diagnostic.

@@ -157,22 +157,26 @@ foundation. A test compares this table with a fresh AST extraction.
 | **crystal** | 7 | - | - | - | - | - | - | - | - |
 | **orientation** | 11 | 1 | - | - | - | - | - | - | - |
 | **tessellation** | 27 | - | 5 | - | - | - | - | - | - |
-| **atoms** | 6 | 1 | 1 | 2 | - | - | - | 1 | - |
+| **atoms** | 8 | 1 | 2 | 2 | - | - | - | 1 | - |
 | **analysis** | 5 | 1 | 4 | 11 | - | - | - | - | - |
 | **io** | 8 | - | 1 | 8 | 5 | 4 | - | - | 1 |
 | **config** | 6 | 2 | 2 | 4 | 1 | - | 1 | - | - |
-| **orchestration** | 15 | 4 | 5 | 13 | 4 | 4 | 5 | 3 | - |
+| **orchestration** | 15 | 4 | 5 | 13 | 5 | 4 | 5 | 3 | - |
 <!-- module-dependencies:end -->
 
 ## 6. Determinism & the RNG tree
 
 Reproducibility is treated as physics, not polish. A run draws all randomness
-from a single seed via `rng.RNGBundle`, which spawns seven independent NumPy
+from a single seed via `rng.RNGBundle`, which spawns nine independent NumPy
 `SeedSequence` streams, one per stochastic stage, in spawn order: `seeding`,
 `orientation`, `fields` (domain-warp GRF synthesis), `occupancy`
 (stochastic site-occupancy sampling), `sizes` (SDOT log-normal target-volume
-sampling), `mdf` (orientation-assignment annealing), and `doping` (dopant
-insertion). Because the streams are spawned deterministically from the
+sampling), `mdf` (orientation-assignment annealing), `doping` (dopant
+insertion), `twins` (coherent-twin construction) and `amorphous` (per-grain
+window translation / rotation of an amorphous phase's glass cell). New streams
+are only ever appended, and child *k* of `SeedSequence.spawn` depends on *k*
+alone, so a config that does not use a stage draws exactly what it drew before the
+stage existed. Because the streams are spawned deterministically from the
 root seed, **the same seed produces a bit-identical model** — the atom positions
 hash identically across runs (only the output timestamp and the config-hash line
 in the LAMMPS header differ). The seed actually used is recorded in
