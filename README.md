@@ -234,6 +234,14 @@ These are stated up front to pre-empt surprises:
   CSL, doping or twins with it). The overlap length is the g(r) first peak of the
   cell instead of `d_nn`; intergranular amorphous films, relaxation and MD are
   not part of the model (`docs/physics.md` §11).
+  A multiphase run uses ONE overlap cutoff, 0.85 × the smallest phase length
+  scale (Cu + the example glass: 0.85 · min(2.556, 2.47) Å = 2.0995 Å, also on
+  Cu–Cu boundaries); the value used and every phase's `d_nn`/`d_ref` are
+  reported, there is no per-phase-pair cutoff. Building the glass cell is
+  O(N²) in its atom count (the pairwise cross-site coincidence check in
+  `crystal.spacegroup.expand_wyckoff`, a pure-Python double loop; the 3 000-atom
+  example cell takes about a minute in `load_config` + crystal build), so cells
+  of 10⁴–10⁵ atoms (needed for grains ≳ 100 Å, gate G34) are not yet practical.
 - Voxel/curved-geometry estimators (sphericity, S_V, triple-junction L_V)
   carry a geometric bias — oblique boundary area is over-counted by up to
   **√3** — and are reported per section in `statistics.csv` (with an

@@ -62,3 +62,8 @@ Refused together with an amorphous phase (Rules 30a–30g): any orientation sche
 neither generates nor relaxes it; there is no intergranular amorphous film, no relaxation and no MD.
 To use your own glass, give a periodic P1 cell (≥ 200 atoms, or set `crystal.amorphous.d_ref`) whose
 shortest lattice vector exceeds the diameter of the grains you ask for.
+
+One overlap cutoff is used for the whole run: 0.85 × min(`d_nn` Cu, `d_ref` glass) = 2.0995 Å, also on
+Cu–Cu boundaries (reported in `summary.csv`; no per-phase-pair cutoff). The glass-cell build is O(N²) in
+its atom count (cross-site coincidence check in `crystal.spacegroup.expand_wyckoff`): about a minute
+for this 3 000-atom cell, impractical for 10⁴–10⁵-atom cells at present.
