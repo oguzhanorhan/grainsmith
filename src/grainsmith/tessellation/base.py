@@ -64,6 +64,20 @@ class Tessellation(ABC):
     so it cannot live as a module global either.
     """
 
+    @property
+    def is_warp_geometry(self) -> bool:
+        """True exactly when this object realizes ``boundaries.curved.method: warp``.
+
+        The warp reports (``max_grad_u`` summary row, the METHODS sentence,
+        ``diagnostics/warp_field_stats.dat``) describe the displacement field u(x) and
+        must key on the geometry, not on the Python type of the outermost object: the
+        sampled twin wrapper replaces the pipeline's ``tess`` after gates G5/G6 ran but
+        leaves u(x) untouched, so it forwards the answer of its parent.  Polymorphic
+        (no ``isinstance`` on a concrete class, no attribute probing): ``False`` here,
+        ``True`` on :class:`~grainsmith.tessellation.warp.WarpTessellation`.
+        """
+        return False
+
     @abstractmethod
     def grain_of(self, X: np.ndarray) -> np.ndarray:
         """Return grain index (0-based) for each point in X.

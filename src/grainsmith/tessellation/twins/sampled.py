@@ -993,6 +993,27 @@ class TwinSampledTessellation(Tessellation):
         (the value that multiplies the unit-RMS fields) -- parent value."""
         return self._parent.amplitude_total_rms
 
+    # Warp-field quantities (``boundaries.curved.method: warp``).  The twin cuts act on the
+    # warped envelope's grains and leave the displacement field u(x) untouched, so the
+    # warp flag, the max-gradient guard value and the field itself are the parent's own.
+    # Same contract as above: named read-only properties; ``grad_max`` / ``field`` raise
+    # AttributeError for a parent that is not a ``WarpTessellation`` (test ``is_warp_geometry``
+    # first).
+    @property
+    def is_warp_geometry(self) -> bool:
+        """True exactly when the envelope is a warp tessellation -- parent value."""
+        return self._parent.is_warp_geometry
+
+    @property
+    def grad_max(self) -> float:
+        """max‖∇u‖ of the warp field (gate G6 quantity) -- parent value."""
+        return self._parent.grad_max
+
+    @property
+    def field(self) -> np.ndarray:
+        """The warp displacement field u, shape (3, Nx, Ny, Nz) -- parent value."""
+        return self._parent.field
+
 
 # --------------------------------------------------------------------------
 def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,

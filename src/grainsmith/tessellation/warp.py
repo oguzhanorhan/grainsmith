@@ -386,6 +386,15 @@ def amplitude_to_total_rms(amplitude_reference: float, kappa: float) -> float:
     return float(amplitude_reference) / float(kappa)
 
 
+def is_warp_geometry(tess: Tessellation) -> bool:
+    """True exactly when ``tess`` realizes ``boundaries.curved.method: warp`` -- a
+    :class:`WarpTessellation` or a wrapper built on one (the sampled twin wrapper).  The
+    answer is the polymorphic ``Tessellation.is_warp_geometry`` property (see there); this
+    function is the single named entry point the reports use, kept next to the warp
+    implementation it describes."""
+    return tess.is_warp_geometry
+
+
 class WarpTessellation(Tessellation):
     """Domain-warped Voronoi tessellation (§6.6, method M5).
 
@@ -692,6 +701,10 @@ class WarpTessellation(Tessellation):
     @property
     def n_grains(self) -> int:
         return self._base.n_grains
+
+    @property
+    def is_warp_geometry(self) -> bool:
+        return True
 
     @property
     def grad_max(self) -> float:

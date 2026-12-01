@@ -1037,7 +1037,7 @@ def _summary_rows(
     from grainsmith.io.reports import summary_mapping_rows
     from grainsmith.qa import nominal_composition
     from grainsmith.tessellation.flat import FlatTessellation
-    from grainsmith.tessellation.warp import WarpTessellation
+    from grainsmith.tessellation.warp import is_warp_geometry
 
     crystal = crystals[0]
 
@@ -1196,7 +1196,7 @@ def _summary_rows(
             rows.append(("tessellation", "correlation_length_A",
                          curved.correlation_length))
             rows.append(("tessellation", "a_clip_A", msd / 4.0))
-            if isinstance(tess, WarpTessellation):
+            if is_warp_geometry(tess):
                 rows.append(("tessellation", "max_grad_u", tess.grad_max))
         elif curved.method == "additive_weights":
             rows.append(("tessellation", "weight_sigma_A",
@@ -1551,7 +1551,7 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
                        provenance) -> list[Path]:
     """verbose ≥ 3 diagnostic dumps (§8.6) into <outdir>/diagnostics/."""
     from grainsmith.io.common import fmt
-    from grainsmith.tessellation.warp import WarpTessellation
+    from grainsmith.tessellation.warp import is_warp_geometry
 
     diag = outdir / "diagnostics"
     diag.mkdir(parents=True, exist_ok=True)
@@ -1565,7 +1565,7 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
             fh.write(f"{i} {int(c)}\n")
     written.append(p)
 
-    if isinstance(tess, WarpTessellation):
+    if is_warp_geometry(tess):
         p = diag / "warp_field_stats.dat"
         u = tess.field  # (3, Nx, Ny, Nz)
         with p.open("w", encoding="utf-8", newline="\n") as fh:

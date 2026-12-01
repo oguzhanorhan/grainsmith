@@ -125,7 +125,7 @@ def build_methods_md(
 ) -> str:
     """Assemble the METHODS.md text (see the module docstring)."""
     from grainsmith.tessellation.single import SingleCrystalTessellation
-    from grainsmith.tessellation.warp import WarpTessellation
+    from grainsmith.tessellation.warp import is_warp_geometry
 
     def cite(*keys: str) -> str:
         """Render one parenthesised author-year citation group, e.g.
@@ -328,7 +328,7 @@ def build_methods_md(
                 # is not a valid warp spectrum — docs/physics.md §5b);
                 # this paragraph does not branch on curved.spectrum.
                 grad = (f"{tess.grad_max:.3f}"
-                        if isinstance(tess, WarpTessellation) else "n/a")
+                        if is_warp_geometry(tess) else "n/a")
                 tess_txt += (
                     ". Boundaries were curved by a divergence-free domain "
                     "warp u(x) sampled from a periodic Gaussian random "
