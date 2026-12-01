@@ -134,7 +134,7 @@ def test_edited_version_string_invalidates_the_digest(tmp_path):
     not from any hash-of-file discrepancy."""
     outdir = _run(tmp_path)
     manifest_path = outdir / "MANIFEST.txt"
-    _rewrite(manifest_path, "# grainsmith 1.2.0 |", "# grainsmith 9.9.9 |")
+    _rewrite(manifest_path, "# grainsmith 1.1.1 |", "# grainsmith 9.9.9 |")
 
     report = verify_outdir(outdir)
     assert report.exit_code == 1
@@ -273,7 +273,7 @@ def test_garbage_manifest_raises_manifest_error(tmp_path):
 
 def test_expect_version_matching(tmp_path):
     outdir = _run(tmp_path)
-    report = verify_outdir(outdir, expect_version="1.2.0")
+    report = verify_outdir(outdir, expect_version="1.1.1")
     assert report.exit_code == 0
     assert _check(report, "expected-version").status == "OK"
 

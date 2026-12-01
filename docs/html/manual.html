@@ -554,13 +554,13 @@ NumPy build links against, and it says so in its own header comments.</p>
   value.</li>
 <li><strong><code>provenance_sha256</code></strong> — of a payload that <strong>contains the grainsmith version
   string</strong> alongside <code>config_sha256</code>. It identifies <em>input + producer</em>, so an
-  output's claim to have been "produced with 1.2.0" is cryptographically bound
+  output's claim to have been "produced with 1.1.1" is cryptographically bound
   to its digest and cannot be edited after the fact without detection.</li>
 </ul>
 <p>Both are stored full-length (64 hex) in <code>MANIFEST.txt</code>, <code>summary.csv</code> and
 <code>microstructure.json</code>; the one-line provenance header at the top of every
 commented file shows the first 12 hex of each:</p>
-<pre><code># grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+<pre><code># grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
 </code></pre>
 <h3 id="checking-an-archived-run">Checking an archived run</h3>
 <pre><code class="language-bash">grainsmith verify ./out

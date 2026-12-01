@@ -417,7 +417,7 @@ Each output records two SHA-256 digests:
   value.
 - **`provenance_sha256`** — of a payload that **contains the grainsmith version
   string** alongside `config_sha256`. It identifies *input + producer*, so an
-  output's claim to have been "produced with 1.2.0" is cryptographically bound
+  output's claim to have been "produced with 1.1.1" is cryptographically bound
   to its digest and cannot be edited after the fact without detection.
 
 Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
@@ -425,7 +425,7 @@ Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
 commented file shows the first 12 hex of each:
 
 ```
-# grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+# grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
 ```
 
 ### Checking an archived run

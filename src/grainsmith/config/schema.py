@@ -2186,7 +2186,7 @@ class TwinsConfig(BaseModel):
     def _omit_absent_commensurate(self, handler):  # type: ignore[no-untyped-def]
         """Drop ``commensurate: null`` (and the unused ``f3_target: null`` of commensurate
         runs is kept explicit): a pre-existing ``twins:`` block must serialise byte-identically
-        to the one hplus (v1.2.0) wrote, so the new optional block appears only when set."""
+        to the one the hplus twins code wrote, so the new optional block appears only when set."""
         data = handler(self)
         if isinstance(data, dict) and data.get("commensurate") is None:
             data.pop("commensurate", None)

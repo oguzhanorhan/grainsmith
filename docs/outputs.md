@@ -420,7 +420,7 @@ At verbosity 3 the pipeline dumps extra per-run diagnostics into
   then the two full-length (64-hex) digests and the payload schema id:
 
   ```
-  # grainsmith 1.2.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+  # grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
   # config_sha256 = <64 hex>
   # provenance_sha256 = <64 hex>
   # provenance_payload_schema = grainsmith-provenance/v1
@@ -444,7 +444,7 @@ provenance headers show the first 12 hex of each.
 
 ```bash
 grainsmith verify ./out          # 0 = OK, 1 = mismatch, 2 = cannot verify
-grainsmith verify ./out --strict --expect-version 1.2.0
+grainsmith verify ./out --strict --expect-version 1.1.1
 ```
 
 See the [user manual](manual.md) for the full check list.
