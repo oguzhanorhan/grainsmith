@@ -225,6 +225,11 @@ These are stated up front to pre-empt surprises:
   possible — a passing G7 is not by itself proof of a defect-free periodic
   crystal.
 - CSL Σ assignment is restricted to cubic point groups.
+- Amorphous (glass) phases are not supported: a periodic cell whose detected
+  space group is P1 and that holds more than 64 atoms is refused (Rule 30)
+  unless the user writes `phase_kind: crystalline`, and `phase_kind: amorphous`
+  is rejected as not supported yet. Orientation, misorientation, CSL and the
+  `0.85*d_nn` overlap cutoff are only defined for a crystal.
 - Voxel/curved-geometry estimators (sphericity, S_V, triple-junction L_V)
   carry a geometric bias — oblique boundary area is over-counted by up to
   **√3** — and are reported per section in `statistics.csv` (with an

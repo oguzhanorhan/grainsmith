@@ -930,6 +930,34 @@ are listed in `twins_report.md` of each run and in the validation table (Σ5 (31
 need other lateral algebra; random-family models are seeded samples, not capacities; geometric validation only
 (no energy, no relaxation, no MD).
 
+## 11. Amorphous cells and P1 crystals (Rule 30)
+
+grainsmith builds every grain as a rotated copy of one **periodic crystal cell**. Three of its
+quantities presuppose crystal symmetry:
+
+- *orientation / disorientation / CSL* — defined through the point-group rotations of the
+  crystal; for a P1 cell the group has only the identity, so a computed "misorientation" is a
+  rotation between two arbitrary frames of a structure that has no preferred axes (§2);
+- *the overlap cutoff* — `0.85*d_nn`, with `d_nn` the shortest pair separation in the unit
+  cell (`pipeline._compute_d_nn`). In a crystal that is the nearest-neighbour distance (all
+  neighbours equivalent); in a glass it is an extreme-value statistic of the one cell supplied
+  (A3: `d_nn` = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
+  measures with the same cutoff, so it cannot detect the mismatch;
+- *grain interiors* — a grain larger than the cell repeats the cell, which is harmless for a
+  crystal and an artificial periodicity for a glass.
+
+An amorphous Cu cell of 640 atoms (benchmarks/A3, grainsmith 1.1.0) was accepted without any
+warning before Rule 30 (`G2 OK: SG 1 P1`, 12/12 gates). spglib cannot distinguish such a cell from
+a genuine low-symmetry **P1 crystal**, so **Rule 30** asks the user: a cell whose spglib-*detected*
+space group is P1 and that holds more than `AMORPHOUS_P1_ATOMS_MIN` (= 64, `constants.py`)
+atoms is refused unless `crystal.phase_kind: crystalline` states that it is a crystal.
+`phase_kind: amorphous` is refused as **not supported yet**; this is a stated limitation of the
+current version, not a silent fallback. The group tested is the detected one, so CIF files
+exported under a P1 header whose true symmetry is higher (TiO₂ anatase → I4₁/amd, TiNi₃ →
+P6₃/mmc) are not affected. The threshold is a design value: it does not classify (a P1 crystal
+above it must add one line), and its rationale and the shipped-CIF scan behind it are in the
+docstring of `constants.AMORPHOUS_P1_ATOMS_MIN`.
+
 ## References
 
 1. D. P. Bourne, P. J. J. Kok, S. M. Roper, W. D. T. Spanjer, *Laguerre

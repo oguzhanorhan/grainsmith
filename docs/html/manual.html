@@ -253,6 +253,23 @@ assumption. See <code>examples/cif/tini_cif_polycrystal.yaml</code>,
 <code>examples/cif/ti2ni_cif_single_crystal.yaml</code>, and
 <code>examples/cif/tini3_cif_polycrystal.yaml</code> for worked examples (the last
 demonstrates the declared-vs-detected mismatch WARNing).</p>
+<h4>P1 cells and <code>phase_kind</code> (Rule 30)</h4>
+<p>Every phase is built from a periodic <strong>crystal</strong> cell, so a periodic <em>amorphous</em>
+(melt-quenched) cell is not a valid input: orientation, disorientation and CSL are
+undefined without crystal symmetry, and the overlap cutoff <code>0.85*d_nn</code> would be set by the
+single closest pair of the cell. spglib reports such a cell as P1 — exactly as it does for a
+genuine low-symmetry P1 crystal — so grainsmith asks once. If the <strong>detected</strong> space group
+is P1 (the CIF header's own group is irrelevant) and the cell holds more than
+<code>constants.AMORPHOUS_P1_ATOMS_MIN</code> = 64 atoms, the config is refused (<code>ConfigError</code>, Rule 30)
+unless the crystal block says what it is:</p>
+<pre><code class="language-yaml">crystal:
+  cif: {file: my_triclinic_crystal.cif}
+  phase_kind: crystalline   # I assert this P1 cell is a real crystal
+</code></pre>
+<p><code>phase_kind: amorphous</code> is recognised but <strong>not supported yet</strong> and is refused. The key is also
+accepted in each <code>phases[].crystal</code> block. Cells of 64 atoms or fewer, and every cell with a
+detected group other than P1, need no <code>phase_kind</code>; leaving it unset is the default and is not
+written to <code>resolved_config.yaml</code>.</p>
 <h3 id="triclinic-boxes-for-single-crystals-boxcells">Triclinic boxes for single crystals (<code>box.cells</code>)</h3>
 <p><code>box</code> normally takes <code>lengths: [Lx, Ly, Lz]</code> for an axis-aligned orthogonal
 box. For a <strong>single crystal</strong> (<code>grains.number: 1</code>) whose own conventional

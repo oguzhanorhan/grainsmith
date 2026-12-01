@@ -133,6 +133,7 @@ Crystal structure definition: EITHER a manual space group + Wyckoff-site motif, 
 | `lattice` | [LatticeConfig](#latticeconfig) \| null | `None` | — | Lattice parameters for the crystal family (§6.1). Required for the manual path; forbidden together with 'cif'. |
 | `wyckoff_sites` | list[[WyckoffSiteConfig](#wyckoffsiteconfig)] \| null | `None` | len ≥ 1 | List of representative Wyckoff sites defining the motif. Required for the manual path; forbidden together with 'cif'. |
 | `cif` | [CifConfig](#cifconfig) \| null | `None` | — | Direct CIF input (ASE read + spglib symmetry detection). Mutually exclusive with the space_group/lattice/wyckoff_sites trio — exactly one of the two input forms must be given. |
+| `phase_kind` | one of: 'crystalline' \| 'amorphous' \| null | `None` | — | Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' (glass / melt-quench cell) is not supported yet and is rejected with a ConfigError. Orientation, disorientation and CSL are only defined for a crystal; the overlap length d_nn is a crystal nearest-neighbour distance. Omitted from resolved_config.yaml when unset. |
 
 ## SpaceGroupConfig
 

@@ -16,7 +16,7 @@ shipped defaults; thresholds set per-run via the config are noted.
 
 | gate | check | kind | threshold (constant / field) |
 |---|---|---|---|
-| G1 | config schema + 29 cross-field rules (+ 5 twins rules 31–35 with a `twins:` block, + 5 commensurate-mode rules 36–40) | hard | pydantic `extra='forbid'` + `config/resolve.py` |
+| G1 | config schema + 30 cross-field rules (+ 5 twins rules 31–35 with a `twins:` block, + 5 commensurate-mode rules 36–40) | hard | pydantic `extra='forbid'` + `config/resolve.py` |
 | G2 | spglib symmetry round-trip of the expanded crystal | hard | ITA number must round-trip (`symprec`) |
 | G3 | tessellation volume sum = box volume | hard | flat: `VOL_REL_TOL = 1e-6`; voxel: 1 surface voxel layer |
 | G4 | per-cell Euler characteristic V−E+F = 2 | hard | exact (combinatorial) |
@@ -56,11 +56,21 @@ shipped defaults; thresholds set per-run via the config are noted.
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
 a misspelt key is an error, not a silent no-op. Beyond single-field validation,
-`config/resolve.py` applies 29 numbered cross-field rules (Rules 1–29; e.g. *exactly one of
+`config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30; e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
 cubic point group*; SDOT feasibility — smallest target volume above the
-floor). A config with a `twins:` block is additionally checked by Rules 31–35
-(Rule 30 is reserved; Rules 36–40 below): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
+floor). **Rule 30 (`crystal.phase_kind`, P1-cell guard)** applies to every crystal block
+(`crystal` and each `phases[].crystal`): `phase_kind: amorphous` is refused with
+"amorphous phases are not supported yet" (orientation, misorientation, CSL and the
+`d_nn`-based overlap cutoff are only defined for a crystal; `docs/physics.md` §11); a cell whose
+**spglib-detected** space group is P1 (not the CIF header's group — a P1-header export such as
+the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
+`AMORPHOUS_P1_ATOMS_MIN` = 64 atoms (`constants.py`, with its rationale) is refused unless
+`phase_kind: crystalline` is written explicitly; on the manual path a P1 `space_group` counts
+one atom per listed site. An unset `phase_kind` is not written to `resolved_config.yaml`
+(its SHA-256 and every existing output stay unchanged). A config with a `twins:` block is
+additionally checked by Rules 31–35
+(Rules 36–40 below): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
 site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 `voxel_import`, curved envelopes need scikit-image and exclude the wedge rule; 33 no
 `mdf_target`, no doping; 34 a lamella must fit inside the mean grain (error) and the
