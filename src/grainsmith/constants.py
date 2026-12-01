@@ -967,7 +967,7 @@ AMORPHOUS_P1_ATOMS_MIN: int = 64
 """Largest atom count of a DETECTED-P1 cell that Rule 30 accepts without an
 explicit ``crystal.phase_kind``.  A P1 cell with MORE atoms than this must say
 ``phase_kind: crystalline`` (a real, low-symmetry P1 crystal) or
-``phase_kind: amorphous`` (not supported yet -> ConfigError); otherwise the run
+``phase_kind: amorphous`` (a periodic glass cell, see the amorphous constants below); otherwise the run
 is refused.
 
 Why a guard is needed at all.  grainsmith places grains as rotated copies of a
@@ -1008,3 +1008,91 @@ real low-symmetry crystals from the literature were NOT looked up (no such
 source is in paper/ref), so no literature support is claimed for the value --
 it is a design threshold; change it here if a P1 crystal workflow needs more.
 """
+
+# ---------------------------------------------------------------------------
+# Amorphous phases (crystal.phase_kind: amorphous; Rule 30a-30g, gates G33-G35)
+# ---------------------------------------------------------------------------
+#
+# Physics.  A glass has no point group, so orientation, disorientation and CSL
+# are undefined; its natural length scale is the first peak r1 of g(r), not the
+# shortest pair of the (finite) cell, which is an extreme-value statistic
+# (benchmarks/A3: r_min = 2.3278 A is 94.2 % of r1 = 2.47 A); and a grain that
+# is cut from a periodic glass cell and is larger than the cell contains exact
+# lattice replicas (artificial Bragg order, benchmarks/A3 section 5b).  The
+# constants below fix the three numerical choices that follow from this.
+
+AMORPHOUS_GR_BIN_A: float = 0.02
+"""Bin width (A) of the g(r) histogram from which ``r1`` (the first-peak
+position, hence ``d_ref``) is read.  0.02 A is the value of the A3 reference
+analysis (benchmarks/A3, ``a3_make_glass.py``/METHODS section 2), reproduced as a
+test (tests/test_amorphous_mode.py::test_a3_r1_reproduced): it is ~1 % of r1
+and resolves the first peak (FWHM of order 0.2-0.3 A in a quenched metallic
+glass) with ~10 bins, while finer bins are shot-noise dominated for the 10^3
+atoms of a typical cell.  ``r1`` is the CENTRE of the highest bin, so its
+resolution is one bin width; a user who needs a different value gives
+``crystal.amorphous.d_ref``."""
+
+AMORPHOUS_GR_RMAX_FRACTION: float = 0.5
+"""g(r) is evaluated out to this fraction of the smallest perpendicular width of
+the glass cell (A3: L/2 of a cube).  Half the width is the largest distance for
+which the minimum-image convention is unambiguous, so every pair is counted once
+and no pair is counted through two different images."""
+
+AMORPHOUS_GR_ATOMS_MIN: int = 200
+"""Fewest atoms of a glass cell for which ``r1`` is read from g(r).  The task
+brief (T1, section 0) takes cells of >= 200 atoms as the smallest meaningful
+glass models; below that the first-peak position of a 0.02 A histogram is not
+statistically defined and ``crystal.amorphous.d_ref`` must be given (a hard
+ConfigError otherwise)."""
+
+AMORPHOUS_PERIODICITY_MAX_FRACTION: float = 1.0
+"""Gate G34 (HARD).  A grain contains two exact lattice replicas of the glass
+cell iff it contains two points whose separation is a nonzero lattice vector t
+of the glass cell.  For a grain of diameter D (largest distance between two of
+its points) that cannot happen as long as D < |t| for every nonzero t, i.e.
+D < l_min, the shortest nonzero lattice vector.  The gate therefore requires
+``D <= AMORPHOUS_PERIODICITY_MAX_FRACTION * l_min`` (strict '<' is used for 1.0)
+with the fraction 1.0 = the exact threshold of this sufficient condition, no
+extra safety factor: below it NO two atoms of a grain are exact replicas of each
+other.  It is conservative (a long thin grain of diameter > l_min may still miss
+every lattice vector) and for an orthogonal cell it coincides with the T1 brief's
+'covering radius < smallest perpendicular width / 2' (D <= 2 R_cover < W_min =
+l_min); for a skewed cell W_min < l_min and this gate is the exact one."""
+
+AMORPHOUS_GR_DIAG_BIN_A: float = 0.1
+"""Bin width (A) of the DIAGNOSTIC g(r) comparison (gate G35).  Coarser than
+``AMORPHOUS_GR_BIN_A``: the output g(r) is built from a few hundred interior
+atoms per grain, for which 0.02 A bins are noise-dominated; 0.1 A still resolves
+the first peak (about 3 bins) and the first minimum."""
+
+AMORPHOUS_GR_DIAG_RANGE_R1: float = 2.0
+"""G35 compares g(r) over [r_min(glass), AMORPHOUS_GR_DIAG_RANGE_R1 * d_ref]: 2 d_ref
+spans the first coordination shell, the first minimum and the rise of the second
+peak, i.e. the short-range order the window construction must preserve.  It is
+also the boundary-shell width of G35: only atoms at least this far (in A) from
+their grain boundary are used as centres, so every neighbour within the compared
+range lies inside the grain's cell.  A larger range would need centres deeper than
+the inscribed radius of realistic nano-grains (grains below the glass-cell size,
+G34) and leave the gate with nothing to evaluate."""
+
+AMORPHOUS_GR_DIAG_MIN_CENTRES: int = 25
+"""G35 is NOT EVALUATED (stated, never a false pass) when fewer interior atoms than
+this are available: the sampling noise of the statistic below grows as
+~0.6/sqrt(n_centres) and exceeds the warn level for fewer centres."""
+
+AMORPHOUS_GR_DIAG_WARN: float = 0.25
+"""G35 (warn-only) warns when the relative L2 distance between the g(r) of the
+interior atoms of the output amorphous grains and the g(r) of the input cell,
+sqrt(sum (g_out - g_in)^2) / sqrt(sum (g_in - 1)^2) over the compared range,
+exceeds this value.
+
+Calibration (engineering default, NOT a literature value;
+benchmarks/T1_amorphous/g35_calibration.csv): a window of the glass is an exact
+copy, so g_out can differ from g_in only through the finite sample of centres.
+Drawing n random atoms of the A3 640-atom glass (200 draws per n) the statistic
+has median 0.123 / 0.087 / 0.059 / 0.038 / 0.019 and 99th percentile 0.215 /
+0.145 / 0.111 / 0.071 / 0.037 for n = 25 / 50 / 100 / 200 / 400 (the synthetic
+3000-atom glass of examples/amorphous: 99th percentile 0.230 at n = 25, 0.030 at
+n = 1000).  0.25 lies above the 99th percentile for every n >=
+AMORPHOUS_GR_DIAG_MIN_CENTRES, so a warning means the output is not a sample of
+the input glass (a construction fault, or a boundary-shell artefact), not noise."""

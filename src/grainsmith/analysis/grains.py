@@ -42,6 +42,23 @@ class GrainReport:
     phase: str = ""              # phase name (multiphase runs only)
 
 
+_NAN = float("nan")
+
+UNDEFINED_ORIENTATION: dict = {
+    "q_w": _NAN, "q_x": _NAN, "q_y": _NAN, "q_z": _NAN,
+    "euler_phi1_deg": _NAN, "euler_Phi_deg": _NAN, "euler_phi2_deg": _NAN,
+    "axis_x": _NAN, "axis_y": _NAN, "axis_z": _NAN, "angle_deg": _NAN,
+    "z_plane_hkl": "", "z_plane_dev_deg": _NAN,
+    "x_dir_uvw": "", "x_dir_dev_deg": _NAN,
+}
+"""grains.csv orientation columns of a grain of an AMORPHOUS phase: a glass has
+no crystal orientation, so every orientation-derived column is undefined --
+``nan`` for numbers, empty for the Miller strings (the existing convention for
+quantities that do not exist, e.g. the misorientation of an interphase
+boundary).  The glass-cell frame rotation used to build the grain is NOT an
+orientation and is written to the separate ``glass_*`` columns."""
+
+
 def get_voxel_grid(tess: Tessellation, box_lengths: np.ndarray):
     """Return the tessellation's voxel grid, reusing the one built for the
     G5 check when available (warp property / weighted lazy method), else
@@ -78,6 +95,7 @@ def analyze_grains(
     phase_of: np.ndarray | None = None,
     A_list: list[np.ndarray] | None = None,
     phase_names: list[str] | None = None,
+    amorphous_of: np.ndarray | None = None,
 ) -> list[GrainReport]:
     """Build the per-grain report (§6.10 / grains.csv §8.3).
 
@@ -94,6 +112,9 @@ def analyze_grains(
         orientation descriptors (hkl/uvw) use each grain's OWN cell
         matrix ``A_list[phase_of[i]]`` and the ``phase`` column carries
         the phase name; *A* is ignored when these are given.
+    amorphous_of : optional (N,) bool — grains of an amorphous phase (Rule 30):
+        their orientation columns are :data:`UNDEFINED_ORIENTATION`.  ``None``
+        (every crystalline run) leaves the report unchanged.
     """
     n = tess.n_grains
     seeds = tess.seeds
@@ -113,13 +134,16 @@ def analyze_grains(
 
     reports: list[GrainReport] = []
     for i in range(n):
+        amorphous = amorphous_of is not None and bool(amorphous_of[i])
         if phase_of is not None:
             assert A_list is not None and phase_names is not None
             p = int(phase_of[i])
-            desc = grain_descriptors(quats[i], A_list[p])
+            desc = (dict(UNDEFINED_ORIENTATION) if amorphous
+                    else grain_descriptors(quats[i], A_list[p]))
             desc["phase"] = phase_names[p]
         else:
-            desc = grain_descriptors(quats[i], A)
+            desc = (dict(UNDEFINED_ORIENTATION) if amorphous
+                    else grain_descriptors(quats[i], A))
         reports.append(GrainReport(
             grain_id=i,
             seed_x=float(seeds[i, 0]),

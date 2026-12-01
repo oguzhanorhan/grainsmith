@@ -209,6 +209,10 @@ def resolve_config(
     # box.cells (triclinic lattice-multiple single-crystal box)
     # preconditions.  Runs AFTER Rule 27 so config.crystal.lattice is
     # resolved for both the CIF and manual input paths.
+    # Rules 30b-30f (amorphous phases): checked BEFORE the rules that would
+    # refuse the same option with a crystal-centred message (e.g. Rule 4's
+    # "not cubic" for a P1 glass), and before the twins rules.
+    _resolve_amorphous_rules(config)
     if _is_commensurate(config):
         _resolve_commensurate(config)        # Rules 36-40: derives box.lengths / grains.number
     _resolve_box_cells(config)
@@ -867,8 +871,8 @@ def resolve_config(
                         f"the host crystal {sorted(host_species)}."
                     )
 
-    # Rules 31-35: coherent twins (``twins:`` block).  Number 30 is reserved
-    # (T1 amorphous-input guard, docs notes); these follow it.
+    # Rules 31-35: coherent twins (``twins:`` block).  Number 30 (+30a-30g) is
+    # the amorphous-phase rule family (above); these follow it.
     if config.twins is not None:
         _resolve_twins(config)
 
@@ -1482,7 +1486,7 @@ def _resolve_path_with_base_dir(
 
 def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
                        n_atoms: int | None) -> None:
-    """Rule 30 (hard): ``phase_kind`` and the P1-cell guard.
+    """Rule 30 (hard): ``phase_kind``, the P1-cell guard and Rule 30a/30g.
 
     Why.  Orientation, disorientation and CSL only exist for a crystal, and
     ``d_nn`` (the overlap-cutoff length) is a crystal nearest-neighbour
@@ -1493,21 +1497,32 @@ def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
     manual path builds), never the CIF-header group, so a CIF exported under
     a P1 header whose true symmetry is higher (TiO2, TiNi3) is unaffected.
 
-    * ``phase_kind: amorphous`` -> refused (the amorphous mode is not
-      implemented yet).
     * detected P1, more than ``AMORPHOUS_P1_ATOMS_MIN`` atoms and
       ``phase_kind`` unset -> refused with the two explicit alternatives.
+    * ``phase_kind: amorphous`` (Rule 30a) -> accepted only for a cell whose
+      DETECTED group is P1: a symmetric cell is a crystal, not a glass, and
+      would be given a random window of a periodic crystal and no orientation.
+      Called with ``sg_number=None`` (before the file is read) it only checks
+      what needs no cell.
+    * ``crystal.amorphous`` options without ``phase_kind: amorphous``
+      (Rule 30g) -> refused: the options would be silently ignored.
     * ``phase_kind: crystalline`` (explicit) or any other cell -> accepted.
     """
     kind = crystal_cfg.phase_kind
-    if kind == "amorphous":
+    if crystal_cfg.amorphous is not None and kind != "amorphous":
         raise ConfigError(
-            f"{label}.phase_kind: 'amorphous' phases are not supported yet "
-            "(Rule 30): grainsmith builds every phase from a crystal cell "
-            "with a point-group symmetry, so orientation, misorientation and "
-            "CSL, and the d_nn-based overlap cutoff, are undefined for a "
-            "glass. Use a crystalline phase, or write 'phase_kind: "
-            "crystalline' only if the cell really is a P1 crystal."
+            f"{label}.amorphous (Rule 30g): the amorphous-phase options "
+            "(d_ref, random_rotation) only apply together with "
+            "'phase_kind: amorphous'; remove the block or declare the phase "
+            "amorphous."
+        )
+    if kind == "amorphous" and sg_number is not None and sg_number != 1:
+        raise ConfigError(
+            f"{label}.phase_kind: 'amorphous' (Rule 30a): the cell's detected "
+            f"space group is {sg_number}, not P1 (1). A glass has no crystal "
+            "symmetry; a cell with symmetry is a crystal and is not turned "
+            "into a glass by declaring it one. Use 'phase_kind: crystalline' "
+            "(or leave it unset), or supply a disordered P1 cell."
         )
     if (kind is None and sg_number == 1 and n_atoms is not None
             and n_atoms > AMORPHOUS_P1_ATOMS_MIN):
@@ -1515,10 +1530,66 @@ def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
             f"{label}: P1 cell with {n_atoms} atoms (more than "
             f"constants.AMORPHOUS_P1_ATOMS_MIN = {AMORPHOUS_P1_ATOMS_MIN}) "
             "- spglib detects no crystal symmetry (Rule 30). If this cell is "
-            "amorphous, write 'phase_kind: amorphous' (not supported yet: it "
-            "will be refused); if it really is a P1 crystal, write "
-            f"'{label}.phase_kind: crystalline'."
+            "amorphous (a glass / melt-quench model), write "
+            f"'{label}.phase_kind: amorphous'; if it really is a P1 crystal, "
+            f"write '{label}.phase_kind: crystalline'."
         )
+
+
+def _resolve_amorphous_rules(config: RunConfig) -> None:
+    """Rules 30b-30f: what is undefined for a phase without crystal symmetry.
+
+    Applies as soon as ANY phase has ``phase_kind: amorphous``.  Each refused
+    option needs a crystal frame (a point group, a lattice orientation) that a
+    glass does not have, or acts on a crystal lattice:
+
+    * 30b  ``orientation.scheme`` must be ``random_uniform``: fixed / fiber /
+      from_list / odf_components / imported all assign CRYSTAL orientations, so
+      a texture cannot be applied to (or silently skip) a glass grain.  With
+      ``random_uniform`` the crystalline grains of a mixed run draw their
+      orientation exactly as without the amorphous phase.
+    * 30c  ``orientation.mdf_target``: a misorientation distribution is defined
+      within one point group.
+    * 30d  ``analysis.csl``: a CSL needs a crystal lattice and a point group.
+    * 30e  ``doping``: interstitial presets, segregation and concentration
+      targets are defined against a crystal host lattice.
+    * 30f  ``twins``: a twin is a lattice reflection of a crystal.
+    """
+    kinds = ([("crystal", config.crystal)] if config.crystal is not None
+             else [(f"phases[{p.name}].crystal", p.crystal)
+                   for p in (config.phases or [])])
+    amorphous = [lab for lab, c in kinds if c.phase_kind == "amorphous"]
+    if not amorphous:
+        return
+    who = ", ".join(amorphous)
+    if config.orientation.scheme != "random_uniform":
+        raise ConfigError(
+            f"orientation.scheme (Rule 30b): {config.orientation.scheme!r} "
+            f"assigns crystal orientations, which do not exist for the "
+            f"amorphous phase ({who}); only 'random_uniform' is accepted "
+            "with an amorphous phase (the glass windows use their own random "
+            "translation/rotation, the crystalline grains draw as usual).")
+    if config.orientation.mdf_target is not None:
+        raise ConfigError(
+            f"orientation.mdf_target (Rule 30c): a misorientation "
+            f"distribution is defined within one crystal point group; the "
+            f"amorphous phase ({who}) has none. Remove mdf_target.")
+    if config.analysis.csl:
+        raise ConfigError(
+            f"analysis.csl (Rule 30d): a coincidence-site lattice needs a "
+            f"crystal lattice and point group; the amorphous phase ({who}) "
+            "has neither. Set analysis.csl: false.")
+    if config.doping is not None:
+        raise ConfigError(
+            f"doping (Rule 30e): dopant sites, segregation shells and "
+            f"concentration targets are defined against a crystal host "
+            f"lattice; not available with the amorphous phase ({who}). "
+            "Remove the doping section.")
+    if config.twins is not None:
+        raise ConfigError(
+            f"twins (Rule 30f): a coherent twin is a lattice reflection of a "
+            f"crystal and is not defined with the amorphous phase ({who}). "
+            "Remove the twins block.")
 
 
 def _resolve_crystal_cif(

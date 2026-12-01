@@ -27,9 +27,14 @@ import numpy as np
 # seven children, and therefore every existing config's output, are
 # bit-identical with and without its addition (SeedSequence.spawn(n)
 # derives child k from the spawn counter k only, not from n).
+# "amorphous" (per-grain window translation and optional SO(3) rotation of the
+# periodic glass cell for ``crystal.phase_kind: amorphous`` phases, Rule 30)
+# was appended after "twins" on the same basis: the first eight children, and
+# therefore every existing config's output, are bit-identical with and without
+# its addition (pinned by tests/test_amorphous_mode.py::test_rng_prefix_streams).
 STAGE_NAMES: tuple[str, ...] = (
     "seeding", "orientation", "fields", "occupancy", "sizes", "mdf",
-    "doping", "twins",
+    "doping", "twins", "amorphous",
 )
 
 
@@ -67,6 +72,12 @@ class RNGBundle:
         mirror-parity and lamella-thickness draws, twinned-TRD selection,
         Crofton line design).  Never consumed by a config without a
         ``twins:`` block.
+    amorphous : np.random.Generator
+        PCG64 stream for the amorphous-phase windows: per amorphous grain, in
+        ascending grain id, one translation of the periodic glass cell
+        (fractional coordinates, uniform in [0, 1)^3) and -- when
+        ``crystal.amorphous.random_rotation`` is on -- one Haar-uniform SO(3)
+        rotation.  Never consumed by a config without an amorphous phase.
     """
 
     seed: int
@@ -80,6 +91,7 @@ class RNGBundle:
     doping: np.random.Generator = None       # type: ignore[assignment]
     doping_ss: np.random.SeedSequence = None  # type: ignore[assignment]
     twins: np.random.Generator = None        # type: ignore[assignment]
+    amorphous: np.random.Generator = None    # type: ignore[assignment]
 
     def occupancy_streams(self, n: int) -> list[np.random.Generator]:
         """Per-grain independent occupancy streams (parallel fill, §6.8/§13).

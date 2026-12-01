@@ -463,6 +463,52 @@ class CifConfig(BaseModel):
     )
 
 
+class AmorphousConfig(BaseModel):
+    """Options of an amorphous phase (``crystal.phase_kind: amorphous``,
+    resolve Rule 30).  Only valid together with that ``phase_kind`` (Rule 30g).
+
+    A grain of an amorphous phase is a window of the periodic glass cell: its
+    images are translated by a random vector (and, by default, rotated by a
+    random SO(3) rotation) before the grain's cell clips them.  There is no
+    crystal orientation, so orientation, misorientation and CSL are undefined
+    for such a phase (Rules 30b-30f)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    d_ref: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Length scale d_ref (A) that the overlap-cutoff expression "
+            "'<f>*d_nn' resolves to for this phase. Unset (default): the "
+            "position r1 of the first peak of the glass cell's g(r) "
+            "(histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half "
+            "the cell's smallest perpendicular width). A crystal's d_nn is "
+            "its bond length; the shortest pair of a finite glass cell is an "
+            "extreme-value statistic well below the first-peak position, so "
+            "the g(r) peak is the glass' own scale. The value used and its "
+            "source are written to summary.csv and METHODS.md. Gate G33 "
+            "refuses a run whose resulting cutoff is not below the glass "
+            "cell's own shortest pair."
+        ),
+    )
+    random_rotation: bool = Field(
+        default=True,
+        description=(
+            "Rotate each grain's window of the glass cell by a Haar-uniform "
+            "random SO(3) rotation (RNG stream 'amorphous') in addition to "
+            "the random translation. Default true: a glass is statistically "
+            "isotropic, so the rotation changes no property of a single "
+            "grain, but it breaks the common lattice registry the periodic "
+            "images of different grains would otherwise share (identically "
+            "oriented windows are translated copies of ONE periodic "
+            "structure). false: translation only (grains keep the cell's own "
+            "axes). The per-grain translation and rotation are written to "
+            "grains.csv."
+        ),
+    )
+
+
 class CrystalConfig(BaseModel):
     """Crystal structure definition: EITHER a manual space group +
     Wyckoff-site motif, OR direct input from a CIF file (mutually
@@ -511,11 +557,23 @@ class CrystalConfig(BaseModel):
             "cell whose spglib-DETECTED space group is P1 and that holds "
             "more atoms than that threshold is refused unless this field is "
             "given: write 'crystalline' for a genuine low-symmetry P1 "
-            "crystal. 'amorphous' (glass / melt-quench cell) is not "
-            "supported yet and is rejected with a ConfigError. Orientation, "
-            "disorientation and CSL are only defined for a crystal; the "
-            "overlap length d_nn is a crystal nearest-neighbour distance. "
-            "Omitted from resolved_config.yaml when unset."
+            "crystal. 'amorphous' declares a glass / melt-quench cell: its "
+            "spglib-detected group must be P1 (Rule 30a), every grain of the "
+            "phase is a randomly translated (and rotated) window of the "
+            "periodic cell, the overlap length is the g(r) first peak "
+            "instead of d_nn, and orientation, disorientation, CSL, "
+            "textures, MDF targets, doping and twins are refused for it "
+            "(Rules 30b-30f); a grain larger than the cell is refused "
+            "(gate G34). Omitted from resolved_config.yaml when unset."
+        ),
+    )
+    amorphous: AmorphousConfig | None = Field(
+        default=None,
+        description=(
+            "Options of an amorphous phase (d_ref, random_rotation); only "
+            "valid with phase_kind: amorphous (Rule 30g). Omitted from "
+            "resolved_config.yaml when unset; the defaults apply when "
+            "phase_kind is amorphous and this block is absent."
         ),
     )
 
@@ -546,6 +604,9 @@ class CrystalConfig(BaseModel):
         # config stays byte-identical.
         if data.get("phase_kind") is None:
             data.pop("phase_kind", None)
+        # likewise the amorphous-phase options (Rule 30g)
+        if data.get("amorphous") is None:
+            data.pop("amorphous", None)
         return data
 
 

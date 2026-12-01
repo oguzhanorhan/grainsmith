@@ -118,6 +118,22 @@ G32 self-join level                       → gate_g32_selfjoin (warn-only;
                                             OK/INFO/WARN/SEVERE of the
                                             TRD-touches-own-image artefact)
 
+G33-G35 are recorded only for runs with an amorphous phase
+(``crystal.phase_kind: amorphous``, Rule 30; docs/physics.md section 11):
+
+G33 glass cutoff vs the glass' own pairs  → gate_g33_glass_cutoff (hard; the
+                                            resolved overlap cutoff must lie
+                                            below the glass cell's shortest
+                                            pair, else the cell's own atoms
+                                            would count as overlaps)
+G34 no artificial periodicity             → gate_g34_glass_periodicity (hard;
+                                            every amorphous grain's diameter
+                                            < the cell's shortest lattice
+                                            vector, checked BEFORE the fill)
+G35 g(r) of the output grains vs input    → gate_g35_glass_gr (warn-only;
+                                            relative L2 over the interior
+                                            atoms, boundary shell excluded)
+
 Construction-enforced gates raise immediately; the evaluator functions here
 return GateResult so the pipeline can record every outcome into summary.csv.
 """
@@ -1839,3 +1855,126 @@ def gate_g32_selfjoin(report: dict, commensurate: bool = False) -> GateResult:
                  f"share {report['selfjoin_vol_share']:.3f}, area share "
                  f"{report['selfjoin_area_share']:.2e}, area-weighted |eps0| "
                  f"{report['selfjoin_eps0_aw']:.3f} A)"))
+
+
+# ---------------------------------------------------------------------------
+# Amorphous-phase gates G33-G35 (``crystal.phase_kind: amorphous`` runs only)
+# ---------------------------------------------------------------------------
+
+
+def gate_g33_glass_cutoff(rows: list[dict], cutoff: float,
+                          expression: str | float) -> GateResult:
+    """G33 (hard): the resolved overlap cutoff lies below the glass cell's OWN
+    shortest pair, for every amorphous phase.
+
+    Why.  Overlap removal (and G7) treat any pair closer than the cutoff as an
+    overlap; a SAME-grain pair closer than the cutoff is, by the code's own
+    construction, a "crystal-build error" (``FillError``).  The atoms of an
+    amorphous grain are exact copies of the glass cell, so the cell's own
+    shortest pair ``d_min`` (all periodic images) is the smallest distance that
+    occurs INSIDE a grain.  A cutoff at or above it would make the glass
+    flag itself -- the intra-grain exemption of the overlap stage is only valid
+    for ``cutoff < d_min``.  With ``cutoff = f * d_ref`` and ``d_ref`` = the
+    g(r) first peak, ``cutoff < d_min`` holds when ``f < d_min / r1`` (A3:
+    0.85 < 2.3278/2.47 = 0.942); a more strongly relaxed packing needs a
+    smaller factor or an absolute cutoff.
+
+    *rows*: one dict per amorphous phase with keys ``name``, ``d_min``,
+    ``r1``, ``d_ref``, ``source``.  ``measured`` = the largest
+    ``cutoff / d_min`` (< 1 passes).
+    """
+    worst = max(cutoff / r["d_min"] for r in rows)
+    ok = all(cutoff < r["d_min"] for r in rows)
+    detail = "; ".join(
+        f"{r['name']}: d_min={r['d_min']:.4f} A (own shortest pair), "
+        f"r1={r['r1']:.4f} A, d_ref={r['d_ref']:.4f} A [{r['source']}]"
+        for r in rows)
+    if ok:
+        msg = (f"cutoff {cutoff:.4f} A (from {expression!r}; '<f>*d_nn' resolves to "
+               f"<f>*d_ref for an amorphous phase) < the glass cell's own shortest "
+               f"pair - {detail}")
+    else:
+        lim = min(r["d_min"] / r["d_ref"] for r in rows)
+        msg = (f"cutoff {cutoff:.4f} A is not below the glass cell's own shortest "
+               f"pair ({detail}): the glass would count its own atoms as overlaps. "
+               f"Use a factor below {lim:.3f} (cutoff = factor * d_ref) or an "
+               "absolute boundaries.overlap_removal.cutoff smaller than that "
+               "shortest pair.")
+    return GateResult(gate="G33", passed=ok, measured=worst, message=msg)
+
+
+def gate_g34_glass_periodicity(rows: list[dict], max_fraction: float) -> GateResult:
+    """G34 (hard, evaluated BEFORE the atom fill): no amorphous grain can hold
+    two exact lattice replicas of its glass cell.
+
+    A grain of diameter ``D`` (largest distance between two of its points)
+    contains two points separated by a nonzero lattice vector ``t`` of the
+    cell only if ``D >= |t|``; so ``D < l_min`` (the shortest nonzero lattice
+    vector) excludes every replica pair (constants.
+    AMORPHOUS_PERIODICITY_MAX_FRACTION).  For a larger grain the atoms are
+    periodic copies of one another: an artificial Bragg-like order that the
+    input glass does not have (benchmarks/A3 section 5b).  The remedy is a
+    larger glass cell (or smaller grains).
+
+    *rows*: one dict per amorphous phase with ``name``, ``l_min``,
+    ``grain_ids`` and ``diameters`` (same order).  ``measured`` = the largest
+    ``D / l_min`` over all amorphous grains (< ``max_fraction`` passes).
+    """
+    worst, worst_info = -1.0, ""
+    need = 0.0
+    for r in rows:
+        for gid, d in zip(r["grain_ids"], r["diameters"], strict=True):
+            ratio = d / r["l_min"]
+            if ratio > worst:
+                worst = ratio
+                worst_info = (f"grain {int(gid)} of phase {r['name']}: diameter "
+                              f"{d:.2f} A vs shortest lattice vector {r['l_min']:.2f} A")
+            need = max(need, d / max_fraction)
+    ok = worst < max_fraction if max_fraction == 1.0 else worst <= max_fraction
+    n_g = sum(len(r["grain_ids"]) for r in rows)
+    if ok:
+        msg = (f"{n_g} amorphous grain(s): largest D/l_min = {worst:.3f} "
+               f"({worst_info}) < {max_fraction:g} - no grain can contain two "
+               "exact replicas of its glass cell")
+    else:
+        msg = (f"artificial periodicity: {worst_info} (D/l_min = {worst:.3f} >= "
+               f"{max_fraction:g}); such a grain contains exact periodic copies of "
+               f"the glass cell. Provide a larger glass cell (shortest lattice "
+               f"vector > {need:.1f} A) or use smaller grains.")
+    return GateResult(gate="G34", passed=ok, measured=worst, message=msg)
+
+
+def gate_g35_glass_gr(rows: list[dict], warn_level: float) -> GateResult:
+    """G35 (warn-only diagnostic): g(r) of the INTERIOR atoms of the output
+    amorphous grains against the g(r) of the input glass cell.
+
+    The window construction copies the glass exactly, so the two must agree up
+    to the finite sample of centres; a large relative L2 distance means the
+    interior is not a representative sample of the glass (windows too small:
+    few interior atoms) or the construction is faulty.  Atoms closer to a grain
+    boundary than the compared range ``r_hi`` are excluded as centres (their
+    neighbour shells are cut by the boundary).  Never fails.
+
+    *rows*: one dict per amorphous phase with ``name``, ``eps`` (relative L2 or
+    ``None`` = not evaluated), ``n_centres``, ``n_grains``, ``r_hi``,
+    ``shell``.  ``measured`` = the largest evaluated ``eps`` (``None`` when no
+    phase could be evaluated).
+    """
+    parts, eps_all = [], []
+    for r in rows:
+        if r["eps"] is None:
+            parts.append(f"{r['name']}: NOT EVALUATED (fewer than "
+                         f"constants.AMORPHOUS_GR_DIAG_MIN_CENTRES atoms deeper than "
+                         f"the {r['shell']:.2f} A boundary shell; {r['n_centres']} found)")
+        else:
+            eps_all.append(r["eps"])
+            parts.append(f"{r['name']}: relative L2 = {r['eps']:.3f} over "
+                         f"{r['n_centres']} interior atoms of {r['n_grains']} grain(s), "
+                         f"r <= {r['r_hi']:.2f} A, boundary shell {r['shell']:.2f} A")
+    worst = max(eps_all) if eps_all else None
+    level = ("WARN" if worst is not None and worst > warn_level
+             else ("ok" if worst is not None else "NOT EVALUATED"))
+    return GateResult(
+        gate="G35", passed=True, measured=worst,
+        message=f"{level}: g(r) output vs input glass - " + "; ".join(parts)
+                + f" (warn > {warn_level:g})")

@@ -107,6 +107,34 @@ def _commensurate_twins_text(config, twin_res) -> str:
             "same seed reproduces the model bit-for-bit.")
 
 
+def _amorphous_phase_text(label: str, g) -> str:
+    """METHODS.md sentence(s) for one amorphous phase (``phase_kind:
+    amorphous``): what the phase is, which length scale replaces d_nn and why."""
+    r1 = (f"{g.r1_A:.4g} Å" if g.r1_A == g.r1_A else "not evaluated "
+          "(too few atoms)")
+    return (
+        f"Phase {label} is amorphous: a periodic glass cell of {g.n_atoms} atoms "
+        f"(number density {g.rho_per_A3:.5g} Å⁻³, shortest pair "
+        f"{g.d_min_A:.4g} Å, first g(r) peak r1 = {r1} from a "
+        f"{g.gr_bin_A:g} Å histogram to {g.gr_rmax_A:.4g} Å) was used as a "
+        "template, not as a crystal. A glass has no point group, so no "
+        "orientation, misorientation or CSL is defined for it; each of its "
+        "grains is a window of the periodic images of the cell, translated by a "
+        "uniform random vector"
+        + (" and rotated by a Haar-uniform random SO(3) rotation (dedicated "
+           "random stream 'amorphous'; the per-grain translation and rotation "
+           "are listed in grains.csv)" if g.random_rotation else
+           " (dedicated random stream 'amorphous'; no rotation; the per-grain "
+           "translation is listed in grains.csv)")
+        + f". The length scale of the overlap cutoff is d_ref = {g.d_ref_A:.4g} Å "
+        f"[{g.d_ref_source}], not the cell's shortest pair d_nn = "
+        f"{g.d_min_A:.4g} Å: the expression '<f>*d_nn' resolves to <f>*d_ref "
+        "for this phase. Gate G34 verifies that no grain can contain two exact "
+        f"replicas of the cell (shortest lattice vector {g.l_min_A:.4g} Å), G33 "
+        "that the cutoff lies below the glass' own shortest pair, and G35 "
+        "compares g(r) of the output grains with the input cell.")
+
+
 def build_methods_md(
     *,
     config,
@@ -147,6 +175,8 @@ def build_methods_md(
     single = isinstance(tess, SingleCrystalTessellation)
     vox_import = config.boundaries.geometry == "voxel_import"
     multiphase = phase_names is not None
+    any_am = any(c.glass is not None for c in crystals)
+    all_am = all(c.glass is not None for c in crystals)
 
     paras: list[str] = []
     paras.append("# Methods")
@@ -208,6 +238,9 @@ def build_methods_md(
             "deterministic greedy (largest-grain-first) assignment of the "
             "measured cell volumes; the achieved volume fractions were "
             "re-measured by gate G15.")
+        for pc, c in zip(config.phases, crystals, strict=True):
+            if c.glass is not None:
+                paras.append(_amorphous_phase_text(pc.name, c.glass))
     else:
         c = crystals[0]
         cif_cfg = config.crystal.cif if config.crystal is not None else None
@@ -226,6 +259,8 @@ def build_methods_md(
                 "expanded from its Wyckoff sites and verified by an "
                 f"spglib symmetry round-trip {cite('spglib')} (gate G2).")
         paras.append(crystal_para)
+        if c.glass is not None:
+            paras.append(_amorphous_phase_text("'crystal'", c.glass))
 
     comm = twin_res is not None and twin_res.report.get("mode") == "commensurate"
 
@@ -242,6 +277,12 @@ def build_methods_md(
     # --- tessellation ---
     if comm:
         paras.append(_commensurate_geometry_text(config, twin_res))
+    elif single and any_am:
+        paras.append(
+            "The box constitutes a single amorphous grain (one window of the "
+            "glass cell spanning the whole cell; no tessellation); its periodic "
+            "box faces are self-boundaries resolved by the overlap-removal "
+            "stage like any grain boundary.")
     elif single:
         g14 = _gate(gates, "G14")
         eps = f"{float(g14.measured):.3g}" if g14 is not None else "n/a"
@@ -477,6 +518,13 @@ def build_methods_md(
             "against the deterministic Haar-random disorientation-angle "
             "reference of the crystal point group (the Mackenzie law in "
             f"the cubic case) {cite('mackenzie')} (gate G12)")
+    if all_am:
+        ori_txt = ("No crystal orientation was assigned: every grain is a "
+                   "randomly translated (and rotated) window of the amorphous "
+                   "cell, so orientation, misorientation and CSL are undefined")
+    elif any_am:
+        ori_txt += (" for the grains of the crystalline phase(s); the "
+                    "amorphous grains carry no orientation")
     paras.append(ori_txt + ".")
 
     # --- fill + overlap ---
@@ -494,6 +542,12 @@ def build_methods_md(
             f"{OVERLAP_DEFAULT_FACTOR:g}·d_nn) were resolved by the "
             f"'{ov.policy}' policy, deleting {n_deleted} atoms; the final "
             "minimum inter-grain distance was re-verified (gate G7).")
+        if any_am:
+            fill_txt += (
+                " For the amorphous phase(s) d_nn in the cutoff expression is "
+                "replaced by d_ref (see above); with several phases the "
+                "smallest length scale is used, "
+                f"{min(c.d_ref for c in crystals):.4g} Å here.")
     else:
         fill_txt += " Overlap removal was disabled."
     paras.append(fill_txt)
@@ -584,8 +638,18 @@ def build_methods_md(
             + (" (cross-phase pairs are labeled 'interphase' instead)"
                if multiphase else "")
             + ", with boundary-plane Miller indices reported in both "
-            "grains' crystal frames (boundaries.csv).")
-    if not multiphase:
+            "grains' crystal frames (boundaries.csv)"
+            + ("; boundaries between two amorphous grains are labeled "
+               "'amorphous' and have no misorientation, tilt/twist angle or "
+               "plane indices (undefined without a crystal frame), "
+               "crystalline-amorphous boundaries are 'interphase'"
+               if any_am else "")
+            + ".")
+    if all_am:
+        ana.append(
+            "No misorientation-angle distribution is reported: the "
+            "misorientation of two glass grains is undefined.")
+    elif not multiphase:
         ana.append(
             "The boundary misorientation-angle distribution is reported "
             "against a deterministic Haar-random disorientation-angle "
@@ -598,7 +662,9 @@ def build_methods_md(
             "disorientation-angle reference (the Mackenzie law for cubic "
             f"phases) {cite('mackenzie')} (mdf_<phase>.csv); "
             "interphase boundaries carry per-frame habit-plane Miller "
-            "indices instead of a misorientation.")
+            "indices instead of a misorientation"
+            + ("; no distribution is reported for an amorphous phase"
+               if any_am else "") + ".")
     if config.analysis.statistics:
         ana.append(
             "Grain-size statistics (equivalent-sphere diameters with a "

@@ -313,6 +313,7 @@ def compute_statistics(
     csl: bool = False,
     hurst_target: float | None = None,
     hurst_estimated: float | None = None,
+    amorphous_phases: list[bool] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Assemble the statistics.csv sections — phase-aware.
 
@@ -320,6 +321,10 @@ def compute_statistics(
     estimators); flat/power and single-crystal runs are exact without it.
     When phases are active the grain-size and sphericity sections
     repeat per phase and S_V splits into same-phase GB vs interphase area.
+    *amorphous_phases* (per-phase flags, ``None`` for every crystalline run):
+    the gb_character section gains an ``area_fraction_amorphous`` row and no
+    ``mdf`` scalars are reported for an amorphous phase (its misorientation is
+    undefined, Rule 30).
     """
     from grainsmith.tessellation.flat import FlatTessellation
     from grainsmith.tessellation.single import SingleCrystalTessellation
@@ -420,6 +425,8 @@ def compute_statistics(
         cats = ["twist", "tilt", "mixed", "undefined"]
         if multiphase:
             cats.append("interphase")
+        if amorphous_phases is not None and any(amorphous_phases):
+            cats.append("amorphous")
         csec: dict[str, object] = {}
         for cat in cats:
             a_cat = float(np.sum(areas[[r.character == cat
@@ -450,11 +457,13 @@ def compute_statistics(
     # --- MDF scalars (within one point group ⇒ per phase when active) ---
     if multiphase:
         assert phase_names is not None
-        for name in phase_names:
+        for k, name in enumerate(phase_names):
+            if amorphous_phases is not None and amorphous_phases[k]:
+                continue            # undefined misorientation (Rule 30)
             stats[f"mdf:{name}"] = _mdf_section(
                 [r for r in boundary_reports
                  if r.phase_i == name and r.phase_j == name])
-    else:
+    elif amorphous_phases is None or not amorphous_phases[0]:
         stats["mdf"] = _mdf_section(boundary_reports)
 
     # --- self-affine roughness ---
