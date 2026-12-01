@@ -2,10 +2,12 @@
 
 Rule 30 refuses a cell that spglib DETECTS as P1 and that holds more than
 ``constants.AMORPHOUS_P1_ATOMS_MIN`` atoms unless ``phase_kind`` is stated;
-``phase_kind: amorphous`` is refused ("not supported yet") until the amorphous
-mode exists.  Orientation / misorientation / CSL and the d_nn overlap cutoff
-are only defined for a crystal; a melt-quench cell is P1 to spglib and used to
-pass every gate silently (benchmarks/A3: "G2 OK: SG 1 P1", 12/12 gates).
+``phase_kind: amorphous`` is accepted for a detected-P1 cell (Rule 30a refuses
+a symmetric one; the amorphous mode itself is tested in
+``tests/test_amorphous_mode.py``).  Orientation / misorientation / CSL and the
+d_nn overlap cutoff are only defined for a crystal; a melt-quench cell is P1 to
+spglib and used to pass every gate silently (benchmarks/A3: "G2 OK: SG 1 P1",
+12/12 gates).
 
 Test cells
 ----------
@@ -120,9 +122,10 @@ def test_glass_rejected_without_phase_kind():
     assert "Rule 30" in msg
 
 
-def test_glass_amorphous_is_not_supported_yet():
-    with pytest.raises(ConfigError, match="not supported yet"):
-        resolve_config(_raw(GLASS, phase_kind="amorphous"))
+def test_glass_amorphous_is_accepted():
+    cfg = resolve_config(_raw(GLASS, phase_kind="amorphous"))
+    assert cfg.crystal.space_group.number == 1
+    assert cfg.crystal.phase_kind == "amorphous"
 
 
 def test_glass_explicit_crystalline_is_accepted():
@@ -131,9 +134,15 @@ def test_glass_explicit_crystalline_is_accepted():
     assert cfg.crystal.phase_kind == "crystalline"
 
 
-def test_amorphous_refused_on_any_cell_even_a_symmetric_one(examples_dir):
+def test_amorphous_refused_on_a_symmetric_cell(examples_dir):
+    """Rule 30a: a cell with detected crystal symmetry is not a glass."""
     raw = _raw(examples_dir / "assets" / "TiNi.cif", phase_kind="amorphous")
-    with pytest.raises(ConfigError, match="not supported yet"):
+    with pytest.raises(ConfigError, match=r"Rule 30a.*space group is 11"):
+        resolve_config(raw)
+    # a P1-HEADER export of a symmetric crystal is judged by its DETECTED group
+    raw = _raw(examples_dir / "assets" / "TiO2_mp-390_conventional_standard.cif",
+               phase_kind="amorphous")
+    with pytest.raises(ConfigError, match=r"Rule 30a.*space group is 141"):
         resolve_config(raw)
 
 
@@ -193,8 +202,9 @@ def test_large_p1_crystal_needs_phase_kind(p1_big):
         resolve_config(_raw(p1_big))
     cfg = resolve_config(_raw(p1_big, phase_kind="crystalline"))
     assert cfg.crystal.space_group.number == 1
-    with pytest.raises(ConfigError, match="not supported yet"):
-        resolve_config(_raw(p1_big, phase_kind="amorphous"))
+    # the same cell may be declared amorphous instead (a P1 cell either way)
+    assert resolve_config(_raw(p1_big, phase_kind="amorphous")
+                          ).crystal.phase_kind == "amorphous"
 
 
 def test_threshold_is_exclusive(tmp_path, monkeypatch):
@@ -233,8 +243,8 @@ def _two_phase(glass_extra=None):
 def test_phase_block_glass_rejected_and_named():
     with pytest.raises(ConfigError, match=r"phases\[glass\]\.crystal.*P1 cell with 640"):
         resolve_config(_two_phase())
-    with pytest.raises(ConfigError, match=r"phases\[glass\]\.crystal.*not supported yet"):
-        resolve_config(_two_phase({"phase_kind": "amorphous"}))
+    cfg = resolve_config(_two_phase({"phase_kind": "amorphous"}))
+    assert cfg.phases[1].crystal.phase_kind == "amorphous"
     cfg = resolve_config(_two_phase({"phase_kind": "crystalline"}))
     assert cfg.phases[1].crystal.phase_kind == "crystalline"
     assert cfg.phases[0].crystal.phase_kind is None
@@ -262,8 +272,14 @@ def test_manual_path_p1_follows_the_same_rule():
     cfg = resolve_config(_manual_p1(AMORPHOUS_P1_ATOMS_MIN + 1,
                                     phase_kind="crystalline"))
     assert cfg.crystal.phase_kind == "crystalline"
-    with pytest.raises(ConfigError, match="not supported yet"):
-        resolve_config(_manual_p1(5, phase_kind="amorphous"))
+    # amorphous on the manual path: P1 declared -> accepted ...
+    assert resolve_config(_manual_p1(5, phase_kind="amorphous")
+                          ).crystal.phase_kind == "amorphous"
+    # ... a declared group other than P1 -> Rule 30a
+    raw = _manual_p1(5, phase_kind="amorphous")
+    raw["crystal"]["space_group"] = {"number": 2}
+    with pytest.raises(ConfigError, match=r"Rule 30a.*space group is 2"):
+        resolve_config(raw)
 
 
 # --------------------------------------------------------------------------

@@ -31,7 +31,7 @@ def cfg(**twins):
 
 
 def test_rng_twins_is_appended_and_first_seven_streams_are_unchanged():
-    assert STAGE_NAMES[-1] == "twins" and STAGE_NAMES[:7] == (
+    assert STAGE_NAMES[7] == "twins" and STAGE_NAMES[:7] == (
         "seeding", "orientation", "fields", "occupancy", "sizes", "mdf", "doping")
     b = make_rng(12345)
     # first draws of the seven original streams, recorded from v1.1.1 (7 streams, spawn(7))
