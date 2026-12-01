@@ -879,8 +879,21 @@ class TwinSampledTessellation(Tessellation):
         m = self._mask(X, self._hs[i])
         idx = np.nonzero(m)[0]
         if len(idx):
-            m[idx] = self._parent.owns(X[idx], int(self._trd[i]))
+            m[idx] = self._parent_owns(X[idx], int(self._trd[i]))
         return m
+
+    def _parent_owns(self, X, t):
+        """Envelope ownership of TRD *t*, image-exact at the unwrapped point.
+
+        The cut-plane half-spaces of a piece live in the TRD's home frame, so
+        the envelope test must say *which periodic image* of a point belongs
+        to the TRD.  A parent that repairs periodic connectivity voxel-wise
+        (``perturbed_distance``, G5) answers per wrapped voxel and exposes
+        ``owns_home_frame`` for exactly this purpose; every other parent is
+        image-exact already and is queried through ``owns``.
+        """
+        fn = getattr(self._parent, "owns_home_frame", None)
+        return fn(X, t) if fn is not None else self._parent.owns(X, t)
 
     def grain_of(self, X):
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
@@ -900,7 +913,7 @@ class TwinSampledTessellation(Tessellation):
                 if not len(todo):
                     break
                 Y = W[todo] + s * self._L
-                inside = self._parent.owns(Y, int(t))
+                inside = self._parent_owns(Y, int(t))
                 hit, Yh = todo[inside], Y[inside]
                 for p in pieces:
                     mm = self._mask(Yh, self._hs[p])

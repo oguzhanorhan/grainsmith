@@ -86,6 +86,31 @@ def test_sampled_twin_tessellation_forwards_envelope_summary_values():
     assert not hasattr(make_flat(4, 60.0, 1)[0], "n_colors")             # a flat parent has none
 
 
+def test_perturbed_twin_ownership_tiles_the_torus_inside_g5_repaired_voxels():
+    """B2: pieces own each wrapped point in exactly ONE periodic image.
+
+    G5 repair relabels voxels in the wrapped box, so ``PerturbedDistanceTessellation.owns`` is
+    True for every image of a repaired voxel; the cut-plane half-spaces of the twin pieces live
+    in the home frame, so different images were assigned to different (twin-related) pieces and
+    their lattices overlapped without registry (G28 failures)."""
+    parent, tt, box = _perturbed_twin_tessellation()
+    h = np.asarray(parent._override_h)
+    vox = np.argwhere(parent._touched_mask)
+    X = np.vstack([(vox + 0.5) * h,                                  # centres of the repaired voxels
+                   (vox + np.random.default_rng(1).random(vox.shape)) * h,
+                   np.random.default_rng(2).random((4000, 3)) * box])
+    shifts = [np.array(t) * box - box for t in np.ndindex(3, 3, 3)]
+    cnt = np.zeros(len(X), int)
+    own_lab = np.full(len(X), -1)
+    for i in range(tt.n_grains):
+        for s in shifts:
+            o = tt.owns(X + s, i)
+            cnt += o
+            own_lab[o] = i
+    assert (cnt == 1).all()
+    assert np.array_equal(tt.grain_of(X), own_lab)                   # grain_of == ownership predicate
+
+
 def test_pipeline_selfaffine_twins_runs_and_writes_summary(tmp_path):
     """B1 end to end: self-affine envelope + twins used to crash in _summary_rows after all gates."""
     raw = raw_config(tmp_path, "additive", box=80.0, n=6, f3_target=0.25)

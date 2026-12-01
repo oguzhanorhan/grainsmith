@@ -1345,11 +1345,25 @@ class PerturbedDistanceTessellation(Tessellation):
         replica set (weighted.py convention) — exact tiling for the atom
         fill, validated against a dense brute-force reference including
         out-of-box query points (needed since ``fill_grain`` evaluates
-        unwrapped lattice points that can extend past the box edge)."""
+        unwrapped lattice points that can extend past the box edge).
+
+        Inside a voxel touched by G5 connectivity repair the ownership is
+        a property of the *wrapped* voxel (every periodic image of the
+        voxel is owned by the repaired label), so the compact-cell tiling
+        is not image-exact there; :meth:`owns_home_frame` restores it."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
-        n_pts = len(X)
-        if n_pts == 0:
+        if len(X) == 0:
             return np.zeros(0, dtype=bool)
+        out = self._owns_analytic(X, i)
+        if self._override_labels is not None:
+            out = self._apply_override_owns(X, i, out)
+        return out
+
+    def _owns_analytic(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Analytic (pre-repair) compact-home-cell ownership: the identity
+        replica of grain *i* wins the perturbed-distance competition at the
+        UNWRAPPED point, so the result is exact in the query's own image."""
+        n_pts = len(X)
         A = self._amplitude
         search_pad = 2.0 * A * ETA_CLIP + 1e-9
         home_idx = self._identity_block * self._n + i
@@ -1369,8 +1383,6 @@ class PerturbedDistanceTessellation(Tessellation):
                     Xc, offsets, col_flat, self._rep_seeds,
                     self._color_of_grain, self._fields, Nx, Ny, Nz,
                     Lx, Ly, Lz, per_x, per_y, per_z, A, self._n, home_idx)
-            if self._override_labels is not None:
-                out = self._apply_override_owns(X, i, out)
             return out
 
         row_all: list[np.ndarray] = []
@@ -1397,10 +1409,7 @@ class PerturbedDistanceTessellation(Tessellation):
         replica_cat = np.concatenate(replica_all) if replica_all else np.empty(0, dtype=np.int64)
         val_cat = np.concatenate(val_all) if val_all else np.empty(0, dtype=np.float64)
         winning_replica = self._segment_argmin(row_cat, val_cat, replica_cat, n_pts)
-        out = winning_replica == home_idx
-        if self._override_labels is not None:
-            out = self._apply_override_owns(X, i, out)
-        return out
+        return winning_replica == home_idx
 
     def _apply_override_owns(self, X: np.ndarray, i: int, out: np.ndarray) -> np.ndarray:
         """owns() override consistent with the grain_of() override: a
@@ -1426,6 +1435,117 @@ class PerturbedDistanceTessellation(Tessellation):
         override_lab = self._override_labels[vidx[0], vidx[1], vidx[2]]
         out = out.copy()
         out[touched] = override_lab[touched] == i
+        return out
+
+    # ------------------------------------------------------------------
+    # Home frame of G5-repaired voxels (image-exact ownership for twins)
+    # ------------------------------------------------------------------
+
+    _HOME_PROBE_RADII = (1.5, 3.0)   # in voxel edges: probes leave the touched voxel
+
+    def _repaired_home_images(self) -> tuple[np.ndarray, np.ndarray]:
+        """Home periodic image of every voxel touched by G5 repair.
+
+        G5 repair relabels a voxel *in the wrapped box*; the label carries
+        no information about which periodic image of the voxel belongs to
+        the compact home cell of the receiving grain (``owns`` is
+        image-exact for every untouched point).  The home image is the one
+        in which the voxel is contiguous with the grain's analytic home
+        cell: for each of the (≤27) candidate images the voxel centre is
+        probed at 26 directions × ``_HOME_PROBE_RADII`` voxel edges and the
+        image with the most probes analytically owned by the grain wins
+        (ties → first image in the fixed (0, -1, +1)³ order, so the result
+        is deterministic).  A voxel with no contiguous image (never seen in
+        the validation runs) falls back to the minimum image of the grain
+        seed and is counted in ``home_frame_fallbacks``.
+
+        Returns ``(flat_voxel_index_sorted, images)`` with ``images`` an
+        ``(n_touched, 3)`` int array of ``floor(X / L)`` image offsets
+        (0 on non-periodic axes).  Cached after the first call.
+        """
+        cached = getattr(self, "_home_frame_cache", None)
+        if cached is not None:
+            return cached
+        assert (self._override_labels is not None
+                and self._touched_mask is not None
+                and self._override_h is not None)
+        h = np.asarray(self._override_h, dtype=np.float64)
+        shape = self._override_shape
+        L = self._L
+        tv = np.argwhere(self._touched_mask)            # C order => flat index ascending
+        flat = np.ravel_multi_index(tv.T, shape)
+        centres = (tv + 0.5) * h
+        labels = self._override_labels[tuple(tv.T)]
+        axes = [(0, -1, 1) if self._periodic[ax] else (0,) for ax in range(3)]
+        cand = np.array([(a, b, c) for a in axes[0] for b in axes[1] for c in axes[2]],
+                        dtype=np.int64)                  # (0, 0, 0) first
+        dirs = np.array([d for d in np.ndindex(3, 3, 3) if d != (1, 1, 1)],
+                        dtype=np.float64) - 1.0          # 26 neighbour directions
+        probes = np.concatenate([dirs * (r * h) for r in self._HOME_PROBE_RADII])
+        images = np.zeros((len(tv), 3), dtype=np.int64)
+        fallbacks = 0
+        for t in np.unique(labels):
+            sel = np.nonzero(labels == t)[0]
+            for start in range(0, len(sel), 256):
+                blk = sel[start:start + 256]
+                pts = (centres[blk][:, None, None, :]
+                       + cand[None, :, None, :] * L
+                       + probes[None, None, :, :])       # (B, C, P, 3)
+                own = self._owns_analytic(pts.reshape(-1, 3), int(t))
+                cnt = own.reshape(len(blk), len(cand), len(probes)).sum(axis=2)
+                best = np.argmax(cnt, axis=1)            # first max => deterministic
+                images[blk] = cand[best]
+                for r in np.nonzero(cnt.max(axis=1) == 0)[0]:
+                    d = centres[blk[r]] - self._seeds[int(t)]
+                    k = -np.rint(d / L).astype(np.int64)
+                    images[blk[r]] = np.where(self._periodic, k, 0)
+                    fallbacks += 1
+        self._home_frame_fallbacks = fallbacks
+        if fallbacks:
+            log.warning("PerturbedDistanceTessellation: %d of %d repaired voxels "
+                        "had no home-cell-contiguous image; used the grain's "
+                        "minimum image.", fallbacks, len(tv))
+        self._home_frame_cache = (flat, images)
+        return self._home_frame_cache
+
+    @property
+    def home_frame_fallbacks(self) -> int:
+        """Repaired voxels whose home image fell back to the seed's minimum
+        image (see :meth:`_repaired_home_images`); 0 when none/not yet used."""
+        return int(getattr(self, "_home_frame_fallbacks", 0))
+
+    def owns_home_frame(self, X: np.ndarray, i: int) -> np.ndarray:
+        """:meth:`owns`, made image-exact inside G5-repaired voxels.
+
+        Identical to :meth:`owns` for every point outside a repaired voxel.
+        Inside one, a point is owned by grain *i* only if it lies in the
+        voxel's home image (:meth:`_repaired_home_images`), so each wrapped
+        point has exactly one owning unwrapped image — the compact-home-cell
+        tiling that the atom fill relies on and that
+        :class:`TwinSampledTessellation` needs: its cut-plane half-spaces
+        are defined in the grain's home frame and would otherwise partition
+        the same wrapped voxel differently in different images.
+        """
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        out = self.owns(X, i)
+        if self._override_labels is None or not out.any():
+            return out
+        h = np.asarray(self._override_h, dtype=np.float64)
+        shape = self._override_shape
+        q, r = np.divmod(X, self._L)
+        vidx = [np.clip(np.floor(r[:, ax] / h[ax]).astype(np.int64), 0, shape[ax] - 1)
+                for ax in range(3)]
+        cand = out & self._touched_mask[vidx[0], vidx[1], vidx[2]]
+        if not cand.any():
+            return out
+        flat, images = self._repaired_home_images()
+        sel = np.nonzero(cand)[0]
+        pos = np.searchsorted(flat, np.ravel_multi_index(
+            tuple(v[sel] for v in vidx), shape))
+        ok = np.all((q[sel].astype(np.int64) == images[pos])
+                    | ~np.asarray(self._periodic)[None, :], axis=1)
+        out = out.copy()
+        out[sel] = ok
         return out
 
     def _d1_excluding(self, X: np.ndarray, i: int) -> np.ndarray:
