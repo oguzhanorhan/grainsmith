@@ -20,7 +20,7 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from grainsmith.config.schema import RunConfig
-from grainsmith.constants import ATOMIC_MASSES
+from grainsmith.constants import AMORPHOUS_P1_ATOMS_MIN, ATOMIC_MASSES
 from grainsmith.errors import ConfigError
 
 if TYPE_CHECKING:
@@ -1480,6 +1480,47 @@ def _resolve_path_with_base_dir(
     raise ConfigError(f"{field} not found: {as_given}")
 
 
+def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
+                       n_atoms: int | None) -> None:
+    """Rule 30 (hard): ``phase_kind`` and the P1-cell guard.
+
+    Why.  Orientation, disorientation and CSL only exist for a crystal, and
+    ``d_nn`` (the overlap-cutoff length) is a crystal nearest-neighbour
+    distance; a periodic amorphous (melt-quench) cell is detected by spglib as
+    P1 -- exactly like a genuine low-symmetry P1 crystal -- and used to pass
+    every gate silently (benchmarks/A3).  The group tested is the one spglib
+    DETECTED (or, on the manual path, the one declared: it is what the
+    manual path builds), never the CIF-header group, so a CIF exported under
+    a P1 header whose true symmetry is higher (TiO2, TiNi3) is unaffected.
+
+    * ``phase_kind: amorphous`` -> refused (the amorphous mode is not
+      implemented yet).
+    * detected P1, more than ``AMORPHOUS_P1_ATOMS_MIN`` atoms and
+      ``phase_kind`` unset -> refused with the two explicit alternatives.
+    * ``phase_kind: crystalline`` (explicit) or any other cell -> accepted.
+    """
+    kind = crystal_cfg.phase_kind
+    if kind == "amorphous":
+        raise ConfigError(
+            f"{label}.phase_kind: 'amorphous' phases are not supported yet "
+            "(Rule 30): grainsmith builds every phase from a crystal cell "
+            "with a point-group symmetry, so orientation, misorientation and "
+            "CSL, and the d_nn-based overlap cutoff, are undefined for a "
+            "glass. Use a crystalline phase, or write 'phase_kind: "
+            "crystalline' only if the cell really is a P1 crystal."
+        )
+    if (kind is None and sg_number == 1 and n_atoms is not None
+            and n_atoms > AMORPHOUS_P1_ATOMS_MIN):
+        raise ConfigError(
+            f"{label}: P1 cell with {n_atoms} atoms (more than "
+            f"constants.AMORPHOUS_P1_ATOMS_MIN = {AMORPHOUS_P1_ATOMS_MIN}) "
+            "- spglib detects no crystal symmetry (Rule 30). If this cell is "
+            "amorphous, write 'phase_kind: amorphous' (not supported yet: it "
+            "will be refused); if it really is a P1 crystal, write "
+            f"'{label}.phase_kind: crystalline'."
+        )
+
+
 def _resolve_crystal_cif(
     crystal_cfg, label: str, *, base_dir: Path | None = None,
 ) -> None:
@@ -1507,6 +1548,9 @@ def _resolve_crystal_cif(
         SpaceGroupConfig,
         WyckoffSiteConfig,
     )
+
+    # Rule 30 (amorphous declaration) is decided before any file is read.
+    _rule30_phase_kind(crystal_cfg, label, sg_number=None, n_atoms=None)
 
     manual_fields = (crystal_cfg.space_group, crystal_cfg.lattice,
                       crystal_cfg.wyckoff_sites)
@@ -1538,6 +1582,11 @@ def _resolve_crystal_cif(
                 f"space_group, lattice, AND wyckoff_sites all set — "
                 f"missing: {missing}."
             )
+        # Rule 30, manual path: P1 has a single (general) position, so the
+        # cell holds one atom per listed site.
+        _rule30_phase_kind(crystal_cfg, label,
+                           sg_number=crystal_cfg.space_group.number,
+                           n_atoms=len(crystal_cfg.wyckoff_sites))
         return  # manual path — nothing to resolve
 
     # cif path.
@@ -1565,6 +1614,10 @@ def _resolve_crystal_cif(
             label, spec.declared_sg_number, spec.sg_number,
             spec.international,
         )
+
+    # Rule 30, CIF path: the spglib-DETECTED group, not the header group.
+    _rule30_phase_kind(crystal_cfg, label, sg_number=spec.sg_number,
+                       n_atoms=spec.n_atoms_conventional)
 
     crystal_cfg.space_group = SpaceGroupConfig(
         number=spec.sg_number, setting=spec.setting,

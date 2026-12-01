@@ -958,3 +958,53 @@ the correct behaviour observed above -- passing the bulk of ordinary
 configurations while still flagging the genuinely extreme combination of a
 broad size distribution and a large amplitude -- rather than being loosened
 to paper over that one real WARN."""
+
+# ---------------------------------------------------------------------------
+# Rule 30 -- P1 cells and the amorphous-phase guard (config/resolve.py)
+# ---------------------------------------------------------------------------
+
+AMORPHOUS_P1_ATOMS_MIN: int = 64
+"""Largest atom count of a DETECTED-P1 cell that Rule 30 accepts without an
+explicit ``crystal.phase_kind``.  A P1 cell with MORE atoms than this must say
+``phase_kind: crystalline`` (a real, low-symmetry P1 crystal) or
+``phase_kind: amorphous`` (not supported yet -> ConfigError); otherwise the run
+is refused.
+
+Why a guard is needed at all.  grainsmith places grains as rotated copies of a
+periodic crystal cell and takes ``d_nn`` (the shortest pair in the cell) as the
+length scale of the overlap cutoff, the orientation/misorientation analysis
+and the CSL test.  A periodic melt-quenched (glass) cell has no crystal
+symmetry, so spglib returns P1 for it -- but the same is true of a genuine
+triclinic P1 crystal.  Before Rule 30 the two were indistinguishable and the
+glass was accepted silently ("G2 OK: SG 1 P1", 12/12 gates, 0 warnings;
+benchmarks/A3, grainsmith 1.1.0/1.1.1), although orientation, disorientation
+and CSL carry no meaning without crystal symmetry and ``0.85*d_nn`` is set by
+the single closest pair of the cell (A3: d_nn = 2.3278 A = 94.2 % of the
+g(r) first-peak position, i.e. an extreme-value statistic, not a bond length).
+
+Why 64.  Rule 30 is a TRIPWIRE, not a classifier: spglib's detected group
+cannot tell a glass from a P1 crystal, so the threshold only has to (i) sit
+above the cell sizes of the ordinary shipped crystals and (ii) sit well below
+any cell that is large enough to be an amorphous model.  Evidence in this
+repository (spglib 2.7.0, ``symprec = 1e-4``, run by the Rule-30 benchmark
+``benchmarks/T1_amorphous/rule30_cif_scan.csv``):
+
+* every CIF shipped under ``examples/assets`` is detected NON-P1, with
+  4 (TiNi, P2_1/m), 12 (TiO2 anatase, I4_1/amd), 16 (TiNi3, P6_3/mmc) and 96
+  (Ti2Ni, Fd-3m) atoms per conventional cell -- two of them (TiNi3, TiO2) are
+  exported under a P1 header and are deliberately NOT affected, because the
+  rule reads the spglib-DETECTED group, not the CIF header;
+* the only amorphous cell on record, the A3 Cu glass, has 640 atoms (10x the
+  threshold).
+
+64 = 2^6 is a round number between the two: above the 4-, 12- and 16-atom
+shipped cells (and above every ordinary few-atom crystal), below the glass by
+a factor 10.  The 96-atom Ti2Ni cell is Fd-3m, so it never reaches the rule
+whatever the threshold.  Because a P1 crystal that trips the rule only has to
+add ONE line (``phase_kind: crystalline``), the cost of a false positive is a
+single explicit statement, whereas a false negative reproduces the silent
+acceptance of an amorphous cell.  Cell sizes of
+real low-symmetry crystals from the literature were NOT looked up (no such
+source is in paper/ref), so no literature support is claimed for the value --
+it is a design threshold; change it here if a P1 crystal workflow needs more.
+"""

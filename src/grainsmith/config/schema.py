@@ -502,6 +502,23 @@ class CrystalConfig(BaseModel):
         ),
     )
 
+    phase_kind: Literal["crystalline", "amorphous"] | None = Field(
+        default=None,
+        description=(
+            "Declared nature of this phase (resolve Rule 30). Unset (default) "
+            "means 'crystalline' for every cell that is not a detected-P1 "
+            "cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A "
+            "cell whose spglib-DETECTED space group is P1 and that holds "
+            "more atoms than that threshold is refused unless this field is "
+            "given: write 'crystalline' for a genuine low-symmetry P1 "
+            "crystal. 'amorphous' (glass / melt-quench cell) is not "
+            "supported yet and is rejected with a ConfigError. Orientation, "
+            "disorientation and CSL are only defined for a crystal; the "
+            "overlap length d_nn is a crystal nearest-neighbour distance. "
+            "Omitted from resolved_config.yaml when unset."
+        ),
+    )
+
     @model_serializer(mode="wrap")
     def _serialize_cif_or_manual(self, handler):
         """Dump ONLY the input form actually given, not both.
@@ -524,6 +541,11 @@ class CrystalConfig(BaseModel):
             data["space_group"] = None
             data["lattice"] = None
             data["wyckoff_sites"] = None
+        # phase_kind (Rule 30) is emitted only when the user stated it, so the
+        # resolved_config.yaml (and its SHA-256 identity) of every existing
+        # config stays byte-identical.
+        if data.get("phase_kind") is None:
+            data.pop("phase_kind", None)
         return data
 
 
@@ -2049,7 +2071,7 @@ class TwinsConfig(BaseModel):
     Every grain of the configured tessellation becomes a twin-related domain (TRD); inside
     each TRD a multi-generation binary space partition by {111} planes of the piece's own
     lattice creates coherent Sigma3 lamellae (each piece is the mirror image of its parent
-    across the cut plane). FCC centrosymmetric phases only (resolve Rule 30-35).
+    across the cut plane). FCC centrosymmetric phases only (resolve Rules 31-35).
     """
 
     model_config = ConfigDict(extra="forbid")
