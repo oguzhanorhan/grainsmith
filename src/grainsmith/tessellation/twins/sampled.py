@@ -972,6 +972,25 @@ class TwinSampledTessellation(Tessellation):
         reassigned (``perturbed_distance`` envelope) -- parent value."""
         return self._parent.reassigned_fraction
 
+    @property
+    def reference_wavelength(self) -> float:
+        """Resolved reference-octave anchor wavelength (A) of the ``perturbed_distance``
+        envelope (``amplitude_convention`` reporting) -- parent value."""
+        return self._parent.reference_wavelength
+
+    @property
+    def kappa(self) -> float:
+        """sigma(reference octave) / sigma(whole band) used to resolve the envelope's
+        total-RMS-equivalent amplitude (1.0 under ``total_rms``) -- parent value.  Not to be
+        confused with the Crofton calibration ``crofton_kappa`` of the sample engine."""
+        return self._parent.kappa
+
+    @property
+    def amplitude_total_rms(self) -> float:
+        """Realized total-RMS-equivalent amplitude (A) of the ``perturbed_distance`` envelope
+        (the value that multiplies the unit-RMS fields) -- parent value."""
+        return self._parent.amplitude_total_rms
+
 
 # --------------------------------------------------------------------------
 def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,

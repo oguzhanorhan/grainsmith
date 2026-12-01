@@ -351,7 +351,7 @@ def build_methods_md(
                 # methods paragraph is worse than a verbose one).
                 convention = getattr(curved, "amplitude_convention", "total_rms")
                 if convention == "reference_wavelength":
-                    ref_wl = getattr(tess, "reference_wavelength", curved.l_max)
+                    ref_wl = tess.reference_wavelength
                     amp_txt = (
                         f"RMS amplitude {curved.amplitude:g} Å at the "
                         f"{ref_wl:g} Å reference wavelength (equivalent "
@@ -395,12 +395,11 @@ def build_methods_md(
                         "evidence of local cross-section roughness, not "
                         "a converged, large-effect-size fractal-dimension "
                         "measurement (docs/physics.md §5b)")
-                reassigned = getattr(tess, "reassigned_fraction", None)
-                if reassigned is not None:
-                    tess_txt += (
-                        f"; periodic connectivity was repaired by "
-                        f"reassigning {reassigned:.3%} of voxels to their "
-                        "most-contacted neighbor (gate G19)")
+                reassigned = tess.reassigned_fraction
+                tess_txt += (
+                    f"; periodic connectivity was repaired by "
+                    f"reassigning {reassigned:.3%} of voxels to their "
+                    "most-contacted neighbor (gate G19)")
             else:
                 lo, hi = curved.aspect_ratio_range
                 tess_txt += (
