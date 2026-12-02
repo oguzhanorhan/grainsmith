@@ -28,6 +28,23 @@ sphericity Ψ = π^(1/3)·(6V)^(2/3) / A
     systematic and documented, not corrected.  Single crystal: the box
     surface (the grain IS the box).
 
+unresolved grains (voxel estimator)
+    A grain thinner than one analysis voxel (a thin twin lamella, a tiny
+    twin piece) can be missed by the voxel counter: its volume is then 0 in
+    grains.csv although it owns atoms, and its voxel surface area is 0 too.
+    Such a grain has no defined d_eq (d = 0 would enter the mean/min and
+    voids the log-normal fit) and no defined Ψ (0/0).  Grains with an
+    estimated volume ≤ 0 are therefore left out of the grain-size section,
+    and grains with an estimated volume or surface area ≤ 0 out of the
+    sphericity section (per phase likewise); the excluded count is
+    reported as an ``n_unresolved`` row of that section — only when it is
+    non-zero, so runs without such grains are unchanged byte for byte.
+    ``n_grains`` stays the number of grains of the (phase's) tessellation;
+    the statistics are over ``n_grains - n_unresolved`` grains.  grains.csv
+    keeps the estimated 0 (it is the measurement, not a statistic).  S_V and
+    L_V divide by the total volume only (the zero adds nothing) and need no
+    exclusion.
+
 S_V (GB area per volume)
     Σ of the per-pair boundary areas over the box volume; same geometry
     sources as boundaries.csv.  Same-grain periodic self-image sheets are
@@ -114,10 +131,20 @@ def lognormal_fit(diameters: np.ndarray) -> dict[str, float]:
 
 def sphericity(volumes: np.ndarray, surface_areas: np.ndarray) -> np.ndarray:
     """Wadell sphericity Ψ = π^(1/3)·(6V)^(2/3) / A per grain (Ψ = 1 for a
-    sphere, (π/6)^(1/3) ≈ 0.806 for a cube)."""
+    sphere, (π/6)^(1/3) ≈ 0.806 for a cube).  NaN (no warning) for a grain
+    with V ≤ 0 or A ≤ 0 — unresolved by the voxel estimator."""
     v = np.asarray(volumes, dtype=np.float64)
     a = np.asarray(surface_areas, dtype=np.float64)
-    return np.pi ** (1.0 / 3.0) * np.cbrt((6.0 * v) ** 2) / a
+    # A grain the voxel estimator did not resolve has V = 0 and A = 0 (0/0);
+    # it gets NaN instead of an invalid-value warning, and the caller
+    # (compute_statistics) excludes it.  Resolved grains take the unchanged
+    # vectorised formula, element for element.
+    ok = ~((v <= 0.0) | (a <= 0.0))      # NaN inputs are not 'unresolved'
+    if ok.all():
+        return np.pi ** (1.0 / 3.0) * np.cbrt((6.0 * v) ** 2) / a
+    psi = np.full(v.shape, np.nan, dtype=np.float64)
+    psi[ok] = np.pi ** (1.0 / 3.0) * np.cbrt((6.0 * v[ok]) ** 2) / a[ok]
+    return psi
 
 
 def grain_surface_areas_flat(tess) -> np.ndarray:
@@ -253,11 +280,14 @@ def triple_line_length_voxel(vg, periodic: list[bool]) -> float:
 # ---------------------------------------------------------------------------
 
 
-def _size_section(d: np.ndarray) -> dict[str, object]:
+def _size_section(d: np.ndarray, n_unresolved: int = 0) -> dict[str, object]:
+    """Grain-size section from the RESOLVED diameters *d*; *n_unresolved*
+    grains (estimated volume ≤ 0) were left out and are reported as an
+    ``n_unresolved`` row when non-zero."""
     fit = lognormal_fit(d)
-    n = len(d)
-    return {
-        "n_grains": int(n),
+    n = len(d)                      # resolved grains: all statistics
+    sec = {
+        "n_grains": int(n) + int(n_unresolved),
         "d_eq_mean_A": float(np.mean(d)) if n else float("nan"),
         "d_eq_std_A": float(np.std(d, ddof=1)) if n >= 2 else float("nan"),
         "d_eq_min_A": float(np.min(d)) if n else float("nan"),
@@ -267,17 +297,26 @@ def _size_section(d: np.ndarray) -> dict[str, object]:
         "lognormal_ks_statistic": fit["ks_statistic"],
         "lognormal_ks_p": fit["ks_p"],
     }
+    if n_unresolved:
+        sec["n_unresolved"] = int(n_unresolved)
+    return sec
 
 
-def _spread_section(psi: np.ndarray, estimator: str) -> dict[str, object]:
+def _spread_section(psi: np.ndarray, estimator: str,
+                    n_unresolved: int = 0) -> dict[str, object]:
+    """Sphericity section from the RESOLVED values *psi*; see
+    ``_size_section`` for *n_unresolved*."""
     n = len(psi)
-    return {
+    sec = {
         "estimator": estimator,
         "mean": float(np.mean(psi)) if n else float("nan"),
         "std": float(np.std(psi, ddof=1)) if n >= 2 else float("nan"),
         "min": float(np.min(psi)) if n else float("nan"),
         "max": float(np.max(psi)) if n else float("nan"),
     }
+    if n_unresolved:
+        sec["n_unresolved"] = int(n_unresolved)
+    return sec
 
 
 def _mdf_section(reports: list) -> dict[str, object]:
@@ -336,12 +375,18 @@ def compute_statistics(
     stats: dict[str, dict[str, object]] = {}
 
     # --- grain size (per phase when active) ---
-    d = equivalent_diameters(volumes)
-    stats["grain_size"] = _size_section(d)
+    # A grain with estimated volume <= 0 (thinner than a voxel) has no
+    # equivalent diameter: it is excluded and counted (n_unresolved).
+    res_v = ~(volumes <= 0.0)             # NaN is not 'unresolved'
+    d = equivalent_diameters(volumes[res_v])
+    stats["grain_size"] = _size_section(d, int(np.count_nonzero(~res_v)))
     if multiphase:
         assert phase_names is not None
         for p, name in enumerate(phase_names):
-            stats[f"grain_size:{name}"] = _size_section(d[phase_of == p])
+            sel = phase_of == p
+            stats[f"grain_size:{name}"] = _size_section(
+                equivalent_diameters(volumes[sel & res_v]),
+                int(np.count_nonzero(sel & ~res_v)))
 
     # --- sphericity ---
     if isinstance(tess, SingleCrystalTessellation):
@@ -366,12 +411,16 @@ def compute_statistics(
         surf = grain_surface_areas_voxel(voxel_grid, periodic)
         estimator = "voxel"
     psi = sphericity(volumes, surf)
-    stats["sphericity"] = _spread_section(psi, estimator)
+    res_psi = ~((volumes <= 0.0) | (surf <= 0.0))
+    stats["sphericity"] = _spread_section(
+        psi[res_psi], estimator, int(np.count_nonzero(~res_psi)))
     if multiphase:
         assert phase_names is not None
         for p, name in enumerate(phase_names):
+            sel = phase_of == p
             stats[f"sphericity:{name}"] = _spread_section(
-                psi[phase_of == p], estimator)
+                psi[sel & res_psi], estimator,
+                int(np.count_nonzero(sel & ~res_psi)))
 
     # --- topology: faces (= adjacent neighbors) per grain ---
     faces = np.array([r.n_neighbors for r in grain_reports], dtype=np.int64)

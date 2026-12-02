@@ -9,6 +9,7 @@ with strict (NaN-free) serialization; column-set constants.
 import csv
 import json
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -204,6 +205,111 @@ def test_compute_statistics_bicrystal_sections():
     assert stats["mdf"]["lagb_area_fraction"] == 0.0
     assert stats["gb_character"]["area_fraction_mixed"] == 1.0
     assert stats["topology"]["n_grains_with_1_faces"] == 2
+
+
+def _voxel_stats_inputs(present):
+    """Voxel-path inputs: 3 grains declared, labels use only *present*
+    (slabs along z); volumes are the voxel counts (0 for an absent grain)."""
+    lab = np.zeros((8, 8, 8), dtype=np.int32)
+    edges = np.linspace(0, 8, len(present) + 1).astype(int)
+    for k, g in enumerate(present):
+        lab[:, :, edges[k]:edges[k + 1]] = g
+    vg = VoxelGrid(lab, L40, (8, 8, 8), 3)
+    vox = float(np.prod(vg.h_vec))
+    volumes = np.bincount(lab.ravel(), minlength=3) * vox
+    return vg, volumes.astype(np.float64)
+
+
+def _call_voxel_stats(vg, volumes, **kw):
+    greps = [_Rep(n_neighbors=2) for _ in range(3)]
+    breps = [_Rep(area_A2=1600.0, misorientation_deg=10.0, character="tilt",
+                  csl_sigma="", phase_i="", phase_j="")]
+    return compute_statistics(object(), volumes, greps, breps, L40, PER,
+                              voxel_grid=vg, **kw)
+
+
+def test_sphericity_zero_volume_is_nan_without_warning():
+    """An unresolved grain (V = 0, A = 0 -> 0/0, or V = 0, A > 0) yields NaN
+    with no RuntimeWarning; resolved grains are unchanged."""
+    v = np.array([27.0, 0.0, 0.0, 8.0])
+    a = np.array([54.0, 0.0, 10.0, 24.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        psi = sphericity(v, a)
+    assert np.isnan(psi[1]) and np.isnan(psi[2])
+    np.testing.assert_array_equal(psi[[0, 3]],
+                                  sphericity(v[[0, 3]], a[[0, 3]]))
+
+
+def test_statistics_zero_volume_grain_excluded_and_counted(tmp_path):
+    """Grain 2 is absent from the voxel grid (V = A = 0, 3 declared grains):
+    no warning, finite size/sphericity sections over the 2 resolved grains,
+    an ``n_unresolved`` row of 1 in each, and the CSV carries the row."""
+    vg_all, vol_all = _voxel_stats_inputs([0, 1])      # 2 grains in labels
+    vol = vol_all.copy()
+    assert vol[2] == 0.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        st = _call_voxel_stats(vg_all, vol)
+    for sec in ("grain_size", "sphericity"):
+        assert st[sec]["n_unresolved"] == 1
+        assert all(np.isfinite(v) for k, v in st[sec].items()
+                   if k not in ("estimator", "n_unresolved", "n_grains",
+                                "lognormal_ks_statistic", "lognormal_ks_p"))
+    assert st["grain_size"]["n_grains"] == 3          # declared grains
+    assert st["grain_size"]["d_eq_min_A"] > 0.0       # no d = 0 entry
+    assert np.isfinite(st["grain_size"]["lognormal_mu_hat"])
+    d = equivalent_diameters(vol[:2])
+    assert st["grain_size"]["d_eq_mean_A"] == float(np.mean(d))
+    # S_V / L_V need no exclusion
+    assert np.isfinite(st["boundaries"]["S_V_per_A"])
+    assert np.isfinite(st["triple_junctions"]["L_V_per_A2"])
+    from grainsmith.io.publication import write_statistics_csv
+    out = tmp_path / "statistics.csv"
+    write_statistics_csv(st, out)
+    rows = _csv_rows(out)
+    assert _stat(rows, "grain_size", "n_unresolved") == "1"
+    assert _stat(rows, "sphericity", "n_unresolved") == "1"
+    assert np.isfinite(float(_stat(rows, "sphericity", "mean")))
+
+
+def test_statistics_zero_volume_per_phase_counts():
+    """Per-phase sections count their own unresolved grains."""
+    vg, vol = _voxel_stats_inputs([0, 1])
+    phase_of = np.array([0, 1, 1])                    # unresolved grain 2 in beta
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        st = _call_voxel_stats(vg, vol, phase_of=phase_of,
+                               phase_names=["alpha", "beta"])
+    assert "n_unresolved" not in st["grain_size:alpha"]
+    assert "n_unresolved" not in st["sphericity:alpha"]
+    assert st["grain_size:beta"]["n_unresolved"] == 1
+    assert st["sphericity:beta"]["n_unresolved"] == 1
+    assert st["grain_size:beta"]["n_grains"] == 2
+    assert np.isfinite(st["sphericity:beta"]["mean"])
+    assert st["grain_size"]["n_unresolved"] == 1
+
+
+def test_statistics_all_resolved_rows_unchanged():
+    """No unresolved grain: no ``n_unresolved`` row anywhere and every
+    value equals the pre-exclusion formulas bit for bit."""
+    vg, vol = _voxel_stats_inputs([0, 1, 2])
+    st = _call_voxel_stats(vg, vol)
+    assert all("n_unresolved" not in sec for sec in st.values())
+    assert list(st["grain_size"]) == [
+        "n_grains", "d_eq_mean_A", "d_eq_std_A", "d_eq_min_A", "d_eq_max_A",
+        "lognormal_mu_hat", "lognormal_sigma_hat", "lognormal_ks_statistic",
+        "lognormal_ks_p"]
+    assert list(st["sphericity"]) == ["estimator", "mean", "std", "min", "max"]
+    d = np.cbrt(6.0 * vol / np.pi)
+    surf = grain_surface_areas_voxel(vg, PER)
+    psi_legacy = np.pi ** (1.0 / 3.0) * np.cbrt((6.0 * vol) ** 2) / surf
+    np.testing.assert_array_equal(sphericity(vol, surf), psi_legacy)
+    assert st["grain_size"]["n_grains"] == 3
+    assert st["grain_size"]["d_eq_mean_A"] == float(np.mean(d))
+    assert st["grain_size"]["d_eq_std_A"] == float(np.std(d, ddof=1))
+    assert st["sphericity"]["mean"] == float(np.mean(psi_legacy))
+    assert st["sphericity"]["min"] == float(np.min(psi_legacy))
 
 
 def test_compute_statistics_roughness_section():

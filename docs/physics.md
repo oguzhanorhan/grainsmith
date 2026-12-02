@@ -626,6 +626,13 @@ relationships is planned future work.
   **√3** and triple-line length by the voxel staircase. The
   `estimator` field in `statistics.csv` records which was used; finer
   `analysis.voxel_grid` reduces the bias.
+- **Voxel volume of pieces thinner than a voxel.** The voxel volume of a grain is a count of voxel
+  centres, so a piece thinner than one voxel (a thin twin lamella of a few {111} layers, a tiny twin
+  piece; 18 Å voxels at a 360 Å box) can be assigned volume 0 in `grains.csv` although it owns atoms.
+  Such grains are *unresolved*: they are excluded from the grain-size and sphericity statistics (no
+  d = 0 entry, no 0/0) and counted in an `n_unresolved` row of those `statistics.csv` sections
+  (written only when non-zero). `grains.csv`, `boundaries.csv`, the atoms and the gates are not
+  affected; a finer `analysis.voxel_grid` reduces the number of unresolved grains.
 - **KS with fitted parameters.** The log-normal `lognormal_ks_p` uses the
   fitted μ̂, σ̂ and is therefore optimistic — the **Lilliefors** caveat
   [Lilliefors 1967].

@@ -66,7 +66,7 @@ convention (OVITO/ASE-readable).
 |---|---|
 | `grain_id` | 0-based grain index |
 | `seed_x/y/z` | seed coordinates (Å) |
-| `volume_A3`, `volume_fraction` | cell volume and its fraction of the box |
+| `volume_A3`, `volume_fraction` | cell volume and its fraction of the box (curved/voxel geometry: voxel-counted — a piece thinner than one voxel, e.g. a thin twin lamella, can read `0` although it owns atoms; see *Unresolved grains* below) |
 | `n_atoms` | atoms in the grain after overlap removal and dopant insertion |
 | `n_neighbors` | number of distinct neighbour grains |
 | `q_w/q_x/q_y/q_z` | orientation quaternion (scalar-first, unit) |
@@ -363,6 +363,10 @@ angles — directly comparable to an experimental EBSD map.
 - `grain_size`: `n_grains`, equivalent-diameter `d_eq_{mean,std,min,max}_A`,
   log-normal `lognormal_{mu,sigma}_hat`, and `lognormal_ks_{statistic,p}`.
 - `sphericity`: Wadell sphericity `{estimator, mean, std, min, max}`.
+- `n_unresolved` (a row of `grain_size` and `sphericity`, and of their per-phase sections, written
+  **only when non-zero**): the number of grains the voxel estimator could not resolve and that were
+  therefore left out of that section (see *Unresolved grains* below). `n_grains` is unchanged, so the
+  statistics are over `n_grains − n_unresolved` grains.
 - `topology`: faces-per-grain stats.
 - `boundaries`: `n_boundaries`, total GB area, surface density `S_V_per_A`.
 - `triple_junctions`: total TJ length and line density `L_V_per_A2`.
@@ -402,6 +406,17 @@ reports rather than silently corrects**:
   factor **√3** (axis-aligned voxel faces approximating a tilted plane) and triple
   lines by the voxel-edge staircase. The bias shrinks with finer
   `analysis.voxel_grid`. The `estimator` field says which applies.
+- **Unresolved grains (voxel volumes of thin pieces).** On curved/voxel geometry the volume of a grain
+  is its voxel count (`analysis.voxel_grid`, automatic voxel edge 18 Å at a 360 Å box). A piece thinner
+  than a voxel — typically a thin twin lamella of a few {111} layers (≈ 6 Å) or a tiny twin piece in a
+  sampled-engine `twins` run — can contain no voxel centre: its `volume_A3` in `grains.csv` is then `0`
+  (the number is the measurement and is left as it is; the piece still owns its atoms, `n_atoms`), and
+  its voxel surface area is `0` too. For such a grain d_eq and Ψ = π^(1/3)(6V)^(2/3)/A are undefined
+  (d = 0 would bias the mean/min and void the log-normal fit; Ψ is 0/0). Grains with an estimated
+  volume ≤ 0 are therefore excluded from `grain_size`, and grains with an estimated volume or surface
+  area ≤ 0 from `sphericity` (per phase likewise); each section reports the count as `n_unresolved`.
+  S_V and L_V divide by the total volume, to which such a grain contributes nothing, and are not
+  affected. Finer `analysis.voxel_grid` resolves thinner pieces.
 - **Log-normal KS p-value is optimistic.** `lognormal_ks_p` is computed with the
   *fitted* μ̂, σ̂, so it is anti-conservative (the Lilliefors caveat; Lilliefors
   1967). Treat it as a descriptive goodness indicator, not a hypothesis test at

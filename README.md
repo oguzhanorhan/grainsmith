@@ -246,7 +246,11 @@ These are stated up front to pre-empt surprises:
   carry a geometric bias — oblique boundary area is over-counted by up to
   **√3** — and are reported per section in `statistics.csv` (with an
   `estimator` tag) rather than silently corrected; flat, power/Laguerre and
-  single-crystal geometries use exact polyhedral values.
+  single-crystal geometries use exact polyhedral values. A voxel-counted volume
+  can also be `0` for a piece thinner than one voxel (a thin twin lamella): the
+  `volume_A3` of that grain in `grains.csv` reads `0`, and such grains are left
+  out of the grain-size and sphericity statistics and counted in an
+  `n_unresolved` row of those `statistics.csv` sections.
 - The GB-curvature estimator samples face interiors only, so the per-grain
   Gauss–Bonnet residual (gate G21) routinely exceeds one topological unit
   (4π) on curved runs, including near-flat ones. It is a warn-only fidelity
