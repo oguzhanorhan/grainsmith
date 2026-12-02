@@ -41,15 +41,16 @@ The `cu_hplus_L120_*` files are 1.4×10⁵ atoms, 3–15 s (`--jobs 10`), < 1 GB
 
 `resolved_config.yaml` of each delivered archive was compared key by key with the resolved form of the matching
 `cu_hplus_L360_*.yaml` at the code of this branch (`config.resolve.load_config` → `dump_resolved`). The
-only differing keys are:
+only differing keys are `output.directory`, `meta.title`, `meta.verbose` and `twins.capacity_eta`:
 
 | key | in the archive | in this file | reason |
 |---|---|---|---|
 | `output.directory` | campaign work directory (selfaff: `./out_selfaff`) | `./out_cu_hplus_L360_<family>` | output location |
 | `meta.title` | `H+ validation campaign` | `H+ production model, <family>, 360 A, seed 0, f3 = 0.4` | label text |
+| `meta.verbose` | `0` | `1` | console/log verbosity only: the archived MD-set models were generated with `verbose: 0` (WARNINGs only), these files use 1 like every other example (INFO progress lines). Atoms are identical; `config_sha256` in the output headers differs |
 | `twins.capacity_eta` | absent (five archives made with `hplus` 5216c03, which had no such key) | 0.515 (code default) | report-only pre-check constant; changes no model byte. The selfaff archive carries 0.515 and does not differ |
 
-All other keys (97–113 per family) are identical. The per-key table is in
+All other keys (96–112 per family) are identical. The archived MD-set models were generated with `meta.verbose: 0`; verbosity only affects logging (the atoms are identical) but changes `config_sha256` in the output headers. The per-key table is in
 `benchmarks/examples_r1/` (`resolved_config_diff_360.csv`). The 360 Å files were validated (`grainsmith
 validate`, G1/G2) but not generated here; the delivered archives remain the reference models. Version note:
 the five older archives were written by `hplus` 5216c03 (version string 1.2.0 in their headers); the three

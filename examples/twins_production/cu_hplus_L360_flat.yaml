@@ -21,8 +21,10 @@
 #   * Reproduction: the delivered model is 3 880 150 atoms, f3_coherent = 0.39968 (archive sha256
 #     6226c9a050ee6f627bc58e177ab11a2e1bc913d38d496491b782206dca117077).
 #     Its resolved_config.yaml equals the resolved form of THIS file except for output.directory,
-#     meta.title and twins.capacity_eta (a pre-check constant,
-#     report only: the archive predates the 0.515 default, this file resolves to 0.515)
+#     meta.title, meta.verbose and twins.capacity_eta (the archive was made with verbose 0, this
+#     file has 1: verbosity changes only the console/log INFO lines, not the atoms;
+#     capacity_eta is a pre-check constant, report only: the archive predates the 0.515
+#     default, this file resolves to 0.515)
 #   * atom_style molecular: the LAMMPS molecule id is the piece id (grains.csv grain_id + 1), so the
 #     twin lamellae can be selected in LAMMPS / OVITO by molecule id; xyz and gnuplot output are
 #     disabled to keep the output of a ~4e6-atom run small.
@@ -35,7 +37,7 @@
 
 meta:
   title: "H+ production model, flat, 360 A, seed 0, f3 = 0.4"
-  verbose: 0
+  verbose: 1
 
 seed:
   mode: fixed
