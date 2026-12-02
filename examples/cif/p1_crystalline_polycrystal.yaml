@@ -1,0 +1,82 @@
+# ===================== grainsmith run configuration =====================
+# SYNTHETIC low-symmetry crystal, true space group P1 (triclinic, 80 atoms/cell) — a polycrystal of a
+# genuine P1 CRYSTAL, declared with `phase_kind: crystalline`.
+#
+# THE STRUCTURE IS SYNTHETIC, not a real material: examples/assets/synthetic_P1_crystal_80.cif is
+# written by examples/assets/make_synthetic_p1_crystal.py (no random numbers): a 5x4x4 supercell of the
+# primitive FCC Cu cell (a = 3.615 A) -> a = 12.781 A, b = c = 10.225 A, alpha = beta = gamma = 60 deg,
+# with every atom displaced by a frozen two-wave modulation (peak 0.09 and 0.06 A).  No symmetry
+# operation survives (spglib: P1 for symprec 1e-5 .. 1e-2 A; the primitive cell keeps all 80 atoms),
+# the structure is periodic and long-range ordered, and the shortest pair is 2.4169 A.
+#
+# WHAT THIS TEACHES
+#   * Rule 30 and `crystal.phase_kind`.  A cell that spglib DETECTS as P1 and that holds more than
+#     constants.AMORPHOUS_P1_ATOMS_MIN (= 64) atoms is ambiguous: a melt-quenched glass cell is "P1" to
+#     spglib too (and used to pass every gate as a crystal).  grainsmith therefore refuses it unless the
+#     phase is declared.  Delete the `phase_kind:` line below and `validate` stops with the two explicit
+#     alternatives; `phase_kind: crystalline` states that this P1 cell IS a crystal, so the usual
+#     crystal pipeline runs (orientation, disorientation, d_nn overlap length).
+#     Counterpart: examples/amorphous/ declares `phase_kind: amorphous` for a glass cell.
+#   * The crystal-side consequences of a point group 1: there is no symmetry reduction at all, so
+#     the disorientation of two grains is the full (unreduced) rotation between them (see the mdf.csv
+#     reference curve) and no CSL is defined (`csl: false`; the CSL machinery is cubic-only).
+#   * Atom bookkeeping: every one of the 80 atoms is its own (general, 1a) Wyckoff position, so the
+#     loader's round-trip re-expands 80 sites; d_nn is the shortest pair of the cell
+#     (summary.csv, crystal section) and the overlap cutoff is 0.85 d_nn.
+#   * The simulation box stays an axis-aligned ORTHOGONAL cell; the triclinic crystal cell is
+#     rotated into it grain by grain (compare examples/cif/tini_cif_triclinic_single.yaml, which
+#     builds a TRICLINIC box from `box.cells`).
+#
+# HOW TO RUN   (about a few seconds)
+#   grainsmith validate examples/cif/p1_crystalline_polycrystal.yaml
+#   grainsmith generate examples/cif/p1_crystalline_polycrystal.yaml
+#   Regenerate the CIF with `python examples/assets/make_synthetic_p1_crystal.py`.
+
+meta:
+  title: "Synthetic P1 crystal (80 atoms/cell), 6 grains, phase_kind: crystalline"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 80
+
+box:
+  lengths: [60.0, 60.0, 60.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 6
+  min_seed_distance: auto
+  lloyd_iterations: 0
+
+crystal:
+  cif:
+    file: ../assets/synthetic_P1_crystal_80.cif   # resolved relative to this file
+  phase_kind: crystalline      # Rule 30: this detected-P1, 80-atom cell is a crystal, not a glass
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+analysis:
+  voxel_grid: auto
+  gb_character: true
+  csl: false                   # CSL is cubic-only; undefined for a triclinic P1 crystal
+  per_atom_margin: false
+
+output:
+  directory: ./out_p1_crystalline_polycrystal
+  lammps:
+    filename: polycrystal.data
+    atom_style: molecular
+  xyz:
+    enabled: false
+  gnuplot:
+    enabled: false

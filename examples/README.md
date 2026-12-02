@@ -35,13 +35,16 @@ for every worker count.
 The same pattern applies to every file below: `examples/<group>/<name>.yaml`.
 Each YAML carries its own `WHAT THIS TEACHES` header and a `HOW TO RUN` block
 with the exact commands. The sections below follow a recommended learning
-order — basics, then crystallography, CIF input, texture, grain geometry,
+order — basics, then crystallography, CIF input, texture, twins (and the
+`twins_production` MD set), amorphous, grain geometry,
 multiphase alloys, doping, self-affine boundaries, voxel import, the
 `advanced` tier (~10⁶ atoms, plus a 1500 Å `huge_*` sub-tier at ~10⁸),
 and finally the cluster-scale `hpc` group with its SLURM recipes. The
 rightmost table column is the rough atom count on a laptop. Everything
-finishes in seconds except the `advanced` tier, the `hpc` group, the three
-large self-affine files and `fcc_cu_curved_warp.yaml` (9.2×10⁶). Atom
+finishes in seconds except the `advanced` tier, the `hpc` group, the six 360 Å
+`cu_hplus_L360_*.yaml` files of `twins_production` (3.9×10⁶ atoms, minutes), the
+three large self-affine files, `fcc_cu_curved_warp.yaml` (9.2×10⁶) and
+`cu_hplus_capacity.yaml` (about a minute). Atom
 count is not the same as disk: `bicrystal_fixed_orient.yaml` runs in ~3 s
 at `--jobs 10` and still writes ~140 MB.
 
@@ -105,8 +108,10 @@ Space-group mechanics: settings, free Wyckoff parameters, non-cubic axes.
 ## cif
 
 Reading the crystal structure directly from a CIF file (ASE + spglib)
-instead of hand-entering `space_group` / `lattice` / `wyckoff_sites`. All
-five use the shipped Materials Project CIFs in `examples/assets/`.
+instead of hand-entering `space_group` / `lattice` / `wyckoff_sites`. Five
+use the shipped Materials Project CIFs in `examples/assets/`; the sixth,
+`p1_crystalline_polycrystal.yaml`, uses a SYNTHETIC P1 crystal written by
+`examples/assets/make_synthetic_p1_crystal.py`.
 
 | file | teaches | ~atoms |
 |---|---|---|
@@ -114,6 +119,7 @@ five use the shipped Materials Project CIFs in `examples/assets/`.
 | `ti2ni_cif_single_crystal.yaml` | `crystal.cif` on the single-crystal backend — Ti2Ni (Fd-3m, 96 atoms/cell, 3 Wyckoff orbits) read from `Ti2Ni.cif`, exactly 3×3×3 conventional cells (gate G14 near-zero commensurability misfit) | 2.6×10³ |
 | `tini3_cif_polycrystal.yaml` | `crystal.cif` declared-vs-detected mismatch — `TiNi3.cif` declares `P 1` (SG 1) but spglib detects the true P6_3/mmc (SG 194); grainsmith uses the detected group and only WARNs (see run.log) | 1.3×10⁴ |
 | `tini_cif_triclinic_single.yaml` | `box.cells` — TiNi (monoclinic, β=105.2296°) as a TRICLINIC single crystal, box vectors built as 6×5×4 exact multiples of the crystal's own cell (restricted-triclinic LAMMPS tilt, xz=−5.07 Å); gate G14 misfit EXACTLY 0 | 4.8×10² |
+| `p1_crystalline_polycrystal.yaml` | `crystal.phase_kind: crystalline` (Rule 30) on a SYNTHETIC 80-atom triclinic P1 crystal (`synthetic_P1_crystal_80.cif`: 5×4×4 primitive-FCC supercell with a frozen two-wave modulation; true space group P1 at every `symprec` 1e-5…1e-2 Å) — a detected-P1 cell of more than 64 atoms is refused unless it is declared a crystal (or a glass: `examples/amorphous`); point group 1, so no symmetry reduction of disorientations and no CSL (`csl: false`); box stays orthogonal. Not a real material | 1.7×10⁴ |
 | `tini3_cif_hexagonal_single.yaml` | `box.cells` on a hexagonal cell (γ=120°) — 5×5×3 exact multiples produce an XY tilt factor instead (xy=−12.63 Å, landing exactly on the LAMMPS `\|xy\|<=ax/2` bound for n1=n2 — the `reduce_triclinic_tilts` boundary case); gate G14 misfit EXACTLY 0 | 1.2×10³ |
 
 ## texture
@@ -144,6 +150,34 @@ rather than prose. All three run in 1.5–3 min on a laptop and pass every gate.
 | `cu_commensurate_bicrystal_s5_twins.yaml` | `kind: bicrystal` — Σ5 (310)[001] symmetric tilt bicrystal (two boundaries), lateral box = multiples of the CSL periods, deterministic grain-2 translation scan, internal periodic twin `families` (period 6 / thickness 3 layers per grain); no atom deleted across coherent planes. 3600 atoms generated, ~3.5×10³ after overlap removal; ~3 s | 3.5×10³ |
 | `cu_commensurate_bicrystal_s13.yaml` | `kind: bicrystal` — plain Σ13 (510)[001] bicrystal (`sigma: 13`); explicit `grain2_translation` as an alternative to the scan. 1560 generated, 1520 after overlap removal; ~1 s | 1.5×10³ |
 | `cu_commensurate_single_crystal_twins.yaml` | `kind: single_crystal` — 9×9×9 cubic cells with one periodic {111} twin family (`period_layers: 9`, `thickness_layers: 3`, the image period and mod-3 rule); 2916 atoms, nothing deleted; ~1 s | 2.9×10³ |
+| `cu_hplus_sigma9_trd_control.yaml` | the twin-depth and TRD controls of `cu_hplus_twins.yaml`: `f9_target: 0.08` (a SECOND target, the strict Σ9 area fraction, two-target acceptance in the (f3, f9) plane; needs `p_multi > 0`, `max_generation ≥ 2`), `max_generation: 3`, `p_multi: 0.7`, `twinned_fraction: 0.8` (only 8 of the 10 TRDs may carry twins); Σ27a/b are measured, never targeted — read them from `twins_report.md`; ~5 s | 1.4×10⁵ |
+| `cu_hplus_capacity.yaml` | `f3_target: capacity` — build the LARGEST coherent Σ3 fraction the constraints allow and have it reported (0.6435 here, against the pre-check `f3_max ≈ 1/(1 + x/η)` = 0.618 with `capacity_eta` 0.515 — warning aid only, never changes the model); stop reason `streak`, G31 reports the reached capacity; 222 pieces; about a minute | 1.4×10⁵ |
+
+## twins_production
+
+The six 360 Å H+ models of the large-scale MD set (`benchmarks/md_gpu/models/MODELS.md`) and one
+laptop-scale twin of each. All twelve files carry the same twins settings (10 TRDs, coherent Σ3
+`f3_target: 0.4`, `max_generation: 2`, `p_multi: 0.5`, median 6 layers, `m_min = s_min = 3`); only the
+boundary geometry differs: flat, power, warp, additive, aniso, selfaff. See
+[`twins_production/README.md`](twins_production/README.md) for the reproduction record and the diff against the
+delivered `resolved_config.yaml` of each archive. The `cu_hplus_L360_*` files are **heavy** (3.9×10⁶ atoms,
+1.5–2.8 GB of RAM; the runner asks before generating them, like `hpc`); the `cu_hplus_L120_*` files run in
+3–15 s.
+
+| file | teaches | ~atoms |
+|---|---|---|
+| `cu_hplus_L360_flat.yaml` | production model, plain Voronoi boundaries, exact convex-polytope twins engine; delivered model 3 880 150 atoms, f3 0.39968 | 3.9×10⁶ |
+| `cu_hplus_L360_power.yaml` | log-normal `size_distribution` (SDOT power diagram, σ_log 0.35), planar boundaries, polytope engine; delivered 3 884 988 atoms, f3 0.40038 | 3.9×10⁶ |
+| `cu_hplus_L360_warp.yaml` | `curved.method: warp` over a power base (amplitude 25 Å, correlation 120 Å), sampled twins engine (Crofton areas); delivered 3 884 418 atoms, f3 0.40010 | 3.9×10⁶ |
+| `cu_hplus_L360_additive.yaml` | `additive_weights` (Apollonius) boundaries, `weight_sigma` 8 Å, sampled engine; delivered 3 880 452 atoms, f3 0.40127 | 3.9×10⁶ |
+| `cu_hplus_L360_aniso.yaml` | `anisotropic` elongated grains, aspect ratio in [1, 2.5], sampled engine; delivered 3 873 768 atoms, f3 0.39988 | 3.9×10⁶ |
+| `cu_hplus_L360_selfaff.yaml` | `perturbed_distance` + `self_affine` (Hurst 0.8, 12–40 Å band, amplitude 3.6 Å), sampled engine; the slowest (about 11 min); delivered 3 865 292 atoms, f3 0.40107 | 3.9×10⁶ |
+| `cu_hplus_L120_flat.yaml` | the 120 Å laptop twin of `cu_hplus_L360_flat.yaml` — same family and twins settings, generated in seconds | 1.4×10⁵ |
+| `cu_hplus_L120_power.yaml` | laptop twin of the power model | 1.4×10⁵ |
+| `cu_hplus_L120_warp.yaml` | laptop twin of the warp model (warp amplitude 25 → 8 Å, correlation 120 → 40 Å) | 1.4×10⁵ |
+| `cu_hplus_L120_additive.yaml` | laptop twin of the additive model (`weight_sigma` 8 → 2.67 Å, forced by the G1 empty-cell guard) | 1.4×10⁵ |
+| `cu_hplus_L120_aniso.yaml` | laptop twin of the aniso model; **seed 1**, because seed 0 stops on the hard gate G28 at 120 Å | 1.4×10⁵ |
+| `cu_hplus_L120_selfaff.yaml` | laptop twin of the self-affine model (amplitude 3.6 → 1.2 Å, forced by the seed-containment guard); the slowest twin (~15 s) | 1.4×10⁵ |
 
 ## amorphous
 
@@ -154,6 +188,7 @@ See `examples/amorphous/README.md`; the glass is a synthetic model glass, not an
 | file | teaches | ~atoms |
 |---|---|---|
 | `cu_amorphous_nanocomposite.yaml` | `phase_kind: amorphous` next to a crystalline Cu phase (70/30 vol %) — random translated/rotated glass windows (`glass_shift_*`, `glass_q_*` in `grains.csv`), cutoff from the g(r) first peak (`d_ref`) and its provenance in `summary.csv`, boundary character `amorphous` / `interphase`, gates G33 (cutoff vs the glass' shortest pair), G34 (no artificial periodicity), G35 (g(r) of the output vs the input glass); the glass is generated by `make_synthetic_glass.py` | 3.7×10⁴ |
+| `cu_nanoglass_single_phase.yaml` | the SINGLE-PHASE case: `phase_kind: amorphous` on the plain `crystal:` block, all 100 grains glassy (a nanoglass without intergranular film) — no `phases:` list, no `mdf.csv` / `odf_mtex.txt`, glass keys in the `crystal` section of `summary.csv`; G33/G34/G35 with one length scale (cutoff 0.85 × r1 = 2.0995 Å); with 50 grains G34 refuses the run (grain 40.0 Å vs glass cell 32.84 Å); the same synthetic glass as the nanocomposite | 3.7×10⁴ |
 
 ## grain_geometry
 

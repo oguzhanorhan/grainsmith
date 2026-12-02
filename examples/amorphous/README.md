@@ -3,6 +3,12 @@
 `cu_amorphous_nanocomposite.yaml` builds an 80 × 80 × 80 Å cell of 100 grains, 70 vol % crystalline
 FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about 40 s, all gates green).
 
+`cu_nanoglass_single_phase.yaml` is the single-phase case: the same synthetic glass, the same 80 Å box and
+100 grains, but **every** grain amorphous (`phase_kind: amorphous` on the plain `crystal:` block, no `phases:`;
+3.7 × 10⁴ atoms, about a minute, 13/13 gates). A single-phase amorphous run writes no `mdf.csv` / `odf_mtex.txt`, and
+its glass keys are in the `crystal` section of `summary.csv`. Grain size is limited by G34 alone: with 50 grains
+the largest grain (40.0 Å) exceeds the 32.84 Å glass cell and the run stops.
+
 ## Why the amorphous mode is not "a crystal with P1 symmetry"
 
 grainsmith builds every grain as a rotated copy of a periodic cell. For a crystal that is the

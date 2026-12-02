@@ -1,0 +1,81 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu, coherent {111} Sigma3 lamellae built to CAPACITY: instead of a prescribed f3, ask for the
+# largest coherent area fraction the constraints allow, and have it reported.
+#
+# WHAT THIS TEACHES   (cu_hplus_twins.yaml hits a prescribed f3; this file asks "how much is possible?")
+#   * f3_target: capacity — the build keeps adding coherent lamellae (m_min = s_min = 3 stay in force)
+#     until no admissible split remains or the search stalls, and reports the reached fraction.  The
+#     stop reason is recorded: here `streak` (a run of consecutive rejected candidates; the other
+#     reasons are tolerance, creep, max_candidates, no_piece).  Capacity is limited by GEOMETRY: every
+#     piece must keep >= m_min = 3 cut-plane layers and every lamella a mirror separation s >= s_min = 3,
+#     so a small grain cannot hold arbitrarily many lamellae.
+#   * The capacity PRE-CHECK f3_max ~ 1/(1 + x/eta), x = S_V lambda_min (S_V = TRD boundary area per
+#     volume, lambda_min = m_min d111), eta = twins.capacity_eta (default 0.515, pooled fit of the
+#     production capacity builds).  It is printed in twins_report.md (and gate G31) as a WARNING aid
+#     only — it never changes a model — and it is an estimate: eta depends on box size and boundary
+#     family (docs/physics.md), so the reached capacity can lie above it.  Here x = 0.319 gives
+#     0.618; the build reaches 0.6435.
+#   * Because the final fraction is an OUTPUT, the gates of this run are the same as for a prescribed
+#     target (G27-G32, G30 identity, G28 registry) but G31 reports the reached capacity rather than a
+#     tolerance miss.  Compare the pieces: 222 here against ~38 for f3 = 0.4 at the same box.
+#   * Same seed -> bit-identical model; the capacity search draws from the `twins` stream only.
+#
+# HOW TO RUN   (about 1 min, 1.4e5 atoms; a capacity search is much slower than a prescribed f3)
+#   grainsmith validate examples/twins/cu_hplus_capacity.yaml
+#   grainsmith generate examples/twins/cu_hplus_capacity.yaml
+#   Read twins_report.md: the Targets table ("capacity" vs achieved f3), the capacity pre-check line,
+#   build_stop_reason in twins_report.csv, and the Sigma3^n composition of the boundary network.
+
+meta:
+  title: "FCC Cu, 10 TRDs, coherent Sigma3 lamellae built to capacity (f3_target: capacity)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 0
+
+box:
+  lengths: [120.0, 120.0, 120.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 10
+  min_seed_distance: auto
+  lloyd_iterations: 0
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella
+  f3_target: capacity        # the largest coherent fraction the constraints allow, reported
+  max_generation: 2
+  p_multi: 0.5
+  thickness: {median_layers: 6, sigma: 0.5}
+  m_min: 3
+  s_min: 3
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_hplus_capacity
+  lammps:
+    filename: cu_hplus_capacity.lmp
+    atom_style: atomic

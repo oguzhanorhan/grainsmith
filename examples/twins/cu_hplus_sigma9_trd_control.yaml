@@ -1,0 +1,88 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu with coherent {111} Sigma3 lamellae AND a Sigma9 target, with the TWIN-DEPTH and TRD controls
+# of the H+ generator switched on: a two-target build (f3, f9) on 10 twin-related domains (TRDs), only
+# 8 of which may carry twins.
+#
+# WHAT THIS TEACHES   (cu_hplus_twins.yaml shows the single-target f3 build; this file adds the controls)
+#   * f9_target — a SECOND target, the STRICT Sigma9 area fraction (exact CSL rotations, a boundary between
+#     two pieces whose relative rotation is a Sigma9).  f3 and f9 are met together to `tolerance`
+#     (two-target acceptance in the (f3, f9) plane).  Sigma9 arises where twin planes of DIFFERENT {111}
+#     variants cross: it needs p_multi > 0 and max_generation >= 2, f3 + f9 <= 1 (Rule 35), and it is
+#     coarse below f9 ~ 0.05 at N ~ 10 TRDs (docs/physics.md, `f9_target` in docs/config_reference.md).
+#   * max_generation: 3 / p_multi: 0.7 — the twin-of-twin depth G and the probability that a piece
+#     created on variant k is next cut by a DIFFERENT variant.  A deeper chain and a higher p_multi
+#     are the levers that yield Sigma9 and, one generation further, Sigma27a/b.  Sigma27 is MEASURED,
+#     never targeted: read it back from twins_report.md ("Strict Sigma3^n" line, S27a / S27b rows).
+#   * twinned_fraction: 0.8 — the TRD control: only a fraction phi of the TRDs may carry twins; with
+#     phi < 1 each eligible TRD receives one forced first lamella.  Here 8 of the 10 TRDs are twinned
+#     ("(8 TRDs twinned)" in the first line of twins_report.md) and 2 stay single crystals.
+#   * All of it is deterministic: every choice draws from the `twins` RNG stream, so the same seed
+#     gives a bit-identical model.  The geometry is a log-normal power diagram, so the exact
+#     convex-polytope twins engine runs (gate G27 closes areas to 1e-15).
+#
+# HOW TO RUN   (about 5 s, 1.4e5 atoms)
+#   grainsmith validate examples/twins/cu_hplus_sigma9_trd_control.yaml
+#   grainsmith generate examples/twins/cu_hplus_sigma9_trd_control.yaml
+#   Read twins_report.md first: the Targets table (f3 and f9, target vs achieved), the "Boundary
+#   network" shares (coherent_twin, S9, S27a, S27b, random), the TRDs-twinned count; then
+#   boundaries.csv (coherent, boundary_type, sigma_exact) and grains.csv (generation, twin_role).
+
+meta:
+  title: "FCC Cu, 10 TRDs (8 twinned), f3 = 0.40 + Sigma9 f9 = 0.08, max_generation 3"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 0
+
+box:
+  lengths: [120.0, 120.0, 120.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 10
+  min_seed_distance: auto
+  lloyd_iterations: 0
+  size_distribution:
+    type: lognormal
+    sigma_log: 0.35
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella
+  f3_target: 0.40
+  f9_target: 0.08            # strict Sigma9 area fraction; needs p_multi > 0, max_generation >= 2
+  tolerance: 0.002
+  max_generation: 3          # twin-of-twin depth (the default is 2)
+  p_multi: 0.7               # P(next cut uses a different {111} variant) -> Sigma9 / Sigma27 crossings
+  twinned_fraction: 0.8      # TRD control: 8 of the 10 TRDs may carry twins
+  thickness: {median_layers: 6, sigma: 0.5}
+  m_min: 3
+  s_min: 3
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_hplus_sigma9_trd_control
+  lammps:
+    filename: cu_hplus_sigma9_trd_control.lmp
+    atom_style: atomic
