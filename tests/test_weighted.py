@@ -478,3 +478,213 @@ def test_shell_bound_is_lower_bound_when_certified():
         m_lb[certified], exact_margin[certified], atol=1e-9,
         err_msg="certified m_lb should equal the exact margin exactly",
     )
+
+
+# ---------------------------------------------------------------------------
+# AnisotropicTessellation: grain_of / margin use the same periodic-image
+# diagram as owns() (metric minimum image, not the Euclidean one).
+#
+# owns(x, i) is the COMPACT home-cell mask of grain i (the replica argmin is
+# the unshifted replica of i), so the periodic grain of a point x is found by
+# lifting: x belongs to grain i iff some lift x + t*L (t in {-1,0,1}^3 on
+# periodic axes) is owned by i (cf. test_aniso_owns_tiles_torus).
+# ---------------------------------------------------------------------------
+
+def _owner_by_lifting(tess, pts):
+    """Grain of each point from owns() alone, over every periodic lift."""
+    shifts = [(sx, sy, sz)
+              for sx in ((-1.0, 0.0, 1.0) if tess._periodic[0] else (0.0,))
+              for sy in ((-1.0, 0.0, 1.0) if tess._periodic[1] else (0.0,))
+              for sz in ((-1.0, 0.0, 1.0) if tess._periodic[2] else (0.0,))]
+    owner = np.full(len(pts), -1, dtype=int)
+    count = np.zeros(len(pts), dtype=int)
+    for s in shifts:
+        lift = pts + np.array(s) * tess._L
+        for i in range(tess.n_grains):
+            m = tess.owns(lift, i)
+            owner[m] = i
+            count += m
+    assert np.all(count == 1), "owns() does not tile the torus on these points"
+    return owner
+
+
+def _old_euclid_min_image_grain(tess, pts):
+    """The pre-fix grain_of: metric distance to the Euclidean minimum image."""
+    d = tess._metric_dists(pts, tess._seeds, np.arange(tess.n_grains),
+                           min_image=True)
+    return np.argmin(d, axis=1)
+
+
+# (label, n_grains, box, aspect_ratio_range): strong anisotropy and a
+# non-cubic box included; 6 grains in 160 A and 10 in 360 A are the sizes of
+# the paper's anisotropic models.
+_AG_CASES = [
+    ("cubic_1_2p5", 6, (160.0, 160.0, 160.0), (1.0, 2.5)),
+    ("cubic_1_8", 6, (160.0, 160.0, 160.0), (1.0, 8.0)),
+    ("cubic_1_20", 8, (120.0, 120.0, 120.0), (1.0, 20.0)),
+    ("noncubic_1_8", 10, (100.0, 60.0, 200.0), (1.0, 8.0)),
+]
+
+
+@pytest.mark.parametrize("case", _AG_CASES, ids=[c[0] for c in _AG_CASES])
+def test_aniso_grain_of_equals_owns_random(case):
+    """grain_of == the grain owns() assigns, on random points in and
+    around the box, for strongly anisotropic metrics (periodic box)."""
+    _, n, Lg, aspect = case
+    Lg = np.array(Lg)
+    rng = _rng(11)
+    seeds = seed_grains(n, Lg, [True] * 3, rng)
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=aspect, rng=_rng(12),
+                                 connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(1500, 3)) * Lg
+    owner = _owner_by_lifting(at, pts)
+    np.testing.assert_array_equal(at.grain_of(pts), owner)
+    # points outside the home cell: grain_of is periodic-invariant
+    shifted = pts + np.array([1.0, -2.0, 3.0]) * Lg
+    np.testing.assert_array_equal(at.grain_of(shifted), owner)
+    # margin is positive exactly in the grain grain_of names
+    for i in range(n):
+        m = at.margin(pts, i)
+        assert np.all(np.isfinite(m))
+        assert np.all(m[owner == i] >= 0.0)
+        assert np.all(m[owner != i] <= 0.0)
+
+
+@pytest.mark.parametrize("box", [40.0, 25.0])
+def test_aniso_grain_of_equals_replica_argmin_small_box(box):
+    """In a box that is small against the grains' metric reach, lifted
+    owns() masks are no longer an exact tiling away from the home cell, so
+    the lifting check above does not apply; grain_of is still, by
+    construction, the argmin over the very replica set owns() uses."""
+    Lg = np.array([box] * 3)
+    rng = _rng(31)
+    seeds = seed_grains(2, Lg, [True] * 3, rng)
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=(1.0, 8.0), rng=_rng(32),
+                                 connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(3000, 3)) * Lg
+    ref = np.argmin(at._wdist_replicas(pts), axis=1) % at.n_grains
+    np.testing.assert_array_equal(at.grain_of(pts), ref)
+
+
+def test_aniso_grain_of_equals_owns_mixed_periodicity():
+    """Same agreement when one axis is free (slab): wrapping and the
+    replica set act on the periodic axes only."""
+    Lg = np.array([60.0, 60.0, 40.0])
+    per = [True, True, False]
+    rng = _rng(21)
+    seeds = seed_grains(6, Lg, per, rng)
+    at = AnisotropicTessellation(seeds, Lg, per, aspect_ratio_range=(1.0, 6.0),
+                                 rng=_rng(22), connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(1500, 3)) * Lg
+    np.testing.assert_array_equal(at.grain_of(pts), _owner_by_lifting(at, pts))
+
+
+def test_aniso_grain_of_old_euclidean_min_image_disagreed():
+    """Regression: with the Euclidean minimum image per seed (the code
+    before the fix), the elongated metric preferred another periodic image
+    of some seed for part of the box and grain_of named a grain that owns()
+    does not (6 grains, 160 A, aspect 1-2.5, as in the Fe anisotropic
+    example).  The current grain_of agrees on every one of the same points."""
+    Lg = np.array([160.0, 160.0, 160.0])
+    rng = np.random.default_rng(1)
+    seeds = rng.uniform(0, 1, (6, 3)) * Lg
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=(1.0, 2.5), rng=rng,
+                                 connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(8000, 3)) * Lg
+    owner = _owner_by_lifting(at, pts)
+    old = _old_euclid_min_image_grain(at, pts)
+    assert int((old != owner).sum()) > 0, "regression case no longer exercises the old defect"
+    assert np.array_equal(at.grain_of(pts), owner)
+    # and the old margin sign was wrong at those points: negative inside the owning grain
+    bad = np.flatnonzero(old != owner)
+    m_own = np.array([at.margin(pts[k:k + 1], owner[k])[0] for k in bad])
+    assert np.all(m_own >= 0.0)
+
+
+def test_aniso_home_dists_numba_equals_numpy_and_keeps_euclidean_bits():
+    """The pruned numba refinement and the unpruned numpy reference give
+    the same per-grain distances (to rounding) and the same grain; a
+    distance never exceeds the Euclidean-minimum-image one, and is bit-for-
+    bit that one wherever the Euclidean image is already the nearest."""
+    if not weighted_mod._HAVE_NUMBA:
+        pytest.skip("numba not installed")
+    Lg = np.array([100.0, 60.0, 200.0])
+    rng = _rng(41)
+    seeds = seed_grains(10, Lg, [True] * 3, rng)
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=(1.0, 8.0), rng=_rng(42),
+                                 connectivity_check=False)
+    pts = rng.uniform(-0.2, 1.2, size=(4000, 3)) * Lg
+    saved = weighted_mod._USE_NUMBA
+    try:
+        weighted_mod._USE_NUMBA = False
+        d_np = at._home_dists(pts, per_seed=True)
+        g_np = at.grain_of(pts)
+        weighted_mod._USE_NUMBA = True
+        d_nb = at._home_dists(pts, per_seed=True)
+        g_nb = at.grain_of(pts)
+        d_nb_g = at._home_dists(pts, per_seed=False)
+    finally:
+        weighted_mod._USE_NUMBA = saved
+    np.testing.assert_allclose(d_nb, d_np, rtol=1e-11, atol=0.0)
+    np.testing.assert_array_equal(g_nb, g_np)
+    # argmin-only mode: the winner's distance is exact, the rest bound it
+    rows = np.arange(len(pts))
+    np.testing.assert_allclose(d_nb_g[rows, g_nb], d_nb[rows, g_nb], rtol=1e-11)
+    assert np.all(d_nb_g >= d_nb * (1.0 - 1e-11))
+    d_old = at._metric_dists(pts, at._seeds, np.arange(at.n_grains), min_image=True)
+    assert np.all(d_nb <= d_old)
+    unchanged = d_nb == d_old
+    assert unchanged.mean() > 0.5          # most (point, grain) pairs keep the Euclidean image
+    assert (~unchanged).any()              # and the defect case is exercised
+
+
+def test_aniso_margin_numba_equals_numpy():
+    if not weighted_mod._HAVE_NUMBA:
+        pytest.skip("numba not installed")
+    Lg = np.array([160.0, 160.0, 160.0])
+    rng = _rng(51)
+    seeds = seed_grains(6, Lg, [True] * 3, rng)
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=(1.0, 2.5), rng=_rng(52),
+                                 connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(3000, 3)) * Lg
+    saved = weighted_mod._USE_NUMBA
+    try:
+        out = {}
+        for flag in (False, True):
+            weighted_mod._USE_NUMBA = flag
+            out[flag] = np.stack([at.margin(pts, i) for i in range(6)])
+    finally:
+        weighted_mod._USE_NUMBA = saved
+    np.testing.assert_allclose(out[True], out[False], rtol=0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("Lg,aspect", [
+    ((160.0, 160.0, 160.0), (1.0, 2.5)),
+    ((120.0, 120.0, 120.0), (1.0, 20.0)),
+    ((100.0, 60.0, 200.0), (1.0, 8.0)),
+])
+def test_aniso_27_replicas_contain_the_global_minimiser(Lg, aspect):
+    """The 27 images per seed that owns() and grain_of() use give the same
+    grain as 125 images (5x5x5) per seed, on random points of the home cell:
+    nothing beyond the first shell is ever nearer in the metric for boxes
+    in which the grains are resolved (see AnisotropicTessellation._home_dists
+    for the thin-box limit)."""
+    Lg = np.array(Lg)
+    rng = _rng(61)
+    n = 8
+    seeds = seed_grains(n, Lg, [True] * 3, rng)
+    at = AnisotropicTessellation(seeds, Lg, [True] * 3,
+                                 aspect_ratio_range=aspect, rng=_rng(62),
+                                 connectivity_check=False)
+    pts = rng.uniform(0.0, 1.0, size=(2500, 3)) * Lg
+    sh = np.array([(i, j, k) for i in range(-2, 3) for j in range(-2, 3)
+                   for k in range(-2, 3)], dtype=float) * Lg
+    reps = (at._seeds[None, :, :] + sh[:, None, :]).reshape(-1, 3)
+    ids = np.tile(np.arange(n), len(sh))
+    d = at._metric_dists(pts, reps, ids, min_image=False)
+    np.testing.assert_array_equal(at.grain_of(pts), ids[np.argmin(d, axis=1)])

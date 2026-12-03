@@ -71,9 +71,13 @@ unavailable, or if ``GRAINSMITH_NO_NUMBA`` is set, ``owns()`` falls back
 to the exact numpy path in ``_WeightedBase.owns()`` -- kept verbatim as
 the proven-correct reference implementation, so a numba-free environment
 is always covered. ``grain_of()`` and
-``margin()`` are UNCHANGED (numpy only): both need actual distance VALUES
-(not just an argmin identity), so the short-circuit here does not apply
-to them.
+``margin()`` of the additive backend are numpy only: both need actual
+distance VALUES (not just an argmin identity), so the short-circuit here
+does not apply to them.  The anisotropic backend's ``grain_of()`` /
+``margin()`` take the metric minimum image over the same replica set as
+``owns()`` (``AnisotropicTessellation._home_dists``); its numba kernel
+``_home_refine_aniso`` only prunes images that provably cannot be nearer
+(a Euclidean lower bound), and the numpy reference evaluates them all.
 
 Exactness has been validated against the numpy reference -- random point
 batteries, engineered tie cases, and a full replay of the Fig. 2
@@ -264,9 +268,65 @@ if _HAVE_NUMBA:
                         break
             out[r] = accept
         return out
+    @numba.njit(nogil=True, cache=True)
+    def _home_refine_aniso(Xw, reps, M, lam_min, d, per_seed, n_seeds):
+        """Metric minimum image for ``AnisotropicTessellation._home_dists``.
+
+        ``d`` (C, N) arrives holding, per point and grain, the distance to
+        the Euclidean-nearest image of the seed (the cheap upper bound) and
+        is lowered in place wherever another periodic image of that seed is
+        nearer in the grain's own metric.  ``reps`` (B*N, 3) are the
+        explicit replica seeds, block-major (replica k = block*N + grain),
+        the set ``owns`` takes its argmin over; ``Xw`` is wrapped into the
+        home cell.
+
+        Exact pruning, never an approximation: for the SPD metric
+        ``M = R^T diag(1/s^2) R`` the quadratic form of a displacement r
+        obeys ``r^T M r >= lam_min |r|^2`` with ``lam_min = 1/s_max^2``,
+        so an image whose Euclidean lower bound ``lam_min |r|^2`` already
+        exceeds the current bound squared cannot be nearer and is skipped
+        before the 3x3 form is evaluated.  The bound is the grain's own
+        current distance (``per_seed``: every column ends exact, as
+        ``margin`` needs) or the smallest distance over all grains (an
+        argmin, as ``grain_of`` needs: columns of grains that cannot win
+        keep their upper bound, which is >= their true distance and
+        > the winner's).  The 1e-9 slack on the bound only keeps the test
+        conservative against rounding; an image replaces the Euclidean
+        one only when it is nearer by more than a relative 1e-12, so the
+        bits of every distance that the Euclidean image already gives are
+        left as they were.
+        """
+        n_pts = Xw.shape[0]
+        n_rep = reps.shape[0]
+        n_blocks = n_rep // n_seeds
+        for r in range(n_pts):
+            best = d[r, 0]
+            for j in range(1, n_seeds):
+                if d[r, j] < best:
+                    best = d[r, j]
+            for j in range(n_seeds):
+                dj = d[r, j]
+                for b in range(n_blocks):
+                    k = b * n_seeds + j
+                    dx = Xw[r, 0] - reps[k, 0]
+                    dy = Xw[r, 1] - reps[k, 1]
+                    dz = Xw[r, 2] - reps[k, 2]
+                    bound = dj if per_seed else best
+                    if lam_min[j] * (dx * dx + dy * dy + dz * dz) > bound * bound * (1.0 + 1e-9):
+                        continue
+                    v0 = M[j, 0, 0] * dx + M[j, 0, 1] * dy + M[j, 0, 2] * dz
+                    v1 = M[j, 1, 0] * dx + M[j, 1, 1] * dy + M[j, 1, 2] * dz
+                    v2 = M[j, 2, 0] * dx + M[j, 2, 1] * dy + M[j, 2, 2] * dz
+                    dt = np.sqrt(v0 * dx + v1 * dy + v2 * dz)
+                    if dt < dj * (1.0 - 1e-12):
+                        dj = dt
+                        d[r, j] = dt
+                        if dt < best:
+                            best = dt
 else:  # pragma: no cover - environment without numba
     _owns_kernel_aniso = None
     _owns_kernel_additive = None
+    _home_refine_aniso = None
 
 
 def _build_scan_orders(
@@ -655,6 +715,9 @@ class AnisotropicTessellation(_WeightedBase):
         # Semi-axis scalings from the metric spectra: eig(M) = 1/s².
         eigs = np.array([np.linalg.eigvalsh(M) for M in self._M])  # (n, 3) asc
         s_max_i = 1.0 / np.sqrt(eigs[:, 0])       # largest semi-axis per grain
+        # smallest eigenvalue of M_j = 1/s_max^2: r^T M r >= lam_min |r|^2
+        # (exact lower bound used to prune images in _home_refine_aniso)
+        self._lam_min = np.ascontiguousarray(eigs[:, 0])
         s_min_global = float(np.min(1.0 / np.sqrt(eigs[:, 2])))
 
         flat_r = self._flat_radii()
@@ -692,9 +755,87 @@ class AnisotropicTessellation(_WeightedBase):
             d[:, j] = np.einsum('ni,ij,nj->n', dr, Mj, dr)
         return np.sqrt(d)
 
+    def _home_dists(self, X: np.ndarray, per_seed: bool) -> np.ndarray:
+        """(C, N) metric distance of every point to every grain, taken as
+        the minimum over that grain's periodic images — the same replica
+        set ``owns`` takes its argmin over.
+
+        Why not the Euclidean minimum image alone (what the additive
+        backend uses): there the generalised distance is the Euclidean one
+        shifted by a per-grain constant, so the Euclidean-nearest image is
+        the nearest in the metric too.  Here every grain has its own
+        quadratic form ``M_j = R_j^T diag(1/s^2) R_j`` (``s`` in
+        ``aspect_ratio_range``): for an elongated, rotated ellipsoid the
+        Euclidean-nearest image of the seed is not always the metric-
+        nearest one, so ``d_j`` was overestimated and ``grain_of`` /
+        ``margin`` (hence voxel labels, boundary areas, curvature and the
+        delete_shallower comparison) could name a different grain from the
+        one ``owns`` assigns the atom to.  A point belongs to the grain
+        whose image is nearest over *all* periodic images of all seeds,
+        each image in its own metric; the per-grain minimum over images
+        used here is that same argmin, grouped by grain.
+
+        Replica set and why it suffices: the point is wrapped into the
+        home cell (``grain_of`` stays periodic-invariant, as the old
+        minimum-image reduction was) and each grain contributes its
+        images ``c_j + t*L`` (t in {-1,0,1}^3 on periodic axes), exactly
+        ``_rep_seeds``, which ``_wdist_replicas`` and ``owns`` use.
+        ``grain_of`` and ``owns`` are therefore one diagram by
+        construction, for every metric and box.  That this finite set
+        contains the global minimiser (it equals the set of the 27 images
+        around the Euclidean minimum image, and 125 and 343 images give
+        the same grain): checked on random points for aspect ratios up to
+        1:20 in cubic and non-cubic boxes from 10 to 360 A and down to
+        1 grain; tests/test_weighted.py pins the 125-image comparison.  It
+        fails only in a box thinner than one elongated grain (an edge of
+        20-30 A beside 300-600 A edges), where ``owns`` itself is not
+        exhaustive and defines the diagram.  Exact ties go to the lowest
+        grain id.
+
+        Cost: the Euclidean minimum image is evaluated first, exactly as
+        before (same operations, so a distance for which it is already
+        the nearest image keeps its bits); the other images are then
+        tried only where their Euclidean lower bound ``|r|/s_max`` still
+        allows them to be nearer (``_home_refine_aniso``).  With
+        ``per_seed=True`` every column is exact (``margin``); with
+        ``False`` only the winning grain's column is guaranteed exact
+        (``grain_of`` is an argmin).
+        """
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        d = self._metric_dists(X, self._seeds, np.arange(self._n), min_image=True)
+        Xw = X.copy()
+        for ax in range(3):
+            if self._periodic[ax]:
+                Xw[:, ax] -= np.floor(Xw[:, ax] / self._L[ax]) * self._L[ax]
+                # rounding can leave a value of exactly L (e.g. -1e-17)
+                Xw[Xw[:, ax] >= self._L[ax], ax] = 0.0
+        n = self._n
+        if _USE_NUMBA and _home_refine_aniso is not None:
+            _home_refine_aniso(Xw, self._rep_seeds, self._M_stack, self._lam_min,
+                               d, per_seed, n)
+            return d
+        # numpy reference: every image of every seed (27 per grain)
+        n_blocks = len(self._rep_seeds) // n
+        reps = self._rep_seeds.reshape(n_blocks, n, 3)
+        for j in range(n):
+            dr = Xw[:, None, :] - reps[None, :, j, :]              # (C, B, 3)
+            q = np.einsum('cbi,ij,cbj->cb', dr, self._M[j], dr)
+            dt = np.sqrt(q.min(axis=1))
+            better = dt < d[:, j] * (1.0 - 1e-12)
+            d[better, j] = dt[better]
+        return d
+
     def _wdist_home(self, X: np.ndarray) -> np.ndarray:
-        ids = np.arange(self._n)
-        return self._metric_dists(X, self._seeds, ids, min_image=True)
+        return self._home_dists(X, per_seed=True)
+
+    def grain_of(self, X: np.ndarray) -> np.ndarray:
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        result = np.empty(len(X), dtype=np.int32)
+        for start in range(0, len(X), _CHUNK):
+            d = self._home_dists(X[start:start + _CHUNK], per_seed=False)
+            # np.argmin takes the first minimum -> lowest grain id on ties
+            result[start:start + _CHUNK] = np.argmin(d, axis=1).astype(np.int32)
+        return result
 
     def _wdist_replicas(self, X: np.ndarray) -> np.ndarray:
         n_blocks = len(self._rep_seeds) // self._n
