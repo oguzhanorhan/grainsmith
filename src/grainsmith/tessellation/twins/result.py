@@ -14,6 +14,7 @@ import numpy as np
 
 from grainsmith.orientation.quaternion import matrix_to_quat
 from grainsmith.tessellation.twins import crystallography as xtal
+from grainsmith.tessellation.twins import ids as twin_ids
 from grainsmith.tessellation.twins.engine import TwinEngine
 
 VARIANT_HKL = ("111", "-111", "1-11", "11-1")
@@ -46,10 +47,27 @@ class TwinResult:
     tess: object = None                # TwinFlatTessellation / sampled equivalent
     engine: object = None              # kept for diagnostics (not serialised)
     old_to_new: dict = field(default_factory=dict)
+    twin_index: np.ndarray | None = None  # (M,) k: 0 = parent orientation, 1.. = twin pieces
+    parent_dis_deg: np.ndarray | None = None  # (M,) disorientation from the parent (deg)
 
     @property
     def n_pieces(self) -> int:
         return len(self.trd_of)
+
+    @property
+    def parent_number(self) -> np.ndarray:
+        """(M,) 1-based parent grain number P = parent_envelope_id + 1."""
+        return self.trd_of + 1
+
+    @property
+    def molecule_id(self) -> np.ndarray:
+        """(M,) one-integer twin code ``P * TWIN_ID_BASE + k`` (LAMMPS molecule id of a twin run)."""
+        return twin_ids.encode(self.parent_number, self.twin_index)
+
+    @property
+    def grain_twin(self) -> list[str]:
+        """(M,) label strings ``"P_k"``."""
+        return twin_ids.labels(self.parent_number, self.twin_index)
 
 
 def contact_table(eng: TwinEngine, old_to_new: dict) -> dict:
@@ -144,4 +162,9 @@ def finalize(eng: TwinEngine, quats_parent: np.ndarray, report: dict | None = No
         lamella_layers=lam, mirror_sep=sep, volume=np.array([p.vol for p in pcs]),
         contacts=contact_table(eng, old_to_new), splits=splits,
         report=dict(report or {}), engine=eng, old_to_new=old_to_new)
+    # per-atom twin identification: k = 0 iff the piece lattice equals the parent TRD's
+    trd = res.trd_of
+    res.parent_dis_deg = twin_ids.parent_disorientation_deg(res.R, np.asarray(eng.R_parent)[trd])
+    res.twin_index = twin_ids.assign_twin_index(trd, res.parent_dis_deg)
+    twin_ids.check_capacity(trd, res.twin_index)
     return res

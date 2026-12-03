@@ -25,9 +25,10 @@
 #     file has 1: verbosity changes only the console/log INFO lines, not the atoms;
 #     capacity_eta is a pre-check constant, report only: the archive predates the 0.515
 #     default, this file resolves to 0.515)
-#   * atom_style molecular: the LAMMPS molecule id is the piece id (grains.csv grain_id + 1), so the
-#     twin lamellae can be selected in LAMMPS / OVITO by molecule id; xyz and gnuplot output are
-#     disabled to keep the output of a ~4e6-atom run small.
+#   * atom_style molecular: the LAMMPS molecule id is the twin code parent grain number * 1000 +
+#     twin index (twin index 0 = parent orientation; grains.csv molecule_id), so the parent and
+#     its twin lamellae can be selected in LAMMPS / OVITO by molecule id; xyz and gnuplot output
+#     are disabled to keep the output of a ~4e6-atom run small.
 #
 # HOW TO RUN
 #   grainsmith validate examples/twins_production/cu_hplus_L360_flat.yaml     # seconds, schema + crystal

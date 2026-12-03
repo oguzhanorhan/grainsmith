@@ -363,13 +363,20 @@ rest are fixed.</p>
 <h2 id="atomistic-models">Atomistic models</h2>
 <p><strong><code>polycrystal.data</code></strong> — LAMMPS data file. <code>atom_style: atomic</code> → <code>id type x y z</code>;
 <code>atom_style: molecular</code> → <code>id mol type x y z</code> with <code>mol = grain_id + 1</code> (so OVITO
-can colour by molecule = grain). A <code>Masses</code> section is written (from
+can colour by molecule = grain); in a <strong>twin run</strong> (<code>twins:</code>) the molecule id is the
+twin code <code>mol = parent grain number × 1000 + twin index</code> instead (see <em>Per-atom twin
+identification</em> below; the data-file header comment states which convention applies).
+A <code>Masses</code> section is written (from
 <code>output.lammps.masses</code> or <code>constants.ATOMIC_MASSES</code>). Gate <strong>G10</strong> re-parses this
 file to guarantee round-trip integrity.</p>
 <p><strong><code>polycrystal.extxyz</code></strong> — extended XYZ. Per-atom columns: <code>species x y z grain</code>
 (+ <code>gb_margin</code> when <code>analysis.per_atom_margin: true</code> — signed distance to the
 nearest GB in Å). The header <code>Lattice</code>/<code>Properties</code> line follows the extxyz
-convention (OVITO/ASE-readable).</p>
+convention (OVITO/ASE-readable). In a twin run (<code>twins:</code>) the columns <code>parent_grain</code>
+(integer), <code>twin_id</code> (integer) and <code>grain_twin</code> (string, <code>Properties=…:grain_twin:S:1</code>)
+are appended after <code>grain</code> / <code>gb_margin</code>; <code>grain</code> keeps its meaning (the piece id). ASE reads
+all three; OVITO 3.15.5 reads the integer columns (<code>parent_grain</code>, <code>twin_id</code>) and skips the
+string column <code>grain_twin</code> with a warning, so select by <code>parent_grain</code> / <code>twin_id</code> there.</p>
 <h2 id="reports">Reports</h2>
 <p><strong><code>grains.csv</code></strong> — one row per grain:</p>
 <table>
@@ -543,8 +550,30 @@ exactly the columns above). <code>grains.csv</code> gains, after the standard co
 <td><code>mirror_separation</code></td>
 <td>mirror-layer separation s of that lamella, else -1</td>
 </tr>
+<tr>
+<td><code>twin_id</code></td>
+<td>twin index k of the piece within its parent: 0 = the piece has the <strong>parent orientation</strong> (disorientation from the parent TRD, modulo the cubic point group, below 1e-6°; decided on the orientation, not on <code>twin_role</code>, so <code>root</code>, generation-0 <code>near</code>/<code>far</code> and a piece reflected twice through the same family all have 0), 1, 2, … = the twin-orientation pieces of that parent in ascending piece id</td>
+</tr>
+<tr>
+<td><code>molecule_id</code></td>
+<td>the per-atom code of the piece = <code>(parent_envelope_id + 1) × 1000 + twin_id</code> (the LAMMPS molecule id of a twin run)</td>
+</tr>
+<tr>
+<td><code>grain_twin</code></td>
+<td>the same code as the label <code>"P_k"</code> (P = <code>parent_envelope_id + 1</code>, k = <code>twin_id</code>), e.g. <code>1_2</code> ↔ molecule id 1002</td>
+</tr>
 </tbody>
 </table>
+<p><strong>Per-atom twin identification.</strong> In a twin run every twin piece is its own grain
+(<code>grain_id</code> = piece id), so the parent / twin relation is carried by one integer, the molecule
+id (LAMMPS molecule ids are integers): <code>molecule id = P × TWIN_ID_BASE + k</code> with
+<code>TWIN_ID_BASE = 1000</code> (<code>constants.py</code>), P = parent grain number (1-based, <code>parent_envelope_id + 1</code>)
+and k = <code>twin_id</code>. All parent-orientation pieces of parent 1 therefore share molecule 1000, its
+twin pieces are 1001, 1002, …; decode with <code>divmod(code, 1000)</code>. A parent that would need
+k ≥ 1000 is a hard error. In <code>twins.mode: commensurate</code>, P is the number of the slab of the
+construction as reported in <code>parent_envelope_id</code> (<code>single_crystal</code> and <code>film</code>: one slab, P = 1,
+the parent-orientation domains are k = 0 and the mirrored domains k = 1, 2, …; <code>bicrystal</code>: the
+two grains, P = 1, 2). A run without <code>twins:</code> is unchanged (<code>mol = grain_id + 1</code>, no extra columns).</p>
 <p>For a twin piece <code>seed_x/y/z</code> is its <strong>lattice origin</strong> c (atom = c + R·lattice),
 not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.
 <code>boundaries.csv</code> gains: <code>coherent</code> (every contact of the pair is a coherent

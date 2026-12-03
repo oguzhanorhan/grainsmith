@@ -368,7 +368,12 @@ budgets instead of wall-clock caps, Crofton line design, …) is explicit and ov
 the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
 to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
 addition (RSA)"). Read <code>twins_report.md</code> first; <code>boundaries.csv</code> carries the <code>coherent</code>,
-<code>boundary_type</code> and <code>sigma_exact</code> columns. Scope in v1: monatomic FCC, orthogonal fully
+<code>boundary_type</code> and <code>sigma_exact</code> columns. Every twin piece is its own grain; to tell parent
+and twin pieces apart per atom, the LAMMPS molecule id of a twin run is <code>parent grain number ×
+1000 + twin index</code> (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
+pieces of that parent; the extxyz file has the columns <code>parent_grain</code>, <code>twin_id</code>, <code>grain_twin</code>
+(<code>"P_k"</code>) and <code>grains.csv</code> the columns <code>twin_id</code>, <code>molecule_id</code>, <code>grain_twin</code>; see
+<code>docs/outputs.md</code>). Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/<code>mdf_target</code>/<code>voxel_import</code>.</p>
 <h3 id="commensurate-models-single-crystals-nanotwinned-films-csl-bicrystals-twinsmode-commensurate">Commensurate models: single crystals, nanotwinned films, CSL bicrystals (<code>twins.mode: commensurate</code>)</h3>
 <p>A random-orientation crystal never fits a periodic box (the <em>self-join</em> defect, G32). For interface

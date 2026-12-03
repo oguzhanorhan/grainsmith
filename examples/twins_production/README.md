@@ -78,5 +78,5 @@ them at 150 Å).
 ## What to read
 
 `twins_report.md` (targets, stop reason, Σ3ⁿ composition, gate re-measurements), `summary.csv` (gates G1–G32),
-`grains.csv` (`parent_envelope_id`, `generation`, `twin_role`; the LAMMPS molecule id is `grain_id + 1`),
+`grains.csv` (`parent_envelope_id`, `generation`, `twin_role`; the LAMMPS molecule id is `parent grain number × 1000 + twin index` (twin index 0 = parent orientation); `grains.csv` has `twin_id`, `molecule_id` and `grain_twin`; `polycrystal.extxyz` has `parent_grain`, `twin_id`, `grain_twin`),
 `twins_contacts.csv` and the `coherent` / `boundary_type` / `sigma_exact` columns of `boundaries.csv`.

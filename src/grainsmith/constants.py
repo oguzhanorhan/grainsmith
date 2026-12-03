@@ -1096,3 +1096,28 @@ has median 0.123 / 0.087 / 0.059 / 0.038 / 0.019 and 99th percentile 0.215 /
 n = 1000).  0.25 lies above the 99th percentile for every n >=
 AMORPHOUS_GR_DIAG_MIN_CENTRES, so a warning means the output is not a sample of
 the input glass (a construction fault, or a boundary-shell artefact), not noise."""
+
+
+# --- per-atom twin identification (twins: runs only) -------------------------------------
+TWIN_ID_BASE: int = 1000
+"""Radix of the one-integer twin code of a twin run.  A LAMMPS molecule id must be a single
+integer, so the pair (parent grain number P, twin index k) is packed as ``P * TWIN_ID_BASE + k``
+(P = ``parent_envelope_id + 1``, 1-based; k = 0 for every piece with the parent's lattice
+orientation, k = 1, 2, ... for the twin-orientation pieces of that parent in ascending piece id).
+The code is decoded by ``divmod(code, TWIN_ID_BASE)``; the label string is ``"P_k"`` (1_2 <->
+molecule id 1002).  A parent that would need k >= TWIN_ID_BASE is a hard error (the code would
+collide with the next parent's).  Twin-free runs keep ``molecule id = grain id + 1``."""
+
+TWIN_PARENT_ORIENTATION_TOL_DEG: float = 1.0e-6
+"""A twin piece has the PARENT orientation (twin index 0) iff its lattice orientation is equal
+to the parent's up to the point group of the crystal: disorientation (minimum rotation angle
+over the 24 proper cubic symmetry operations) below this tolerance.  The orientation, not the
+role label (near / far / twin) decides: a piece reflected twice through the same family has the
+parent's lattice again and gets k = 0.  Same value as the strict-CSL tolerance of the twin
+engine (twins/crystallography.STRICT_DEG); exact copies of the parent rotation have a
+disorientation of ~1e-14 deg, the nearest distinct orientation of the twin engine (a Sigma9, 38.94 deg;
+a Sigma3 twin is 60 deg) is more than 1e7 times the tolerance away (example runs: max 3.9e-14 deg for
+k = 0, min 38.9424 deg for k > 0)."""
+
+MOLECULE_ID_MAX: int = 2**31 - 1
+"""LAMMPS molecule ids are 32-bit signed integers by default (``-DLAMMPS_SMALLBIG``)."""

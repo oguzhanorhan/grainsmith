@@ -76,6 +76,17 @@ def _commensurate_orientation_text(twin_res) -> str:
             "and quaternions are recorded in resolved_config.yaml (twins.commensurate.resolved).")
 
 
+def _twin_ids_text() -> str:
+    """METHODS sentence of the per-atom twin identification (twin runs only)."""
+    from grainsmith.constants import TWIN_ID_BASE
+
+    return (f" In the atom files every twin piece is its own grain (extxyz grain = piece id); the "
+            f"LAMMPS molecule id of a twin run is the parent grain number × {TWIN_ID_BASE} + the "
+            "twin index (twin index 0 = parent orientation, 1, 2, … = the twin-orientation pieces "
+            "of that parent in ascending piece id; the extxyz columns parent_grain, twin_id and "
+            "grain_twin and the grains.csv column molecule_id give the same code).")
+
+
 def _commensurate_twins_text(config, twin_res) -> str:
     """METHODS paragraph of the twin planes of a commensurate run."""
     tw = config.twins
@@ -104,7 +115,7 @@ def _commensurate_twins_text(config, twin_res) -> str:
             f"{r['identity_contacts']['perfect']} same-orientation contacts are perfect continuations "
             f"({r['identity_contacts']['inherited']} inherited, {r['identity_contacts']['new_misfit']} "
             "new-misfit). Gates G27–G32 report these quantities (G30 and G32 are hard in this mode); the "
-            "same seed reproduces the model bit-for-bit.")
+            "same seed reproduces the model bit-for-bit." + _twin_ids_text())
 
 
 def _amorphous_phase_text(label: str, g) -> str:
@@ -599,7 +610,7 @@ def build_methods_md(
             f"layer separation was {r['min_mirror_separation']}, and the self-join "
             f"diagnostic of the untwinned tessellation was '{r['selfjoin_level']}'. "
             f"Gates G27–G32 report these quantities; the same seed reproduces the model "
-            f"bit-for-bit.")
+            f"bit-for-bit." + _twin_ids_text())
 
     # --- doping ---
     if config.doping is not None:

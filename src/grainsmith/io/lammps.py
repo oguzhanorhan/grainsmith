@@ -5,7 +5,9 @@ Conventions (§8.1):
 - Bounds: periodic axes ``0.0 .. L``; free axes ``0.0 .. L + vacuum`` with
   atoms shifted by ``+vacuum/2``.
 - ``atom_style atomic``: ``id type x y z``; ``molecular``:
-  ``id mol type x y z`` with ``mol = grain_id + 1`` (1-based, OVITO-friendly).
+  ``id mol type x y z`` with ``mol = grain_id + 1`` (1-based, OVITO-friendly).  In a twin run
+  (``twins:``) the pipeline passes ``mol_of_grain`` and ``mol = parent*TWIN_ID_BASE + twin
+  index`` instead (twins/ids.py); without it the output is unchanged.
 - Coordinates wrapped to [0, L) on periodic axes at write time (§1 — atom
   storage stays unwrapped).
 - Atom ids contiguous 1..N in the order of the input block (the pipeline
@@ -21,7 +23,7 @@ import numpy as np
 
 from grainsmith.atoms.fill import AtomBlock
 from grainsmith.atoms.overlap import _wrap_positions, _wrap_positions_general
-from grainsmith.constants import ATOMIC_MASSES, TRICLINIC_TILT_BOUND_TOL
+from grainsmith.constants import ATOMIC_MASSES, TRICLINIC_TILT_BOUND_TOL, TWIN_ID_BASE
 from grainsmith.errors import ConfigError
 from grainsmith.io.common import (
     WRITE_CHUNK,
@@ -70,8 +72,12 @@ def _format_lammps_chunk(
     L: np.ndarray,
     vacuum: float,
     cell_matrix: np.ndarray | None = None,
+    mol_chunk: np.ndarray | None = None,
 ) -> str:
     """Format the LAMMPS Atoms rows for atoms ``[a, a+len(chunk))``.
+
+    *mol_chunk* (twin runs), when given, is the molecule id of every atom of the chunk (the
+    twin code ``parent*TWIN_ID_BASE + twin index``); ``None`` writes ``grain + 1``.
 
     Byte-identical to the per-row serial loop: ``_wrap_positions`` is applied
     to the chunk (elementwise, so a slice of the wrap equals the wrap of the
@@ -95,9 +101,11 @@ def _format_lammps_chunk(
     types = [type_map[sp] for sp in species_chunk]
     out: list[str] = []
     if atom_style == "molecular":
+        mol = (np.asarray(grain_chunk, dtype=np.int64) + 1 if mol_chunk is None
+               else np.asarray(mol_chunk, dtype=np.int64))
         for j in range(len(pos_chunk)):
             k = a + j
-            out.append(f"{k + 1} {int(grain_chunk[j]) + 1} {types[j]} "
+            out.append(f"{k + 1} {int(mol[j])} {types[j]} "
                        f"{fmt(w[j, 0])} {fmt(w[j, 1])} {fmt(w[j, 2])}")
     else:
         for j in range(len(pos_chunk)):
@@ -119,19 +127,21 @@ def _init_lammps_worker(ctx: dict) -> None:
 
 def _lammps_chunk_worker(a: int, pos_chunk: np.ndarray,
                          species_chunk: np.ndarray,
-                         grain_chunk: np.ndarray) -> str:
+                         grain_chunk: np.ndarray,
+                         mol_chunk: np.ndarray | None = None) -> str:
     c = _LAMMPS_CTX
     assert c is not None  # initializer ran before any task
     return _format_lammps_chunk(
         a, pos_chunk, species_chunk, grain_chunk, c["type_map"],
         c["atom_style"], c["periodic"], c["L"], c["vacuum"],
-        cell_matrix=c.get("cell_matrix"))
+        cell_matrix=c.get("cell_matrix"), mol_chunk=mol_chunk)
 
 
 def _stream_lammps_atoms(fh, atoms: AtomBlock, periodic: list[bool],
                          L: np.ndarray, vacuum: float,
                          type_map: dict[str, int], atom_style: str,
-                         jobs: int, cell_matrix: np.ndarray | None = None) -> None:
+                         jobs: int, cell_matrix: np.ndarray | None = None,
+                         mol_of_grain: np.ndarray | None = None) -> None:
     """Write the Atoms section in row-chunks: serial streaming for
     ``jobs<=1`` / small files, else a bounded sliding window of worker
     processes formatting chunks in parallel and written in order."""
@@ -140,10 +150,14 @@ def _stream_lammps_atoms(fh, atoms: AtomBlock, periodic: list[bool],
         return
     pos, species, grain = atoms.pos, atoms.species, atoms.grain
 
+    def mol_of(a: int, b: int) -> np.ndarray | None:
+        return None if mol_of_grain is None else mol_of_grain[grain[a:b]]
+
     def serial(a: int, b: int) -> str:
         return _format_lammps_chunk(a, pos[a:b], species[a:b], grain[a:b],
                                     type_map, atom_style, periodic, L, vacuum,
-                                    cell_matrix=cell_matrix)
+                                    cell_matrix=cell_matrix,
+                                    mol_chunk=mol_of(a, b))
 
     nchunks = (n + WRITE_CHUNK - 1) // WRITE_CHUNK
     if jobs <= 1 or nchunks <= 1:
@@ -163,7 +177,7 @@ def _stream_lammps_atoms(fh, atoms: AtomBlock, periodic: list[bool],
     ) as pool:
         def submit(a: int, b: int):
             return pool.submit(_lammps_chunk_worker, a, pos[a:b],
-                               species[a:b], grain[a:b])
+                               species[a:b], grain[a:b], mol_of(a, b))
         drain_in_order(fh, n, WRITE_CHUNK, max(2 * jobs, 2), submit)
 
 
@@ -178,6 +192,7 @@ def write_lammps(
     masses: dict[str, float] | None = None,
     jobs: int = 1,
     cell_matrix: np.ndarray | None = None,
+    mol_of_grain: np.ndarray | None = None,
 ) -> dict[str, int]:
     """Write a LAMMPS data file (§8.1).  Returns the species → type map.
 
@@ -186,6 +201,10 @@ def write_lammps(
 
     Parameters
     ----------
+    mol_of_grain : (n_grains,) int, optional
+        Twin runs (``twins:``): molecule id of every grain / piece, the twin code
+        ``parent*TWIN_ID_BASE + twin index`` (``TwinResult.molecule_id``).  ``None``
+        (every other run) writes ``mol = grain_id + 1`` and the unchanged header comment.
     cell_matrix : (3,3), optional
         Restricted-triclinic box matrix (columns = box vectors; already
         LAMMPS-tilt-reduced — see ``crystal.cell.reduce_triclinic_tilts``)
@@ -245,7 +264,11 @@ def write_lammps(
         fh.write(f"# units metal; {box_desc}; "
                  f"atom_style {atom_style}")
         if atom_style == "molecular":
-            fh.write(" (molecule id = grain id, 1-based)")
+            if mol_of_grain is None:
+                fh.write(" (molecule id = grain id, 1-based)")
+            else:
+                fh.write(f" (twin run: molecule id = parent grain number * {TWIN_ID_BASE}"
+                         " + twin index; twin index 0 = parent orientation)")
         fh.write("\n")
         for sp, t in type_map.items():
             fh.write(f"# type {t} = {sp}\n")
@@ -264,7 +287,8 @@ def write_lammps(
             fh.write(f"{t} {fmt(mass_map[sp])}  # {sp}\n")
         fh.write(f"\nAtoms  # {atom_style}\n\n")
         _stream_lammps_atoms(fh, atoms, periodic, L, vacuum, type_map,
-                             atom_style, jobs, cell_matrix=cell_matrix)
+                             atom_style, jobs, cell_matrix=cell_matrix,
+                             mol_of_grain=mol_of_grain)
     return type_map
 
 
@@ -476,6 +500,7 @@ def gate_g10_lammps(
     mode: str = "sampled",
     sample_k: int = 1000,
     cell_matrix: np.ndarray | None = None,
+    mol_of_grain: np.ndarray | None = None,
 ) -> GateResult:
     """G10: verify the written LAMMPS data file against what the writer
     produced — counts, types, bounds, id contiguity, and the
@@ -483,6 +508,9 @@ def gate_g10_lammps(
 
     Coordinates are written with shortest-round-trip float repr, so the
     bounds comparison is exact (atol covers pathological libc printf only).
+
+    *mol_of_grain* (twin runs) replaces the contract by molecule id ==
+    ``mol_of_grain[grain]`` (the twin code); ``None`` keeps ``grain + 1``.
 
     *cell_matrix* (``box.cells``), when given, additionally verifies
     the ``xy xz yz`` tilt-factor line matches the restricted-triclinic box
@@ -501,7 +529,8 @@ def gate_g10_lammps(
     """
     if mode == "full":
         return _gate_g10_full(path, atoms, box_lengths, periodic, vacuum,
-                              atom_style, cell_matrix=cell_matrix)
+                              atom_style, cell_matrix=cell_matrix,
+                              mol_of_grain=mol_of_grain)
     if mode == "off":
         return GateResult(
             gate="G10",
@@ -514,7 +543,8 @@ def gate_g10_lammps(
         raise ConfigError(
             f"Unknown g10_readback mode {mode!r} (full|sampled|off)")
     return _gate_g10_sampled(path, atoms, box_lengths, periodic, vacuum,
-                             atom_style, sample_k, cell_matrix=cell_matrix)
+                             atom_style, sample_k, cell_matrix=cell_matrix,
+                             mol_of_grain=mol_of_grain)
 
 
 def _check_triclinic_containment(pos: np.ndarray,
@@ -543,6 +573,7 @@ def _gate_g10_full(
     vacuum: float,
     atom_style: str,
     cell_matrix: np.ndarray | None = None,
+    mol_of_grain: np.ndarray | None = None,
 ) -> GateResult:
     """G10, ``full`` mode: re-parse every atom row (O(N))."""
     parsed = parse_lammps(path)
@@ -589,9 +620,13 @@ def _gate_g10_full(
     if atom_style == "molecular":
         if parsed["mol"] is None:
             problems.append("molecular file has no molecule-id column")
+        elif mol_of_grain is None:
+            if not np.array_equal(parsed["mol"],
+                                  atoms.grain.astype(np.int64) + 1):
+                problems.append("molecule ids do not equal grain ids + 1")
         elif not np.array_equal(parsed["mol"],
-                                atoms.grain.astype(np.int64) + 1):
-            problems.append("molecule ids do not equal grain ids + 1")
+                                np.asarray(mol_of_grain, dtype=np.int64)[atoms.grain]):
+            problems.append("molecule ids do not equal the twin code of the grain")
 
     return GateResult(
         gate="G10",
@@ -612,12 +647,15 @@ def _gate_g10_sampled(
     atom_style: str,
     sample_k: int,
     cell_matrix: np.ndarray | None = None,
+    mol_of_grain: np.ndarray | None = None,
 ) -> GateResult:
     """G10, ``sampled`` mode: header + first/last *sample_k* atom rows."""
     n = len(atoms)
     n_types_expected = len(np.unique(atoms.species))
     type_of = species_type_map(atoms.species)
     grain = atoms.grain.astype(np.int64)
+    mol_map = (None if mol_of_grain is None
+               else np.asarray(mol_of_grain, dtype=np.int64))
     ncol = 6 if atom_style == "molecular" else 5
     problems: list[str] = []
     sampled_rows_pos: list[list[float]] = []
@@ -663,10 +701,15 @@ def _gate_g10_sampled(
                     problems.append(
                         f"atom row {gi + 1}: id {tok[0]} != {gi + 1}")
                 if atom_style == "molecular":
-                    if int(tok[1]) != grain[gi] + 1:
+                    if mol_map is None:
+                        if int(tok[1]) != grain[gi] + 1:
+                            problems.append(
+                                f"atom {gi + 1}: mol id {tok[1]} != "
+                                f"grain+1 {grain[gi] + 1}")
+                    elif int(tok[1]) != mol_map[grain[gi]]:
                         problems.append(
-                            f"atom {gi + 1}: mol id {tok[1]} != "
-                            f"grain+1 {grain[gi] + 1}")
+                            f"atom {gi + 1}: mol id {tok[1]} != twin code "
+                            f"{mol_map[grain[gi]]}")
                     type_tok = int(tok[2])
                 else:
                     type_tok = int(tok[1])

@@ -256,7 +256,12 @@ budgets instead of wall-clock caps, Crofton line design, …) is explicit and ov
 the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
 to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
 addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `coherent`,
-`boundary_type` and `sigma_exact` columns. Scope in v1: monatomic FCC, orthogonal fully
+`boundary_type` and `sigma_exact` columns. Every twin piece is its own grain; to tell parent
+and twin pieces apart per atom, the LAMMPS molecule id of a twin run is `parent grain number ×
+1000 + twin index` (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
+pieces of that parent; the extxyz file has the columns `parent_grain`, `twin_id`, `grain_twin`
+(`"P_k"`) and `grains.csv` the columns `twin_id`, `molecule_id`, `grain_twin`; see
+`docs/outputs.md`). Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/`mdf_target`/`voxel_import`.
 
 ### Commensurate models: single crystals, nanotwinned films, CSL bicrystals (`twins.mode: commensurate`)

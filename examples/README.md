@@ -54,7 +54,7 @@ Every run writes into its `output.directory`. The always-written files:
 
 | file | contents |
 |---|---|
-| `polycrystal.data` | LAMMPS data file — atom positions, types, molecule id = grain id |
+| `polycrystal.data` | LAMMPS data file — atom positions, types, molecule id = grain id (a `twins:` run: parent grain number × 1000 + twin index) |
 | `polycrystal.extxyz` | extended XYZ — per-atom `grain` column (+ `gb_margin` when `analysis.per_atom_margin` is on) |
 | `summary.csv` | gate results, composition, timings, seed (long `section,key,value` format) |
 | `grains.csv` | per-grain volume, atom count, orientation |

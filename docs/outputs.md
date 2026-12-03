@@ -49,14 +49,21 @@ rest are fixed.
 
 **`polycrystal.data`** — LAMMPS data file. `atom_style: atomic` → `id type x y z`;
 `atom_style: molecular` → `id mol type x y z` with `mol = grain_id + 1` (so OVITO
-can colour by molecule = grain). A `Masses` section is written (from
+can colour by molecule = grain); in a **twin run** (`twins:`) the molecule id is the
+twin code `mol = parent grain number × 1000 + twin index` instead (see *Per-atom twin
+identification* below; the data-file header comment states which convention applies).
+A `Masses` section is written (from
 `output.lammps.masses` or `constants.ATOMIC_MASSES`). Gate **G10** re-parses this
 file to guarantee round-trip integrity.
 
 **`polycrystal.extxyz`** — extended XYZ. Per-atom columns: `species x y z grain`
 (+ `gb_margin` when `analysis.per_atom_margin: true` — signed distance to the
 nearest GB in Å). The header `Lattice`/`Properties` line follows the extxyz
-convention (OVITO/ASE-readable).
+convention (OVITO/ASE-readable). In a twin run (`twins:`) the columns `parent_grain`
+(integer), `twin_id` (integer) and `grain_twin` (string, `Properties=…:grain_twin:S:1`)
+are appended after `grain` / `gb_margin`; `grain` keeps its meaning (the piece id). ASE reads
+all three; OVITO 3.15.5 reads the integer columns (`parent_grain`, `twin_id`) and skips the
+string column `grain_twin` with a warning, so select by `parent_grain` / `twin_id` there.
 
 ## Reports
 
@@ -123,6 +130,20 @@ exactly the columns above). `grains.csv` gains, after the standard columns:
 | `twin_plane_nx/ny/nz` | lab-frame unit normal of the creating plane (0 for roots) |
 | `lamella_layers` | cut-plane layers of the lamella this piece is (`twin` role), else -1 |
 | `mirror_separation` | mirror-layer separation s of that lamella, else -1 |
+| `twin_id` | twin index k of the piece within its parent: 0 = the piece has the **parent orientation** (disorientation from the parent TRD, modulo the cubic point group, below 1e-6°; decided on the orientation, not on `twin_role`, so `root`, generation-0 `near`/`far` and a piece reflected twice through the same family all have 0), 1, 2, … = the twin-orientation pieces of that parent in ascending piece id |
+| `molecule_id` | the per-atom code of the piece = `(parent_envelope_id + 1) × 1000 + twin_id` (the LAMMPS molecule id of a twin run) |
+| `grain_twin` | the same code as the label `"P_k"` (P = `parent_envelope_id + 1`, k = `twin_id`), e.g. `1_2` ↔ molecule id 1002 |
+
+**Per-atom twin identification.** In a twin run every twin piece is its own grain
+(`grain_id` = piece id), so the parent / twin relation is carried by one integer, the molecule
+id (LAMMPS molecule ids are integers): `molecule id = P × TWIN_ID_BASE + k` with
+`TWIN_ID_BASE = 1000` (`constants.py`), P = parent grain number (1-based, `parent_envelope_id + 1`)
+and k = `twin_id`. All parent-orientation pieces of parent 1 therefore share molecule 1000, its
+twin pieces are 1001, 1002, …; decode with `divmod(code, 1000)`. A parent that would need
+k ≥ 1000 is a hard error. In `twins.mode: commensurate`, P is the number of the slab of the
+construction as reported in `parent_envelope_id` (`single_crystal` and `film`: one slab, P = 1,
+the parent-orientation domains are k = 0 and the mirrored domains k = 1, 2, …; `bicrystal`: the
+two grains, P = 1, 2). A run without `twins:` is unchanged (`mol = grain_id + 1`, no extra columns).
 
 For a twin piece `seed_x/y/z` is its **lattice origin** c (atom = c + R·lattice),
 not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.

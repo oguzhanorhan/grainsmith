@@ -11,6 +11,13 @@ grains.csv gains (after the standard columns)
     twin_plane_nx/ny/nz  lab-frame unit normal of the creating plane (0 for roots)
     lamella_layers       cut-plane layers of the lamella this piece IS (twin role), else -1
     mirror_separation    mirror-layer separation s of that lamella, else -1
+    twin_id              twin index k: 0 = the piece has the PARENT orientation (disorientation
+                         from the parent TRD below TWIN_PARENT_ORIENTATION_TOL_DEG, whatever its
+                         role), k = 1, 2, ... for the twin-orientation pieces of that parent in
+                         ascending piece id
+    molecule_id          per-atom code of the piece: parent*TWIN_ID_BASE + twin_id with parent =
+                         parent_envelope_id + 1 (the LAMMPS molecule id of a twin run)
+    grain_twin           the same code as the label "P_k" (P = parent_envelope_id + 1, k = twin_id)
     (``seed_x/y/z`` of a twin piece is its LATTICE ORIGIN c: atom = c + R @ lattice)
 
 boundaries.csv gains
@@ -35,7 +42,7 @@ from grainsmith.tessellation.twins import crystallography as xtal
 GRAINS_COLUMNS_TWINS: list[str] = [
     "parent_envelope_id", "generation", "bsp_depth", "twin_role", "twin_plane_hkl",
     "twin_plane_nx", "twin_plane_ny", "twin_plane_nz", "lamella_layers",
-    "mirror_separation",
+    "mirror_separation", "twin_id", "molecule_id", "grain_twin",
 ]
 BOUNDARIES_COLUMNS_TWINS: list[str] = [
     "coherent", "coherent_area_A2", "boundary_type", "sigma_exact",
@@ -61,7 +68,28 @@ def grains_extra(res) -> dict[str, list]:
         "twin_plane_nz": [float(res.plane_normal[i, 2]) for i in range(n)],
         "lamella_layers": [int(x) for x in res.lamella_layers],
         "mirror_separation": [int(x) for x in res.mirror_sep],
+        "twin_id": [int(x) for x in res.twin_index],
+        "molecule_id": [int(x) for x in res.molecule_id],
+        "grain_twin": list(res.grain_twin),
     }
+
+
+def twin_id_convention_line(res=None) -> str:
+    """One-sentence statement of the per-atom twin-code convention (reports, METHODS)."""
+    from grainsmith.constants import TWIN_ID_BASE
+
+    tail = ""
+    if res is not None and res.twin_index is not None:
+        nk = int(np.count_nonzero(res.twin_index > 0))
+        tail = (f" This run: {res.n_pieces} pieces = {len(set(res.molecule_id.tolist()))} distinct "
+                f"codes ({nk} twin-orientation pieces, {res.n_pieces - nk} pieces with the parent "
+                f"orientation).")
+    return (f"Per-atom identification: molecule id = parent grain number * {TWIN_ID_BASE} + twin "
+            f"index (parent grain number = parent_envelope_id + 1; twin index 0 = parent "
+            f"orientation, 1, 2, ... = the twin-orientation pieces of that parent in ascending "
+            f"piece id); the extxyz file carries the columns parent_grain, twin_id and grain_twin "
+            f"(\"P_k\") besides grain (= piece id), and grains.csv maps every piece to its "
+            f"molecule_id." + tail)
 
 
 def pair_table(res) -> dict[tuple[int, int], dict]:
@@ -222,6 +250,8 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         f"{r['n_pieces']} pieces ({r['n_trd_twinned']} TRDs twinned); geometry sha256[:16] "
         f"`{r['geometry_sha256_16']}`.",
         "",
+        twin_id_convention_line(res),
+        "",
         "## Targets",
         "",
         "| quantity | target | achieved | note |",
@@ -303,6 +333,10 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
         "",
         f"Kind **{cm.kind}**; engine {r['engine']}; {r['n_trd']} slab TRD(s) -> {r['n_pieces']} pieces; "
         f"geometry sha256[:16] `{r['geometry_sha256_16']}`.",
+        "",
+        twin_id_convention_line(res) + " P is the number of the slab (parent_envelope_id + 1) of the "
+        "commensurate construction: single_crystal and film are ONE slab (P = 1; parent-orientation "
+        "domains k = 0, mirrored domains k = 1, 2, ...), bicrystal has the two grains P = 1, 2.",
         "",
         "## Derived geometry (no silent assumptions)",
         "",

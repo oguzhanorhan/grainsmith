@@ -2766,10 +2766,13 @@ def run(config: RunConfig, jobs: int = 1,
         out = config.output
 
         lammps_path = outdir / out.lammps.filename
+        # twin runs: molecule id = parent*TWIN_ID_BASE + twin index (twins/ids.py);
+        # every other run keeps molecule id = grain id + 1 (mol_of_grain None)
+        mol_of_grain = twin_res.molecule_id if twin_res is not None else None
         type_map = write_lammps(
             lammps_path, atoms, L, periodic, out.lammps.atom_style,
             provenance, vacuum=config.box.vacuum, masses=out.lammps.masses,
-            jobs=jobs, cell_matrix=cell_matrix,
+            jobs=jobs, cell_matrix=cell_matrix, mol_of_grain=mol_of_grain,
         )
         files.append(lammps_path)
         gates.require(gate_g10_lammps(
@@ -2777,14 +2780,18 @@ def run(config: RunConfig, jobs: int = 1,
             out.lammps.atom_style,
             mode=out.lammps.g10_readback,
             sample_k=out.lammps.g10_readback_sample,
-            cell_matrix=cell_matrix))
+            cell_matrix=cell_matrix, mol_of_grain=mol_of_grain))
 
         if out.xyz.enabled:
             xyz_path = outdir / out.xyz.filename
             write_extxyz(xyz_path, atoms, L, periodic, provenance,
                          vacuum=config.box.vacuum,
                          per_atom_margin=config.analysis.per_atom_margin,
-                         jobs=jobs, cell_matrix=cell_matrix)
+                         jobs=jobs, cell_matrix=cell_matrix,
+                         twin_ids=None if twin_res is None else dict(
+                             parent_grain=twin_res.parent_number,
+                             twin_id=twin_res.twin_index,
+                             grain_twin=twin_res.grain_twin))
             files.append(xyz_path)
 
         from grainsmith.io import (

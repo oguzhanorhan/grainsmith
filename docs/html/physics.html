@@ -964,6 +964,18 @@ triple-line J0–J3 distribution with the CSL product-rule check (Σ_aΣ_b = m²
 share, and the achieved-vs-target table are written to <code>twins_report.csv/.md</code>. Strict Σ uses the
 EXACT rotations (Σ9 = arccos(7/9) = 38.9424°, not the two-decimal table angle) and atan2-based
 angles; Brandon classification keeps the table.</p>
+<p><strong>Per-atom identification.</strong> The pieces of a TRD are separate grains downstream (fill, analysis,
+outputs), which would lose the parent / twin relation in the per-atom files. A piece is <em>parent
+type</em> (twin index k = 0) iff its lattice equals the parent's: the disorientation of R_piece from
+R_TRD modulo the cubic point group is below 1e-6° (<code>TWIN_PARENT_ORIENTATION_TOL_DEG</code>; an exact
+copy gives ~1e-14°; the nearest distinct orientation the engine produces, a Σ9 piece, is 38.94° away, a Σ3 twin 60°). This is an
+orientation test, not a role test: near and far pieces of a lamella and a piece reflected twice
+through the same {111} family (R·Rot180(v)·Rot180(v) = R) all carry the parent lattice and have
+k = 0, while the far piece of a twin piece carries a twin (or Σ9/Σ27) lattice and has k &gt; 0. The
+twin-orientation pieces of one parent are numbered k = 1, 2, … in ascending piece id, and the
+pair (P, k) with P = <code>parent_envelope_id + 1</code> is packed into the LAMMPS molecule id as
+P · 1000 + k (<code>TWIN_ID_BASE</code>), so that a selection of all atoms of one parent is
+<code>floor(mol/1000) == P</code>, of its parent-orientation matrix <code>mol == 1000·P</code>.</p>
 <p><strong>Scope (v1, random-TRD modes).</strong> FCC monatomic centrosymmetric crystals (Rule 31), orthogonal fully
 periodic box, ≥ 2 grains, no multiphase / doping / <code>mdf_target</code> / <code>voxel_import</code>. N = 1 single crystals,
 nanotwinned films and CSL bicrystals are the separate <code>twins.mode: commensurate</code> (§10.1). With few TRDs
