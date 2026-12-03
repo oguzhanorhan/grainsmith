@@ -372,11 +372,10 @@ file to guarantee round-trip integrity.</p>
 <p><strong><code>polycrystal.extxyz</code></strong> — extended XYZ. Per-atom columns: <code>species x y z grain</code>
 (+ <code>gb_margin</code> when <code>analysis.per_atom_margin: true</code> — signed distance to the
 nearest GB in Å). The header <code>Lattice</code>/<code>Properties</code> line follows the extxyz
-convention (OVITO/ASE-readable). In a twin run (<code>twins:</code>) the columns <code>parent_grain</code>
-(integer), <code>twin_id</code> (integer) and <code>grain_twin</code> (string, <code>Properties=…:grain_twin:S:1</code>)
-are appended after <code>grain</code> / <code>gb_margin</code>; <code>grain</code> keeps its meaning (the piece id). ASE reads
-all three; OVITO 3.15.5 reads the integer columns (<code>parent_grain</code>, <code>twin_id</code>) and skips the
-string column <code>grain_twin</code> with a warning, so select by <code>parent_grain</code> / <code>twin_id</code> there.</p>
+convention (OVITO/ASE-readable). In a twin run (<code>twins:</code>) the integer columns <code>parent_grain</code>
+and <code>twin_id</code> are appended after <code>grain</code> / <code>gb_margin</code>; <code>grain</code> keeps its meaning (the piece
+id). There is no string column in the extxyz file (OVITO 3.15.5 skips string columns with a
+warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of <code>grains.csv</code>.</p>
 <h2 id="reports">Reports</h2>
 <p><strong><code>grains.csv</code></strong> — one row per grain:</p>
 <table>

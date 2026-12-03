@@ -2793,8 +2793,7 @@ def run(config: RunConfig, jobs: int = 1,
                          jobs=jobs, cell_matrix=cell_matrix,
                          twin_ids=None if twin_res is None else dict(
                              parent_grain=twin_res.parent_number,
-                             twin_id=twin_res.twin_index,
-                             grain_twin=twin_res.grain_twin))
+                             twin_id=twin_res.twin_index))
             files.append(xyz_path)
 
         from grainsmith.io import (

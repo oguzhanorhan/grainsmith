@@ -142,16 +142,16 @@ def test_lammps_without_twin_codes_is_unchanged(tmp_path):
 
 def test_extxyz_columns_and_parallel_identity(tmp_path, monkeypatch):
     atoms = _block()
-    tw = dict(parent_grain=np.array([1, 1, 2, 1]), twin_id=np.array([0, 1, 0, 2]),
-              grain_twin=["1_0", "1_1", "2_0", "1_2"])
+    tw = dict(parent_grain=np.array([1, 1, 2, 1]), twin_id=np.array([0, 1, 0, 2]))
     p1 = tmp_path / "t.extxyz"
     write_extxyz(p1, atoms, L, [True] * 3, PROV, twin_ids=tw)
     lines = p1.read_text().splitlines()
-    assert "Properties=species:S:1:pos:R:3:grain:I:1:parent_grain:I:1:twin_id:I:1:grain_twin:S:1" in lines[1]
+    assert "Properties=species:S:1:pos:R:3:grain:I:1:parent_grain:I:1:twin_id:I:1 " in lines[1]
+    # only the species column is a string (grain_twin is a grains.csv label, not an extxyz column)
+    assert lines[1].split("Properties=")[1].split()[0].split(":")[1::3] == ["S", "R", "I", "I", "I"]
     rows = [r.split() for r in lines[2:]]
-    assert [r[4:] for r in rows] == [["0", "1", "0", "1_0"], ["1", "1", "1", "1_1"],
-                                     ["2", "2", "0", "2_0"], ["2", "2", "0", "2_0"],
-                                     ["3", "1", "2", "1_2"]]
+    assert [r[4:] for r in rows] == [["0", "1", "0"], ["1", "1", "1"], ["2", "2", "0"],
+                                     ["2", "2", "0"], ["3", "1", "2"]]
     import grainsmith.io.lammps as _l
     import grainsmith.io.xyz as _x
     monkeypatch.setattr(_x, "WRITE_CHUNK", 2)
@@ -173,15 +173,14 @@ def test_extxyz_columns_and_parallel_identity(tmp_path, monkeypatch):
 def test_extxyz_readable_by_ase(tmp_path):
     ase_io = pytest.importorskip("ase.io")
     atoms = _block()
-    tw = dict(parent_grain=np.array([1, 1, 2, 1]), twin_id=np.array([0, 1, 0, 2]),
-              grain_twin=["1_0", "1_1", "2_0", "1_2"])
+    tw = dict(parent_grain=np.array([1, 1, 2, 1]), twin_id=np.array([0, 1, 0, 2]))
     p = tmp_path / "t.extxyz"
     write_extxyz(p, atoms, L, [True] * 3, PROV, twin_ids=tw)
     a = ase_io.read(p, format="extxyz")
     assert a.arrays["grain"].tolist() == [0, 1, 2, 2, 3]
     assert a.arrays["parent_grain"].tolist() == [1, 1, 2, 2, 1]
     assert a.arrays["twin_id"].tolist() == [0, 1, 0, 0, 2]
-    assert list(a.arrays["grain_twin"]) == ["1_0", "1_1", "2_0", "2_0", "1_2"]
+    assert "grain_twin" not in a.arrays                      # a string column: not in the extxyz file
 
 
 # ---- pipeline: every twin code path --------------------------------------------------------
@@ -210,12 +209,12 @@ def _check_run(res):
     assert np.array_equal(parsed["mol"], mol_g[grain])
     # extxyz columns
     lines = (out / "polycrystal.extxyz").read_text().splitlines()
-    assert "grain:I:1:parent_grain:I:1:twin_id:I:1:grain_twin:S:1" in lines[1]
+    assert "grain:I:1:parent_grain:I:1:twin_id:I:1 " in lines[1] and "grain_twin" not in lines[1]
     rows = [ln.split() for ln in lines[2:]]
     assert np.array_equal(np.array([int(r[4]) for r in rows]), grain)
     assert np.array_equal(np.array([int(r[5]) for r in rows]), par_g[grain])
     assert np.array_equal(np.array([int(r[6]) for r in rows]), k_g[grain])
-    assert [r[7] for r in rows] == [gr[g]["grain_twin"] for g in grain]
+    assert all(len(r) == 7 for r in rows)                     # species x y z grain parent_grain twin_id
     # orientation rule: k = 0 <=> parent lattice (disorientation below the stated tolerance)
     assert np.array_equal(k_g == 0, tw.parent_dis_deg < TWIN_PARENT_ORIENTATION_TOL_DEG)
     gen = np.array([int(r["generation"]) for r in gr])

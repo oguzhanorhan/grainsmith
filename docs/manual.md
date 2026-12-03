@@ -259,8 +259,8 @@ addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `co
 `boundary_type` and `sigma_exact` columns. Every twin piece is its own grain; to tell parent
 and twin pieces apart per atom, the LAMMPS molecule id of a twin run is `parent grain number ×
 1000 + twin index` (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
-pieces of that parent; the extxyz file has the columns `parent_grain`, `twin_id`, `grain_twin`
-(`"P_k"`) and `grains.csv` the columns `twin_id`, `molecule_id`, `grain_twin`; see
+pieces of that parent; the extxyz file has the integer columns `parent_grain` and `twin_id`
+and `grains.csv` the columns `twin_id`, `molecule_id`, `grain_twin` (`"P_k"`); see
 `docs/outputs.md`). Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/`mdf_target`/`voxel_import`.
 

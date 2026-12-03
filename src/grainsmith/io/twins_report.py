@@ -91,9 +91,9 @@ def twin_id_convention_line(res=None) -> str:
     return (f"Per-atom identification: molecule id = parent grain number * {TWIN_ID_BASE} + twin "
             f"index (parent grain number = parent_envelope_id + 1; twin index 0 = parent "
             f"orientation, 1, 2, ... = the twin-orientation pieces of that parent in ascending "
-            f"piece id); the extxyz file carries the columns parent_grain, twin_id and grain_twin "
-            f"(\"P_k\") besides grain (= piece id), and grains.csv maps every piece to its "
-            f"molecule_id." + tail)
+            f"piece id); the extxyz file carries the integer columns parent_grain and twin_id "
+            f"besides grain (= piece id), and grains.csv maps every piece to its "
+            f"molecule_id and label grain_twin (\"P_k\")." + tail)
 
 
 def pair_table(res) -> dict[tuple[int, int], dict]:

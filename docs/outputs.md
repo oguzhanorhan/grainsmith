@@ -59,11 +59,10 @@ file to guarantee round-trip integrity.
 **`polycrystal.extxyz`** — extended XYZ. Per-atom columns: `species x y z grain`
 (+ `gb_margin` when `analysis.per_atom_margin: true` — signed distance to the
 nearest GB in Å). The header `Lattice`/`Properties` line follows the extxyz
-convention (OVITO/ASE-readable). In a twin run (`twins:`) the columns `parent_grain`
-(integer), `twin_id` (integer) and `grain_twin` (string, `Properties=…:grain_twin:S:1`)
-are appended after `grain` / `gb_margin`; `grain` keeps its meaning (the piece id). ASE reads
-all three; OVITO 3.15.5 reads the integer columns (`parent_grain`, `twin_id`) and skips the
-string column `grain_twin` with a warning, so select by `parent_grain` / `twin_id` there.
+convention (OVITO/ASE-readable). In a twin run (`twins:`) the integer columns `parent_grain`
+and `twin_id` are appended after `grain` / `gb_margin`; `grain` keeps its meaning (the piece
+id). There is no string column in the extxyz file (OVITO 3.15.5 skips string columns with a
+warning); the label `"P_k"` is the `grain_twin` column of `grains.csv`.
 
 ## Reports
 

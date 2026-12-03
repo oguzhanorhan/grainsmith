@@ -17,10 +17,11 @@ Conventions:
   triclinic ``cell_matrix``.
 - ``grain`` column is the 0-based grain id (matches grains.csv; the LAMMPS
   molecule id is the same id + 1).  In a twin run (``twins:``) ``grain`` is the
-  piece id and the writer appends three columns (``twin_ids``): ``parent_grain``
-  (int, 1-based parent grain number P), ``twin_id`` (int, twin index k, 0 = parent
-  orientation) and ``grain_twin`` (string ``"P_k"``); the LAMMPS molecule id is then
-  ``P * TWIN_ID_BASE + k`` (twins/ids.py).
+  piece id and the writer appends two integer columns (``twin_ids``): ``parent_grain``
+  (1-based parent grain number P) and ``twin_id`` (twin index k, 0 = parent orientation);
+  the LAMMPS molecule id is then ``P * TWIN_ID_BASE + k`` (twins/ids.py).  The string label
+  ``"P_k"`` is not an extxyz column (OVITO skips string columns); it stays in grains.csv
+  (``grain_twin``).
 - Optional ``gb_margin`` column (Å, signed distance to the nearest GB) when
   ``analysis.per_atom_margin`` is set.
 """
@@ -51,11 +52,11 @@ def _format_extxyz_chunk(
     L: np.ndarray,
     vacuum: float,
     cell_matrix: np.ndarray | None = None,
-    twin_chunk: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    twin_chunk: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> str:
     """Format the extended-XYZ rows for one contiguous atom chunk.
 
-    *twin_chunk* (twin runs) = per-atom ``(parent_grain, twin_id, grain_twin)``, appended
+    *twin_chunk* (twin runs) = per-atom ``(parent_grain, twin_id)`` (integers), appended
     after ``grain`` / ``gb_margin``; ``None`` writes the columns exactly as before.
 
     Byte-identical to the per-row serial loop (same wrap + unconditional
@@ -82,8 +83,8 @@ def _format_extxyz_chunk(
                        f"{fmt(w[j, 0])} {fmt(w[j, 1])} {fmt(w[j, 2])} "
                        f"{int(grain_chunk[j])}")
     if twin_chunk is not None:
-        par, tid, lab = twin_chunk
-        out = [f"{row} {int(par[j])} {int(tid[j])} {lab[j]}" for j, row in enumerate(out)]
+        par, tid = twin_chunk
+        out = [f"{row} {int(par[j])} {int(tid[j])}" for j, row in enumerate(out)]
     return "\n".join(out) + "\n" if out else ""
 
 
@@ -128,9 +129,9 @@ def write_extxyz(
     Parameters
     ----------
     twin_ids : dict, optional
-        Twin runs: per-grain arrays ``parent_grain`` (int, 1-based), ``twin_id`` (int) and
-        ``grain_twin`` (str ``"P_k"``), indexed by grain id.  Adds the columns
-        ``parent_grain:I:1:twin_id:I:1:grain_twin:S:1`` after ``grain`` (and ``gb_margin``).
+        Twin runs: per-grain integer arrays ``parent_grain`` (1-based) and ``twin_id``,
+        indexed by grain id.  Adds the columns ``parent_grain:I:1:twin_id:I:1`` after
+        ``grain`` (and ``gb_margin``).
         ``None`` (every other run) leaves the file unchanged.
     cell_matrix : (3,3), optional
         Restricted-triclinic box matrix (columns = box vectors) for a
@@ -166,10 +167,9 @@ def write_extxyz(
     if per_atom_margin:
         props += ":gb_margin:R:1"
     if twin_ids is not None:
-        props += ":parent_grain:I:1:twin_id:I:1:grain_twin:S:1"
+        props += ":parent_grain:I:1:twin_id:I:1"
         tw_par = np.asarray(twin_ids["parent_grain"], dtype=np.int64)
         tw_tid = np.asarray(twin_ids["twin_id"], dtype=np.int64)
-        tw_lab = np.asarray(twin_ids["grain_twin"], dtype=object)
     pbc = " ".join("T" if p else "F" for p in periodic)
 
     n = len(atoms)
@@ -179,7 +179,7 @@ def write_extxyz(
         if twin_ids is None:
             return None
         g = grain[a:b]
-        return tw_par[g], tw_tid[g], tw_lab[g]
+        return tw_par[g], tw_tid[g]
 
     def serial(a: int, b: int) -> str:
         m = margins[a:b] if margins is not None else None

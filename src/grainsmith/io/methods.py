@@ -83,8 +83,8 @@ def _twin_ids_text() -> str:
     return (f" In the atom files every twin piece is its own grain (extxyz grain = piece id); the "
             f"LAMMPS molecule id of a twin run is the parent grain number × {TWIN_ID_BASE} + the "
             "twin index (twin index 0 = parent orientation, 1, 2, … = the twin-orientation pieces "
-            "of that parent in ascending piece id; the extxyz columns parent_grain, twin_id and "
-            "grain_twin and the grains.csv column molecule_id give the same code).")
+            "of that parent in ascending piece id; the extxyz columns parent_grain and twin_id and "
+            "the grains.csv columns molecule_id and grain_twin give the same code).")
 
 
 def _commensurate_twins_text(config, twin_res) -> str:

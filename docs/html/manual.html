@@ -371,8 +371,8 @@ addition (RSA)"). Read <code>twins_report.md</code> first; <code>boundaries.csv<
 <code>boundary_type</code> and <code>sigma_exact</code> columns. Every twin piece is its own grain; to tell parent
 and twin pieces apart per atom, the LAMMPS molecule id of a twin run is <code>parent grain number ×
 1000 + twin index</code> (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
-pieces of that parent; the extxyz file has the columns <code>parent_grain</code>, <code>twin_id</code>, <code>grain_twin</code>
-(<code>"P_k"</code>) and <code>grains.csv</code> the columns <code>twin_id</code>, <code>molecule_id</code>, <code>grain_twin</code>; see
+pieces of that parent; the extxyz file has the integer columns <code>parent_grain</code> and <code>twin_id</code>
+and <code>grains.csv</code> the columns <code>twin_id</code>, <code>molecule_id</code>, <code>grain_twin</code> (<code>"P_k"</code>); see
 <code>docs/outputs.md</code>). Scope in v1: monatomic FCC, orthogonal fully
 periodic box, ≥ 2 grains, no multiphase/doping/<code>mdf_target</code>/<code>voxel_import</code>.</p>
 <h3 id="commensurate-models-single-crystals-nanotwinned-films-csl-bicrystals-twinsmode-commensurate">Commensurate models: single crystals, nanotwinned films, CSL bicrystals (<code>twins.mode: commensurate</code>)</h3>
