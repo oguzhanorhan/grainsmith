@@ -39,6 +39,10 @@ import numpy as np
 from grainsmith.io.common import atomic_writer, fmt
 from grainsmith.tessellation.twins import crystallography as xtal
 
+#: match tolerance (A) between the periodic image of a deleted pair and a contact shift (G28):
+#: both are exact box-vector multiples (>= a few A apart) up to rounding (<= 1e-6 A as stored).
+IMAGE_MATCH_TOL_A = 1e-3
+
 GRAINS_COLUMNS_TWINS: list[str] = [
     "parent_envelope_id", "generation", "bsp_depth", "twin_role", "twin_plane_hkl",
     "twin_plane_nx", "twin_plane_ny", "twin_plane_nz", "lamella_layers",
@@ -101,12 +105,16 @@ def pair_table(res) -> dict[tuple[int, int], dict]:
         if a == b:
             continue
         key = (min(a, b), max(a, b))
-        d = pairs.setdefault(key, dict(area=0.0, coh=0.0, by={}, code=int(ct["strict_code"][k])))
+        d = pairs.setdefault(key, dict(area=0.0, coh=0.0, by={}, code=int(ct["strict_code"][k]),
+                                       coh_shifts=[]))
         d["area"] += float(ct["area"][k])
         lab = str(ct["label"][k])
         d["by"][lab] = d["by"].get(lab, 0.0) + float(ct["area"][k])
         if lab == "coherent_twin":
             d["coh"] += float(ct["area"][k])
+            # contact (a, b, s): x_a = y_b + s.  Stored oriented lo -> hi: x_lo = y_hi + s_lohi.
+            sh = np.asarray(ct["shift"][k], dtype=np.float64)
+            d["coh_shifts"].append(sh if a <= b else -sh)
     return pairs
 
 
@@ -129,14 +137,39 @@ def boundaries_extra(res, boundary_reports) -> dict[str, list]:
     return out
 
 
-def n_deleted_coherent(res, boundary_reports) -> int:
-    """Atoms deleted by overlap removal across boundaries that are purely coherent."""
+def n_deleted_coherent(res, boundary_reports, ledger=None, tol_A: float = IMAGE_MATCH_TOL_A) -> int:
+    """Atoms deleted by overlap removal across a coherent contact (gate G28).
+
+    A deletion is booked when its piece pair is purely coherent (every listed contact of the
+    pair is a coherent twin plane) AND the periodic image of the deleted pair equals the shift
+    of one of that pair's coherent contacts, so that the two atoms touch THROUGH that contact.
+    A pair of the same two pieces that touches across a periodic seam (another image) is not a
+    coherent-plane overlap, however the contact table lists the pair.
+
+    With *ledger* carrying the image bookkeeping (``OverlapLedger.images_recorded``) the test is
+    the one above.  Without it (``ledger`` omitted or recorded without images) the pair-level
+    count ``r.n_overlap_deleted`` is returned, as before (image-blind).
+
+    Contact (a, b, s) means ``x_a = y_b + s``; for the stored positions ``r_lo`` / ``r_hi`` of
+    the two deleted atoms ``(r_hi - r_lo) - minimg(r_hi - r_lo) = -s_lohi`` (see
+    ``OverlapLedger.deletions_by_pair_image``).
+    """
     pairs = pair_table(res)
+    image_aware = ledger is not None and getattr(ledger, "images_recorded", False)
     tot = 0
     for r in boundary_reports:
-        d = pairs.get((r.grain_i, r.grain_j))
-        if d is not None and d["coh"] >= d["area"] * (1.0 - 1e-12) and d["area"] > 0:
+        key = (r.grain_i, r.grain_j)
+        d = pairs.get(key)
+        if d is None or not (d["coh"] >= d["area"] * (1.0 - 1e-12) and d["area"] > 0):
+            continue
+        if not image_aware:
             tot += int(r.n_overlap_deleted)
+            continue
+        wanted = [-np.asarray(s, dtype=np.float64) for s in d["coh_shifts"]]
+        for img, cnt in ledger.deletions_by_pair_image.get(key, {}).items():
+            im = np.asarray(img, dtype=np.float64)
+            if any(float(np.max(np.abs(im - w))) <= tol_A for w in wanted):
+                tot += int(cnt)
     return tot
 
 

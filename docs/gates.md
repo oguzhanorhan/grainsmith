@@ -881,7 +881,12 @@ lattices (1-D) **and** lattice b is the mirror image of lattice a through the ad
 up to an FCC lattice vector and a cubic symmetry (3-D: in-plane and normal offsets — the 1-D
 test alone misses in-plane offsets, which put atoms on top of each other across the plane).
 Atomistically, no atom may be deleted by overlap removal across a boundary that is
-purely coherent. **Trips when** any coherent contact fails or any such atom is deleted.
+purely coherent: a deletion is counted when its piece pair is purely coherent **and** the periodic
+image of the deleted pair equals the shift of one of that pair's coherent contacts (the two atoms
+touch through that contact). Two pieces that also touch across a periodic seam of the box (another
+image, e.g. a domain that meets its own image) can overlap there without any registry fault; such a
+seam deletion is ordinary overlap removal and is not counted. **Trips when** any coherent contact fails
+or any such atom is deleted.
 **What to do.** Internal error; report with the seed. On the sample-based engine (curved envelopes) the
 build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
 behind this gate cannot be tripped by a sliver the build never looked at (`twins.sample.min_area_A2` has no

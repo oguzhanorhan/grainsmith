@@ -52,18 +52,43 @@ def resolve_cutoff(spec: float | str, d_nn: float | None = None) -> float:
     return value
 
 
+#: decimals (A) to which the periodic-image translation of a deleted pair is stored: box vectors
+#: are far larger, and the coordinates differ from an exact box-vector multiple only by
+#: floating-point rounding (~1e-13 A).
+IMAGE_DECIMALS = 6
+
+
 @dataclass
 class OverlapLedger:
     """Record of atoms deleted during overlap removal."""
     deletions_by_species: dict[str, int] = field(default_factory=dict)
     deletions_by_pair: dict[tuple[int, int], int] = field(default_factory=dict)
     total_deleted: int = 0
+    #: ``deletions_by_pair`` refined by the periodic image of the deleted pair:
+    #: ``{(lo, hi): {image: count}}``.  ``image`` is the lattice translation (Cartesian, A,
+    #: rounded to ``IMAGE_DECIMALS``) that the pair's stored (unwrapped) positions differ
+    #: from their minimum-image separation by, ``(r_hi - r_lo) - minimg(r_hi - r_lo)``, with
+    #: ``r_lo`` the atom of the lower and ``r_hi`` the atom of the higher grain id: ``(0, 0, 0)``
+    #: when the two atoms touch inside the box, a box vector when they touch across a
+    #: periodic face.  Filled only when ``remove_overlaps(..., record_images=True)``.
+    deletions_by_pair_image: dict[tuple[int, int], dict[tuple[float, float, float], int]] = \
+        field(default_factory=dict)
+    images_recorded: bool = False
 
-    def record(self, species: str, grain_i: int, grain_j: int) -> None:
+    def record(self, species: str, grain_i: int, grain_j: int,
+               image: tuple[float, float, float] | None = None) -> None:
+        """Book one deletion.  *image* (optional) is ``(r_j - r_i) - minimg(r_j - r_i)`` for the
+        atom of grain *grain_i* (``r_i``) and the atom of grain *grain_j* (``r_j``)."""
         self.deletions_by_species[species] = self.deletions_by_species.get(species, 0) + 1
         pair = (min(grain_i, grain_j), max(grain_i, grain_j))
         self.deletions_by_pair[pair] = self.deletions_by_pair.get(pair, 0) + 1
         self.total_deleted += 1
+        if image is not None:
+            # orient lo -> hi (the image of the reversed pair is the negative)
+            sgn = 1.0 if grain_i <= grain_j else -1.0
+            key = tuple(round(sgn * float(x), IMAGE_DECIMALS) + 0.0 for x in image)
+            by_img = self.deletions_by_pair_image.setdefault(pair, {})
+            by_img[key] = by_img.get(key, 0) + 1
 
 
 def _wrap_positions(pos: np.ndarray, periodic: list[bool],
@@ -409,6 +434,7 @@ def remove_overlaps(
     jobs: int = 1,
     _force_full_requery: bool = False,
     _force_shell: bool = False,
+    record_images: bool = False,
 ) -> tuple[AtomBlock, OverlapLedger]:
     """
     Remove GB atom pairs that are closer than cutoff (§6.9): inter-grain
@@ -506,6 +532,14 @@ def remove_overlaps(
         prove the filtered and unfiltered routes agree in the serial case
         too, not only at ``jobs > 1``.
 
+    record_images : bool, default False
+        Also book, per deletion, the periodic image of the deleted pair
+        (``OverlapLedger.deletions_by_pair_image``): the translation by which the two
+        stored (unwrapped) positions differ from their minimum-image separation.  Used by
+        the twin gate G28 to tell a deletion at a listed coherent contact (same piece pair
+        AND same image) from one across a periodic seam of the same two pieces.  Changes
+        no deletion and no output of the atom block; off by default (no cost).
+
     Returns
     -------
     (AtomBlock, OverlapLedger)
@@ -513,7 +547,7 @@ def remove_overlaps(
     if policy not in ("delete_shallower", "keep_lower_id", "midpoint_merge"):
         raise ConfigError(f"Unknown overlap policy: {policy!r}")
 
-    ledger = OverlapLedger()
+    ledger = OverlapLedger(images_recorded=bool(record_images))
     pos = atoms.pos.copy()
     species = atoms.species.copy()
     grain = atoms.grain.copy()
@@ -858,16 +892,21 @@ def remove_overlaps(
                 g_keep = min(gi, gj)
                 survivor = oi if gi == g_keep else oj
                 victim = oj if survivor == oi else oi
+                img = (tuple((pos[oj] - pos[oi]) - dr) if record_images else None)
                 deleted[victim] = True
                 pos[survivor] = mid
                 moved[survivor] = True
                 grain[survivor] = g_keep
-                ledger.record(str(species[victim]), gi, gj)
+                ledger.record(str(species[victim]), gi, gj, image=img)
                 changed = True
                 continue
 
             deleted[to_del] = True
-            ledger.record(str(species[to_del]), gi, gj)
+            img = None
+            if record_images:
+                d_ij = pos[oj] - pos[oi]
+                img = tuple(d_ij - _minimg(d_ij))
+            ledger.record(str(species[to_del]), gi, gj, image=img)
             changed = True
 
         # Resolve deferred same-grain verdicts now that every pair in this

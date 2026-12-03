@@ -918,12 +918,14 @@ def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
 
 
 def _stage_overlap(config: RunConfig, atoms, tess, d_nn: float,
-                   cell_matrix: np.ndarray | None = None, jobs: int = 1):
+                   cell_matrix: np.ndarray | None = None, jobs: int = 1,
+                   record_images: bool = False):
     """GB overlap removal (§6.9).  Returns (atoms, ledger|None, cutoff|None).
 
     *cell_matrix*, when given (``box.cells``), routes the periodic
     neighbor search through the general triclinic path (see
-    ``atoms.overlap.remove_overlaps``).
+    ``atoms.overlap.remove_overlaps``).  *record_images* books the periodic image of every
+    deleted pair in the ledger (twin runs: gate G28).
     """
     from grainsmith.atoms.overlap import remove_overlaps, resolve_cutoff
 
@@ -936,7 +938,7 @@ def _stage_overlap(config: RunConfig, atoms, tess, d_nn: float,
          else np.asarray(config.box.lengths, dtype=np.float64))
     atoms, ledger = remove_overlaps(
         atoms, tess, cutoff, ov.policy, config.box.periodic, L,
-        cell_matrix=cell_matrix, jobs=jobs,
+        cell_matrix=cell_matrix, jobs=jobs, record_images=record_images,
     )
     log.info("overlap: %d atoms deleted (cutoff %.4g A, policy %s)",
              ledger.total_deleted, cutoff, ov.policy)
@@ -2447,7 +2449,8 @@ def run(config: RunConfig, jobs: int = 1,
         atoms, ledger, cutoff = _stage_overlap(config, atoms, tess,
                                                d_ref_min,
                                                cell_matrix=cell_matrix,
-                                               jobs=jobs)
+                                               jobs=jobs,
+                                               record_images=twin_res is not None)
         n_deleted = ledger.total_deleted if ledger is not None else 0
         timings["overlap"] = time.perf_counter() - t
         if cutoff is not None:
@@ -2622,7 +2625,7 @@ def run(config: RunConfig, jobs: int = 1,
             # polytope path: the registry audit is exact; sample path: the audit
             # reports the same fields from its re-measurement (twins/sampled.py)
             gates.require(gate_g28_twin_registry(
-                twin_res.report, n_deleted_coherent(twin_res, boundary_reports)))
+                twin_res.report, n_deleted_coherent(twin_res, boundary_reports, ledger)))
         # G8/G9: multiphase runs expect Σ_p ρ_p·V_p^assigned atoms and a
         # volume-weighted nominal composition mix.
         if phase_atom_weights is not None:
