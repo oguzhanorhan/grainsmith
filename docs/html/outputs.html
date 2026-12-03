@@ -867,13 +867,14 @@ angles — directly comparable to an experimental EBSD map.</p>
 <h2 id="the-publication-trio">The publication trio</h2>
 <p><strong><code>statistics.csv</code></strong> — long format <code>section,key,value</code>. Sections:</p>
 <ul>
-<li><code>grain_size</code>: <code>n_grains</code>, equivalent-diameter <code>d_eq_{mean,std,min,max}_A</code>,
+<li><code>grain_size</code>: <code>n_grains</code> (the number of RESOLVED grains, see <code>n_unresolved</code> below), equivalent-diameter <code>d_eq_{mean,std,min,max}_A</code>,
   log-normal <code>lognormal_{mu,sigma}_hat</code>, and <code>lognormal_ks_{statistic,p}</code>.</li>
 <li><code>sphericity</code>: Wadell sphericity <code>{estimator, mean, std, min, max}</code>.</li>
 <li><code>n_unresolved</code> (a row of <code>grain_size</code> and <code>sphericity</code>, and of their per-phase sections, written
   <strong>only when non-zero</strong>): the number of grains the voxel estimator could not resolve and that were
-  therefore left out of that section (see <em>Unresolved grains</em> below). <code>n_grains</code> is unchanged, so the
-  statistics are over <code>n_grains − n_unresolved</code> grains.</li>
+  therefore left out of that section (see <em>Unresolved grains</em> below). <code>n_grains</code> of <code>grain_size</code> is
+  the number of resolved grains, i.e. the number of grains the statistics are over (total grains =
+  <code>n_grains + n_unresolved</code>); without unresolved grains <code>n_grains</code> is the total.</li>
 <li><code>topology</code>: faces-per-grain stats.</li>
 <li><code>boundaries</code>: <code>n_boundaries</code>, total GB area, surface density <code>S_V_per_A</code>.</li>
 <li><code>triple_junctions</code>: total TJ length and line density <code>L_V_per_A2</code>.</li>

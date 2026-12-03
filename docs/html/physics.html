@@ -777,8 +777,9 @@ relationships is planned future work.</p>
   piece; 18 Å voxels at a 360 Å box) can be assigned volume 0 in <code>grains.csv</code> although it owns atoms.
   Such grains are <em>unresolved</em>: they are excluded from the grain-size and sphericity statistics (no
   d = 0 entry, no 0/0) and counted in an <code>n_unresolved</code> row of those <code>statistics.csv</code> sections
-  (written only when non-zero). <code>grains.csv</code>, <code>boundaries.csv</code>, the atoms and the gates are not
-  affected; a finer <code>analysis.voxel_grid</code> reduces the number of unresolved grains.</li>
+  (written only when non-zero); <code>n_grains</code> of the section is the number of resolved grains, so the
+  statistics are over <code>n_grains</code> grains and the total is <code>n_grains + n_unresolved</code>. <code>grains.csv</code>,
+  <code>boundaries.csv</code>, the atoms and the gates are not affected; a finer <code>analysis.voxel_grid</code> reduces the number of unresolved grains.</li>
 <li><strong>KS with fitted parameters.</strong> The log-normal <code>lognormal_ks_p</code> uses the
   fitted μ̂, σ̂ and is therefore optimistic — the <strong>Lilliefors</strong> caveat
   [Lilliefors 1967].</li>

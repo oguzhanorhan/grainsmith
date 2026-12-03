@@ -39,8 +39,10 @@ unresolved grains (voxel estimator)
     sphericity section (per phase likewise); the excluded count is
     reported as an ``n_unresolved`` row of that section — only when it is
     non-zero, so runs without such grains are unchanged byte for byte.
-    ``n_grains`` stays the number of grains of the (phase's) tessellation;
-    the statistics are over ``n_grains - n_unresolved`` grains.  grains.csv
+    ``n_grains`` is the number of RESOLVED grains of the (phase's)
+    tessellation, i.e. the number the statistics are over (the total is
+    ``n_grains + n_unresolved``; without unresolved grains ``n_grains`` is the
+    total, as before).  grains.csv
     keeps the estimated 0 (it is the measurement, not a statistic).  S_V and
     L_V divide by the total volume only (the zero adds nothing) and need no
     exclusion.
@@ -283,11 +285,12 @@ def triple_line_length_voxel(vg, periodic: list[bool]) -> float:
 def _size_section(d: np.ndarray, n_unresolved: int = 0) -> dict[str, object]:
     """Grain-size section from the RESOLVED diameters *d*; *n_unresolved*
     grains (estimated volume ≤ 0) were left out and are reported as an
-    ``n_unresolved`` row when non-zero."""
+    ``n_unresolved`` row when non-zero; ``n_grains`` counts the resolved
+    grains only (the ones in *d*)."""
     fit = lognormal_fit(d)
     n = len(d)                      # resolved grains: all statistics
     sec = {
-        "n_grains": int(n) + int(n_unresolved),
+        "n_grains": int(n),
         "d_eq_mean_A": float(np.mean(d)) if n else float("nan"),
         "d_eq_std_A": float(np.std(d, ddof=1)) if n >= 2 else float("nan"),
         "d_eq_min_A": float(np.min(d)) if n else float("nan"),

@@ -360,13 +360,14 @@ angles — directly comparable to an experimental EBSD map.
 
 **`statistics.csv`** — long format `section,key,value`. Sections:
 
-- `grain_size`: `n_grains`, equivalent-diameter `d_eq_{mean,std,min,max}_A`,
+- `grain_size`: `n_grains` (the number of RESOLVED grains, see `n_unresolved` below), equivalent-diameter `d_eq_{mean,std,min,max}_A`,
   log-normal `lognormal_{mu,sigma}_hat`, and `lognormal_ks_{statistic,p}`.
 - `sphericity`: Wadell sphericity `{estimator, mean, std, min, max}`.
 - `n_unresolved` (a row of `grain_size` and `sphericity`, and of their per-phase sections, written
   **only when non-zero**): the number of grains the voxel estimator could not resolve and that were
-  therefore left out of that section (see *Unresolved grains* below). `n_grains` is unchanged, so the
-  statistics are over `n_grains − n_unresolved` grains.
+  therefore left out of that section (see *Unresolved grains* below). `n_grains` of `grain_size` is
+  the number of resolved grains, i.e. the number of grains the statistics are over (total grains =
+  `n_grains + n_unresolved`); without unresolved grains `n_grains` is the total.
 - `topology`: faces-per-grain stats.
 - `boundaries`: `n_boundaries`, total GB area, surface density `S_V_per_A`.
 - `triple_junctions`: total TJ length and line density `L_V_per_A2`.

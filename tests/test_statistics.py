@@ -256,7 +256,8 @@ def test_statistics_zero_volume_grain_excluded_and_counted(tmp_path):
         assert all(np.isfinite(v) for k, v in st[sec].items()
                    if k not in ("estimator", "n_unresolved", "n_grains",
                                 "lognormal_ks_statistic", "lognormal_ks_p"))
-    assert st["grain_size"]["n_grains"] == 3          # declared grains
+    assert st["grain_size"]["n_grains"] == 2          # resolved grains (3 declared - 1 unresolved)
+    assert st["grain_size"]["n_grains"] + st["grain_size"]["n_unresolved"] == 3
     assert st["grain_size"]["d_eq_min_A"] > 0.0       # no d = 0 entry
     assert np.isfinite(st["grain_size"]["lognormal_mu_hat"])
     d = equivalent_diameters(vol[:2])
@@ -285,7 +286,7 @@ def test_statistics_zero_volume_per_phase_counts():
     assert "n_unresolved" not in st["sphericity:alpha"]
     assert st["grain_size:beta"]["n_unresolved"] == 1
     assert st["sphericity:beta"]["n_unresolved"] == 1
-    assert st["grain_size:beta"]["n_grains"] == 2
+    assert st["grain_size:beta"]["n_grains"] == 1     # resolved only (2 grains, 1 unresolved)
     assert np.isfinite(st["sphericity:beta"]["mean"])
     assert st["grain_size"]["n_unresolved"] == 1
 
