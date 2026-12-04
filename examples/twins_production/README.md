@@ -66,7 +66,7 @@ guard rejects at 120 Å (or that are explicitly global) are rescaled, each by th
 | `cu_hplus_L120_flat`, `_power` | box only | — |
 | `cu_hplus_L120_warp` | warp `amplitude` 25 → 8 Å, `correlation_length` 120 → 40 Å | global warp scale (amplitude/correlation/grain-size ratios kept; G6 gradient bound 0.355 < 0.5) |
 | `cu_hplus_L120_additive` | `weight_sigma` 8 → 2.67 Å | G1 empty-cell guard: `weight_sigma` ≤ `min_seed_distance`/6 = 5.76 Å at 120 Å |
-| `cu_hplus_L120_aniso` | box only, **seed 1** | seed 0 at 120 Å stops on the hard gate G28 (1 atom deleted across a purely coherent boundary); seeds 1–3 pass |
+| `cu_hplus_L120_aniso` | box only, **seed 1** | kept from the time when seed 0 at 120 Å stopped on G28 through a false positive at a periodic self-join seam (fixed by the image-aware G28 accounting); seed 0 now passes too |
 | `cu_hplus_L120_selfaff` | `amplitude` 3.6 → 1.2 Å | G1 seed-containment guard: amplitude ≤ 2.88 Å at 120 Å |
 
 `grains.number` stays 10 (the 10 TRDs are the design of the set); at 120 Å the mean TRD cell edge is 55.7 Å
@@ -80,3 +80,7 @@ them at 150 Å).
 `twins_report.md` (targets, stop reason, Σ3ⁿ composition, gate re-measurements), `summary.csv` (gates G1–G32),
 `grains.csv` (`parent_envelope_id`, `generation`, `twin_role`; the LAMMPS molecule id is `parent grain number × 1000 + twin index` (twin index 0 = parent orientation); `grains.csv` has `twin_id`, `molecule_id` and `grain_twin`; `polycrystal.extxyz` has `parent_grain`, `twin_id`, `grain_twin`),
 `twins_contacts.csv` and the `coherent` / `boundary_type` / `sigma_exact` columns of `boundaries.csv`.
+
+The six 360 Å files write `polycrystal.extxyz` as well: its `grain` column is the piece id of every atom (atom order and ids as in
+`polycrystal.data`). In a twin run several pieces share one LAMMPS molecule id (parent × 1000 + twin index, twin index 0 = parent
+orientation), so MD post-processing that needs the individual piece reads it from this file (or from `grains.csv`, `molecule_id`).

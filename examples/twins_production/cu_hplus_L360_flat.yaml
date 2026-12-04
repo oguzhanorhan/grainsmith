@@ -92,6 +92,7 @@ output:
     filename: polycrystal.data
     atom_style: molecular
   xyz:
-    enabled: false
+    enabled: true
+    filename: polycrystal.extxyz
   gnuplot:
     enabled: false

@@ -7,9 +7,10 @@
 #
 # WHAT THIS TEACHES
 #   * curved.method: anisotropic — elongated (ellipsoidal-metric) grains, aspect ratio in [1, 2.5]; SAMPLED engine.
-#   * Differences from the 360 A file: the SEED: 1 instead of 0.  Seed 0 at 120 A stops on the hard gate G28 (1 atom deleted across a purely
-#     coherent boundary, measured=1; the 360 A model of seed 0 is clean); seeds 1, 2 and 3 pass.  Gates are the
-#     user interface of the physics: pick another seed rather than loosen a gate.  Otherwise only the box differs.
+#   * Differences from the 360 A file: the SEED: 1 instead of 0.  With code before the image-aware G28 accounting,
+#     seed 0 at 120 A stopped on G28 through a false positive (a deletion across a periodic self-join seam was booked
+#     on a coherent piece pair; benchmarks note STATUS_aniso_g28); since then seed 0 passes as well.  Seed 1 is kept so
+#     earlier results stay reproducible.  Otherwise only the box differs.
 #     Everything under `twins:` is identical
 #     (f3_target 0.4, tolerance 2e-3, max_generation 2, p_multi 0.5, thickness median 6 layers / sigma 0.5,
 #     m_min = s_min = 3, identity_gate lattice_inherit).
