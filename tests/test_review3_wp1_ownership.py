@@ -362,16 +362,10 @@ def _fcc111_slab(a, n_layers_minus_1=6):
     return blk, L, periodic
 
 
-# YY-5 is held back.  The tolerance cut makes the fill keep BOTH wall layers of a commensurate
-# free-axis slab -- the contract of SingleCrystalTessellation.owns
-# (test_single_crystal.py::test_owns_free_axis_high_wall_owned).  But
-# tests/test_single_crystal.py::test_e2e_slab_single_crystal (10-cell Cu slab, z free)
-# then hard-fails gate G8: N_final = 4200 vs N_est = rho*V = 4000 -> 5.000000000000001 % > 5 %.
-# That test passes only because the fill DELETES both wall layers (3800 atoms, dev exactly
-# 5.0 %).  Resolving needs a G8 decision (qa.py), so the fix is withheld; remove this marker
-# when it is applied.
-@pytest.mark.xfail(strict=True, reason="YY-5 fix withheld: conflicts with test_e2e_slab_single_crystal "
-                                       "via gate G8 (design question, see comment above)")
+# The fill keeps BOTH wall layers of a commensurate free-axis slab (the contract of
+# SingleCrystalTessellation.owns, test_single_crystal.py::test_owns_free_axis_high_wall_owned) and clamps
+# them onto the wall planes; gate G8 compares the volume-equivalent count N_eff = sum 2^(-k_i) with rho*V
+# (decision K-6; tests/test_review3_wp4_gates.py::test_k6_*).
 @pytest.mark.parametrize("a", [4.05, 4.08, 3.52, 3.615])
 def test_yy5_commensurate_fcc111_slab_keeps_every_surface_layer(a):
     """Al / Au / Ni (+Cu): 7 layers x 8 atoms = 56.  The cut at z = 0 / z = L_z used exact

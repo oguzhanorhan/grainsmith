@@ -41,9 +41,9 @@ shipped defaults; thresholds set per-run via the config are noted.
 | G23 | angle-window vs true-CSL Sigma3 area fraction | diagnostic (never trips) | n/a — informational, no threshold |
 | G24 | final (post-warp) per-grain volume fidelity vs. SDOT targets | warn | `WARP_VOLUME_G24_TOL = 0.10` |
 | G25 | texture-component fidelity: configured weight vs. realised count/volume fraction, sampler-term and annealer-term TV, by `component_weight_basis` (`odf_components` only) | diagnostic (never trips) | n/a — informational, no threshold |
-| G26 | atomistic ODF-weighting discretisation floor: tessellation-volume weight vs. atom-count weight | diagnostic (never trips) | n/a — informational, no threshold |
-| G27 | twin geometry closure: TRD volume, box volume, per-piece surface area (`twins:`, polytope path) | hard | `TWIN_CLOSURE_TOL = 1e-9` (relative) |
-| G28 | coherent-twin registry: every coherent {111} contact is a perfect 3-D twin; no atom deleted across a purely coherent boundary | hard | exact (0 failures, 0 atoms) |
+| G26 | atomistic ODF-weighting discretisation floor: tessellation-volume weight vs. atom-count weight (absent when no crystalline phase exists) | diagnostic (never trips) | n/a — informational, no threshold |
+| G27 | twin geometry closure: TRD volume, box volume, per-piece surface area, total contact-area bookkeeping (`twins:`, polytope path); a non-finite term fails | hard | `TWIN_CLOSURE_TOL = 1e-9` (relative) |
+| G28 | coherent-twin registry: every coherent {111} contact is a perfect 3-D twin; no atom deleted at the coherent images of any pair with a coherent contact | hard | exact (0 failures, 0 atoms) |
 | G29 | lamella thickness: mirror-layer separation s ≥ `s_min`, cut-plane layers ≥ `m_min` at creation | hard | `twins.s_min = 3`, `twins.m_min = 3` |
 | G30 | same-orientation contacts create no new misfit (perfect or inherited only) | hard | exact (0 new-misfit contacts) |
 | G31 | achieved vs target for every twin target (f3, f9) and the capacity report | warn | `twins.tolerance` (default `2e-3`) |
@@ -54,6 +54,11 @@ shipped defaults; thresholds set per-run via the config are noted.
 
 `d_nn` = ideal-crystal nearest-neighbour distance (for an amorphous phase `d_ref`, the g(r)
 first-peak position, replaces it in the cutoff expression: see G33 and `docs/physics.md` §11).
+
+**Non-finite measurements.** A warn gate whose measurement is NaN or infinite (a diagnostic that
+could not be evaluated) prints `WARN … non-finite measurement (NaN/inf): the diagnostic could not
+be evaluated` — never `ok` (G9, G12, G13, G15, G19, G21, G24, G35). A hard gate with a non-finite
+term fails (G27, G34).
 
 ## G1 — Configuration schema + cross-field rules (hard)
 
@@ -202,11 +207,25 @@ raise its `cutoff`.
 
 ## G8 — Atom count (warn > 2 %, fail > 5 %)
 
-**Checks.** |N_final − N_est| / N_est with N_est = ρ_atom·V_box − N_deleted.
-WARN above 2 %, **hard-fails above 5 %**. **Trips when.** Unexpectedly large GB
-deletions, a density/occupancy mismatch, or a fill bug. **What to do.** Inspect
-the overlap deletion count in `summary.csv`; check occupancy and lattice
-parameters.
+**Checks.** |N_eff − N_est| / N_est with N_est = ρ_atom·V_box − D, where D is the number of atoms
+overlap removal deleted, each weighted like the atoms that stay (below): D = Σ_deleted 2^(−kᵢ) = N_eff
+before the deletion − N_eff after it (D = N_deleted when no deleted atom sat on a free wall).
+WARN above 2 %, **hard-fails above 5 %**. A non-finite count or density fails the gate
+(it never reads `ok`). **Free-surface boxes.** The fill keeps both wall planes of a commensurate
+lattice on a non-periodic axis (the atoms are placed exactly on the wall), so `N_final` exceeds ρ·V
+by the wall atoms, which carry only part of a lattice site's volume. The gate therefore
+compares the solid-angle (Euler–Maclaurin) weight sum N_eff = Σᵢ 2^(−kᵢ), where kᵢ ∈ {0, 1, 2, 3} is
+the number of free box walls atom i sits on (1/2 on a face, 1/4 on an edge, 1/8 on a corner): a
+Cu(100) 10³-cell slab has N_final = 4200 and N_eff = 4000 = ρ·V; a 5³ nanowire 605 → 500; a 5³ nanocube
+665 → 500. The message prints `N_final` and, only when it differs (some atom sits on a free wall),
+`N_eff`; interior atoms and periodic boxes have N_eff = N_final and the plain message.
+**Deleted wall atoms.** A deleted atom that sat on a free wall removed only 2^(−k) of a site, so the
+estimate subtracts that weight and not 1 (otherwise the comparison would mix a weighted N_eff with an
+unweighted deletion count). Only when D differs from N_deleted does the message end with
+`N_est = rho*V less <D> wall-weighted deletions of <N_deleted> deleted atoms`; every fully periodic
+run and every random-orientation run (no atom exactly on a wall) keeps the plain message, `measured`
+and `passed` bit for bit. **Trips when.** Unexpectedly large GB deletions, a density/occupancy mismatch, or a fill bug. **What to do.**
+Inspect the overlap deletion count in `summary.csv`; check occupancy and lattice parameters.
 
 ## G9 — Composition drift (warn)
 
@@ -304,7 +323,9 @@ percentage point of drift (same rule as G9, never hard-fails). When
 `gb_segregation.enabled`, the achieved enrichment E = c_shell/c_bulk is also
 compared to the target `enrichment`; WARN when off by more than 15 % relative,
 or when it cannot be measured (`E=n/a`, e.g. an empty shell or bulk
-population). **Trips when.** The Bernoulli placement noise pushes a small
+population). A target of 0 (the schema requires `enrichment > 0`; only a direct call of the
+gate can pass 0) has no relative deviation: the gate WARNs and the message says
+`relative deviation undefined: target enrichment is 0`. **Trips when.** The Bernoulli placement noise pushes a small
 dopant count off target, or the shell/bulk split is too small to measure E
 reliably. **What to do.** Increase `grains.number` (more candidate sites) or
 accept the statistical noise — G17 is diagnostic only, mirroring G9's honesty
@@ -826,6 +847,10 @@ into the exported structure — that is the reason G26 exists, and what
 makes the `odf_drift_max` guarantee honest about what it does and does
 not cover.
 
+**Absent without a crystalline phase.** A run with no crystalline phase (a single-phase glass, or a
+multiphase run whose phases are all glass) has no ODF to weight and records no G26 row; a run with a crystalline
+and an amorphous phase gets one G26 row over the crystalline phase(s) only.
+
 **NOT EVALUATED (never a false `0.0`)** whenever the atom counts driving
 `w_atom` are absent or all zero — `analyze_grains` sets `n_atoms` to 0
 per grain when the atom block is omitted, and a zero-sum weight vector
@@ -862,11 +887,14 @@ represent one grain, not of any targeting or annealing setting.
 
 ## G27 — Twin geometry closure (hard; `twins:` runs, polytope path)
 
-**Checks.** The twin pieces are exact convex polytopes: Σ piece volumes of every TRD equals
-the TRD volume, Σ over TRDs equals the box volume, and the contact (grain-boundary)
-areas touching a piece sum to its surface area, re-measured against
-`scipy.spatial.ConvexHull`. **Trips when** any relative closure error exceeds
-`TWIN_CLOSURE_TOL = 1e-9` (typical values are 1e-15). **What to do.** A trip is an internal
+**Checks.** The twin pieces are exact convex polytopes. Four relative closure terms are
+gated and all printed: the TRD volume (Σ piece volumes of every TRD equals the TRD volume), the
+box volume (Σ over TRDs equals the box volume), the piece surface area (the contact
+(grain-boundary) areas touching a piece sum to its surface area, re-measured against
+`scipy.spatial.ConvexHull`) and the total contact-area bookkeeping. **Trips when** any
+relative closure error exceeds `TWIN_CLOSURE_TOL = 1e-9` (typical values are 1e-15), or when a
+term is non-finite (NaN/inf): it is named in the message and fails the gate (a NaN is never
+read as zero). **What to do.** A trip is an internal
 error (polygon clipping), not a configuration problem — report it with the seed. The
 sample-based engine (curved envelopes) has no exact closure: G27 is recorded as n/a and the
 quadrature/Crofton uncertainty is reported in `twins_report.md`.
@@ -880,21 +908,24 @@ is re-tested from the final orientations and origins: the plane sits at a half-i
 lattices (1-D) **and** lattice b is the mirror image of lattice a through the adjacent layer plane
 up to an FCC lattice vector and a cubic symmetry (3-D: in-plane and normal offsets — the 1-D
 test alone misses in-plane offsets, which put atoms on top of each other across the plane).
-Atomistically, no atom may be deleted by overlap removal across a boundary that is
-purely coherent: a deletion is counted when its piece pair is purely coherent **and** the periodic
-image of the deleted pair equals the shift of one of that pair's coherent contacts (the two atoms
-touch through that contact). Two pieces that also touch across a periodic seam of the box (another
-image, e.g. a domain that meets its own image) can overlap there without any registry fault; such a
-seam deletion is ordinary overlap removal and is not counted. **Trips when** any coherent contact fails
-or any such atom is deleted.
+Atomistically, no atom may be deleted by overlap removal at a coherent contact: the deletions are
+counted for every pair that has a coherent contact (not only for purely coherent pairs), and a deletion
+is counted when the periodic image of the deleted pair equals the shift of one of that pair's
+coherent contacts (the two atoms touch through that contact). Two pieces that also touch across a
+periodic seam of the box or through an incoherent plane (another image) can overlap there without any
+registry fault; such a deletion is ordinary overlap removal and is not counted, and an image that a
+non-coherent contact of the pair also has is not certified as coherent. Without the image bookkeeping
+only purely coherent pairs are counted. The message says which count it is: `N atoms deleted at listed
+coherent contacts` (image-aware count, every pipeline run with overlap removal) or `N atoms deleted across purely coherent
+boundaries` (pair-level fallback). **Trips when** any coherent contact fails or any such atom is deleted.
 **What to do.** Internal error; report with the seed. On the sample-based engine (curved envelopes) the
 build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
 behind this gate cannot be tripped by a sliver the build never looked at (`twins.sample.min_area_A2` has no
 effect on this decision).
 
 **Commensurate mode.** Applies unchanged and is the central physical gate: every coherent contact — including
-the ones that cross a periodic face — is re-measured as a perfect 3-D twin, and no atom is deleted across a purely
-coherent boundary (measured: 0 in every validation structure).
+the ones that cross a periodic face — is re-measured as a perfect 3-D twin, and no atom is deleted at a listed
+coherent contact (measured: 0 in every validation structure).
 
 ## G29 — Lamella thickness (hard; `twins:` runs)
 
@@ -982,6 +1013,10 @@ lists, per phase, `d_min`, `r1`, `d_ref` and the source of `d_ref`; the same val
 0.85·2.47 Å = 2.0995 Å < 2.3278 Å passes, a user `d_ref` of 3.0 Å (cutoff 2.55 Å) fails.
 **What to do.** Use a factor below `d_min / d_ref` (printed) or an absolute cutoff smaller than the
 shortest pair; a strongly relaxed glass with `d_min / r1` below 0.85 needs a smaller factor.
+**Invalid input fails closed.** A cutoff, `d_min` or `d_ref` that is not finite (and, for the two lengths,
+positive) cannot be compared or turned into the printed advice: the gate fails with `refused` and
+names the offending value, never `ok` (the schema already requires `crystal.amorphous.d_ref > 0`;
+`.inf` is the one value that passes it).
 
 ## G34 — No artificial periodicity (hard; amorphous phases; evaluated before the fill)
 
@@ -1003,8 +1038,9 @@ smaller grains. The gate runs before any atom is generated.
 
 **Checks.** The window construction copies the glass exactly, so the pair distribution of the
 output must agree with the input up to the finite sample of centres. G35 compares
-`g_out(r)` of the **interior** atoms of the amorphous grains (at least `r_hi` from their boundary,
-so every neighbour within `r_hi` is in the grain; `r_hi = 2·d_ref`) with `g_in(r)` of the input cell,
+`g_out(r)` of the **interior** atoms of the amorphous grains (at least `r_hi` from their boundary
+and, on every non-periodic axis, from the free box walls, so every neighbour within `r_hi` is in the
+grain; `r_hi = 2·d_ref`) with `g_in(r)` of the input cell,
 in 0.1 Å bins from the glass' own shortest pair to `r_hi`, as the relative L2 distance
 `sqrt(Σ(g_out−g_in)²)/sqrt(Σ(g_in−1)²)`. It warns above `AMORPHOUS_GR_DIAG_WARN = 0.25`; the value is
 calibrated on sampling noise (`benchmarks/T1_amorphous/g35_calibration.csv`: 99th percentile 0.23

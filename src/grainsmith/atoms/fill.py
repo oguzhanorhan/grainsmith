@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from grainsmith.constants import FILL_CHUNK, FILL_POOL_RAM_FRACTION
+from grainsmith.constants import FILL_CHUNK, FILL_POOL_RAM_FRACTION, SINGLE_WINDOW_TOL
 from grainsmith.errors import TessellationError
 from grainsmith.memory import (
     build_memory_guard_message,
@@ -253,7 +253,13 @@ def fill_grain(
         For each basis atom f: X_lab = R(q_i) @ A @ (T + f) + c_i
         Keep if tess.owns(X_lab, grain_id)            # compact home cell
                 (``owns_home_frame`` when the tessellation has one)
-                and box-clipped on non-periodic axes.
+                and box-clipped on non-periodic axes: the closed window
+                [-tol*L, (1+tol)*L] (tol = SINGLE_WINDOW_TOL, the same band
+                ``SingleCrystalTessellation.owns`` uses) keeps BOTH wall planes of a
+                commensurate lattice, whose coordinates float64 rounding puts at
+                -9e-16 or L + 1e-15; the atoms kept in the bands are CLAMPED onto the
+                wall (a LAMMPS ``boundary f`` box loses atoms outside [0, L]).  Atoms
+                strictly inside are untouched, bit for bit.
         Species: fixed per site, or sampled from the site occupancy dict
         (vectorized, one rng draw batch per basis site, deterministic order).
 
@@ -340,12 +346,19 @@ def fill_grain(
         keep = owns_fn(X_lab, grain_id)
         for ax in range(3):
             if not periodic[ax]:
-                keep &= (X_lab[:, ax] >= 0.0) & (X_lab[:, ax] <= L[ax])
+                # closed window with the tessellation's own tolerance band: an exact
+                # ``0 <= x <= L`` deleted a whole commensurate wall plane at random
+                keep &= ((X_lab[:, ax] >= -SINGLE_WINDOW_TOL * L[ax])
+                         & (X_lab[:, ax] <= (1.0 + SINGLE_WINDOW_TOL) * L[ax]))
 
         if not np.any(keep):
             continue
 
-        all_pos.append(X_lab[keep])
+        X_keep = X_lab[keep]                                   # a copy: safe to clamp in place
+        for ax in range(3):
+            if not periodic[ax]:
+                X_keep[:, ax] = np.clip(X_keep[:, ax], 0.0, L[ax])
+        all_pos.append(X_keep)
         sites = np.tile(site_pattern, len(T_chunk))
         all_site.append(sites[keep])
 

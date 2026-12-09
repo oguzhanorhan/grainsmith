@@ -264,6 +264,28 @@ def grain_extents(tess, grain_ids) -> np.ndarray:
     return out
 
 
+def _free_wall_distance(tess, pos: np.ndarray) -> np.ndarray | None:
+    """Distance (A) of every row of *pos* to the nearest FREE (non-periodic) box wall.
+
+    ``None`` when no axis is free.  ``tess.margin`` is the distance to the grain's boundary with
+    other grains (or, for a single grain, to its self-image at the periodic faces); a free wall
+    is neither, so it is not in the margin -- yet no atom lies beyond it.  Every backend that can
+    carry an amorphous phase stores ``_periodic`` and either ``_L`` (orthogonal box) or, for the
+    single-crystal tessellation, the box matrix ``_H`` with its perpendicular face heights.
+    """
+    periodic = tess._periodic
+    free = [ax for ax in range(3) if not periodic[ax]]
+    if not free:
+        return None
+    pos = np.asarray(pos, dtype=np.float64).reshape(-1, 3)
+    if hasattr(tess, "_H"):                                   # SingleCrystalTessellation
+        frac = (tess._Hinv @ pos.T).T
+        d = np.minimum(frac, 1.0 - frac) * tess._face_height
+    else:
+        d = np.minimum(pos, np.asarray(tess._L, dtype=np.float64) - pos)
+    return d[:, free].min(axis=1)
+
+
 def gr_interior_histogram(
     atoms_pos: np.ndarray, atoms_grain: np.ndarray, tess, grain_ids,
     edges: np.ndarray, shell_width: float,
@@ -271,9 +293,13 @@ def gr_interior_histogram(
     """Pooled pair histogram of the INTERIOR atoms of the given grains.
 
     An atom is interior when its boundary margin is at least ``shell_width``
-    (G35 passes the compared range ``r_hi``): every neighbour within ``r_hi``
-    of it then lies inside the grain's own cell.  The one thing that can still be
-    missing is a neighbour that overlap removal deleted within the cutoff of the
+    (G35 passes the compared range ``r_hi``) AND, on every non-periodic axis, it is
+    at least ``shell_width`` from both box walls: every neighbour within ``r_hi``
+    of it then lies inside the grain's own cell and inside the box.  (The margin does
+    not see a free wall -- it is not a grain boundary -- so without the wall distance
+    an atom at a free surface would count as interior while its neighbours beyond
+    the surface are missing: a g(r) deficit at large r.)  The one thing that can
+    still be missing is a neighbour that overlap removal deleted within the cutoff of the
     boundary -- an undercount confined to the largest bins (pairs of about r_hi
     pointing straight at the boundary), small compared with the threshold of the
     relative L2 statistic.  Neighbours are searched among the SAME grain's atoms
@@ -290,7 +316,11 @@ def gr_interior_histogram(
             continue
         pos = atoms_pos[sel]
         margin = tess.margin(pos, int(i))
-        core = pos[margin >= shell_width]
+        interior = margin >= shell_width
+        wall = _free_wall_distance(tess, pos)
+        if wall is not None:
+            interior &= wall >= shell_width
+        core = pos[interior]
         if len(core) == 0:
             continue
         cum = cKDTree(core).count_neighbors(cKDTree(pos), edges)
@@ -304,8 +334,14 @@ def gr_l2_distance(g_out: np.ndarray, g_in: np.ndarray, edges: np.ndarray,
                    r_lo: float) -> float:
     """Relative L2 distance sqrt(sum (g_out-g_in)^2)/sqrt(sum (g_in-1)^2) over
     the bins whose upper edge exceeds ``r_lo`` (below the glass' own shortest
-    pair both g are 0 and carry no information)."""
+    pair both g are 0 and carry no information).
+
+    ``nan`` when the reference carries no information to normalise by (``den == 0``: no bin
+    above ``r_lo`` -- ``d_min < r_hi < ceil(d_min / dr) * dr`` -- or ``g_in == 1`` on all of
+    them).  G35 turns a non-finite value into a WARN instead of an ``ok``; it never aborts the run."""
     mask = edges[1:] > r_lo
     num = float(np.sum((g_out[mask] - g_in[mask]) ** 2))
     den = float(np.sum((g_in[mask] - 1.0) ** 2))
+    if den == 0.0:
+        return float("nan")
     return float(np.sqrt(num / den))

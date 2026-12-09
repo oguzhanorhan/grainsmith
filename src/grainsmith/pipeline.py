@@ -1092,7 +1092,7 @@ def _summary_rows(
     from grainsmith.constants import AMU_PER_A3_TO_G_PER_CM3
     from grainsmith.io.lammps import _resolve_masses
     from grainsmith.io.reports import summary_mapping_rows
-    from grainsmith.qa import nominal_composition
+    from grainsmith.qa import free_wall_k, nominal_composition
     from grainsmith.tessellation.flat import FlatTessellation
     from grainsmith.tessellation.warp import is_warp_geometry
 
@@ -1539,13 +1539,33 @@ def _summary_rows(
                      species_masses.get(sp, 0.0) / total_mass
                      if total_mass > 0.0 else float("nan")))
 
+    # MATERIAL density: the atoms of a box with free (non-periodic) faces include BOTH wall planes of
+    # a commensurate crystal, which carry 2^(-k) of a site's volume (k = free walls the atom sits ON,
+    # the weight G8 uses; K-6), so a literal len(atoms)/V reads an ideal slab 5 % too dense.  The
+    # weights are taken from the FINAL atoms' positions in the material box [0, L] (the writers
+    # shift COPIES by vacuum/2; atoms.pos is never shifted).  Without an atom on a wall (every fully
+    # periodic run, every random-orientation run) the counts below ARE len(atoms) and total_mass.
+    # mass_total_amu and the export rows stay literal (the atoms of the file, the exported box).
+    material_count: float = len(atoms)
+    material_mass = total_mass
+    if not all(config.box.periodic):
+        k_wall = free_wall_k(atoms.pos, material_lengths, config.box.periodic)
+        if np.any(k_wall):
+            w_atom = np.ldexp(1.0, -k_wall)
+            species_u, species_inv = np.unique(atoms.species, return_inverse=True)
+            w_species = np.bincount(species_inv.ravel(), weights=w_atom,
+                                    minlength=len(species_u))
+            material_count = float(np.sum(w_atom))
+            material_mass = float(sum(w * mass_map[sp] for sp, w
+                                      in zip(species_u.tolist(), w_species.tolist(),
+                                             strict=True)))
     rows.append(("atoms", "mass_total_amu", total_mass))
     rows.append(("atoms", "number_density_material_per_A3",
-                 len(atoms) / material_volume))
+                 material_count / material_volume))
     rows.append(("atoms", "number_density_export_per_A3",
                  len(atoms) / export_volume))
     rows.append(("atoms", "density_material_g_cm3",
-                 total_mass / material_volume * AMU_PER_A3_TO_G_PER_CM3))
+                 material_mass / material_volume * AMU_PER_A3_TO_G_PER_CM3))
     rows.append(("atoms", "density_export_g_cm3",
                  total_mass / export_volume * AMU_PER_A3_TO_G_PER_CM3))
 
@@ -1796,6 +1816,7 @@ def run(config: RunConfig, jobs: int = 1,
     from grainsmith.qa import (
         GateResult,
         QAGates,
+        free_wall_weighted_count,
         gate_g3_voxel,
         gate_g7_min_distance,
         gate_g8_atom_count,
@@ -2445,6 +2466,11 @@ def run(config: RunConfig, jobs: int = 1,
             else:
                 gates.record(GateResult(
                     "G33", True, message="n/a (overlap removal disabled)"))
+        # G8 weights the wall atoms (K-6): N_eff of the atoms about to go into overlap removal, so
+        # the deleted volume sum_deleted 2^(-k_i) = N_eff(before) - N_eff(host after) can be formed
+        # below in the same frame (the material box [0, L]); a fully periodic box has no wall.
+        n_fill_eff = (free_wall_weighted_count(atoms.pos, L, periodic)
+                      if not all(periodic) else None)
         t = time.perf_counter()
         atoms, ledger, cutoff = _stage_overlap(config, atoms, tess,
                                                d_ref_min,
@@ -2510,6 +2536,13 @@ def run(config: RunConfig, jobs: int = 1,
         # --- doping (G17/G18) ---
         # G8/G9 measure the HOST lattice: snapshot before dopants exist.
         n_host_final = len(atoms)
+        # G8 on a free-surface box: the kept wall planes weigh 1/2, 1/4, 1/8 of a site (K-6);
+        # taken from the HOST positions here, before doping appends / reorders atoms.
+        n_host_eff = free_wall_weighted_count(atoms.pos, L, periodic)
+        # ... and a deleted atom on a free wall removed only 2^(-k) of a site: the weighted deletion
+        # count (None = nothing to correct: periodic box, or overlap removal off -> nothing deleted)
+        n_deleted_eff = (n_fill_eff - n_host_eff
+                         if ledger is not None and n_fill_eff is not None else None)
         host_species_u, host_counts_u = np.unique(atoms.species,
                                                   return_counts=True)
         doping_res = None
@@ -2587,7 +2620,9 @@ def run(config: RunConfig, jobs: int = 1,
         # reports per phase, never a global mix (differing atom number
         # densities across phases would make a global number meaningless).
         # With an amorphous phase there is no ODF to weight: G26 is evaluated
-        # over the CRYSTALLINE phases only (none for an all-amorphous run).
+        # over the CRYSTALLINE phases only.  A run without one (single-phase
+        # amorphous, or a multiphase run whose phases are ALL amorphous) records
+        # no G26 row at all -- an empty per-phase row would carry no statistic.
         g26_vol = np.array([r.volume_A3 for r in grain_reports], dtype=np.float64)
         g26_nat = np.array([r.n_atoms for r in grain_reports], dtype=np.float64)
         if not any_amorphous:
@@ -2598,14 +2633,15 @@ def run(config: RunConfig, jobs: int = 1,
         elif multiphase:
             assert phase_of is not None and phase_names is not None
             keep_ph = [k for k, f in enumerate(amorph_flags) if not f]
-            keep_g = np.isin(phase_of, keep_ph)
-            remap = {k: j for j, k in enumerate(keep_ph)}
-            gates.record(gate_g26_odf_weighting_floor(
-                g26_vol[keep_g], g26_nat[keep_g],
-                phase_of=np.array([remap[int(k)] for k in phase_of[keep_g]],
-                                  dtype=np.intp),
-                phase_names=[phase_names[k] for k in keep_ph],
-            ))
+            if keep_ph:
+                keep_g = np.isin(phase_of, keep_ph)
+                remap = {k: j for j, k in enumerate(keep_ph)}
+                gates.record(gate_g26_odf_weighting_floor(
+                    g26_vol[keep_g], g26_nat[keep_g],
+                    phase_of=np.array([remap[int(k)] for k in phase_of[keep_g]],
+                                      dtype=np.intp),
+                    phase_names=[phase_names[k] for k in keep_ph],
+                ))
         boundary_reports = analyze_boundaries(
             tess, quats, crystal.sym_quats, crystal.A, L, periodic,
             ledger=ledger, csl=config.analysis.csl,
@@ -2625,7 +2661,8 @@ def run(config: RunConfig, jobs: int = 1,
             # polytope path: the registry audit is exact; sample path: the audit
             # reports the same fields from its re-measurement (twins/sampled.py)
             gates.require(gate_g28_twin_registry(
-                twin_res.report, n_deleted_coherent(twin_res, boundary_reports, ledger)))
+                twin_res.report, n_deleted_coherent(twin_res, boundary_reports, ledger),
+                image_aware=ledger is not None and ledger.images_recorded))
         # G8/G9: multiphase runs expect Σ_p ρ_p·V_p^assigned atoms and a
         # volume-weighted nominal composition mix.
         if phase_atom_weights is not None:
@@ -2639,7 +2676,8 @@ def run(config: RunConfig, jobs: int = 1,
             nominal = nominal_composition(crystal.basis.species,
                                           crystal.basis.occupancy)
         gates.require(gate_g8_atom_count(
-            n_host_final, n_deleted, rho_eff, float(np.prod(L))))
+            n_host_final, n_deleted, rho_eff, float(np.prod(L)), n_eff=n_host_eff,
+            n_deleted_eff=n_deleted_eff))
         gates.record(gate_g9_composition(
             dict(zip(host_species_u.tolist(), host_counts_u.tolist(),
                      strict=True)),

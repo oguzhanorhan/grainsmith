@@ -106,15 +106,18 @@ def pair_table(res) -> dict[tuple[int, int], dict]:
             continue
         key = (min(a, b), max(a, b))
         d = pairs.setdefault(key, dict(area=0.0, coh=0.0, by={}, code=int(ct["strict_code"][k]),
-                                       coh_shifts=[]))
+                                       coh_shifts=[], other_shifts=[]))
         d["area"] += float(ct["area"][k])
         lab = str(ct["label"][k])
         d["by"][lab] = d["by"].get(lab, 0.0) + float(ct["area"][k])
+        # contact (a, b, s): x_a = y_b + s.  Stored oriented lo -> hi: x_lo = y_hi + s_lohi.
+        sh = np.asarray(ct["shift"][k], dtype=np.float64)
+        sh = sh if a <= b else -sh
         if lab == "coherent_twin":
             d["coh"] += float(ct["area"][k])
-            # contact (a, b, s): x_a = y_b + s.  Stored oriented lo -> hi: x_lo = y_hi + s_lohi.
-            sh = np.asarray(ct["shift"][k], dtype=np.float64)
-            d["coh_shifts"].append(sh if a <= b else -sh)
+            d["coh_shifts"].append(sh)
+        else:
+            d["other_shifts"].append(sh)
     return pairs
 
 
@@ -140,15 +143,22 @@ def boundaries_extra(res, boundary_reports) -> dict[str, list]:
 def n_deleted_coherent(res, boundary_reports, ledger=None, tol_A: float = IMAGE_MATCH_TOL_A) -> int:
     """Atoms deleted by overlap removal across a coherent contact (gate G28).
 
-    A deletion is booked when its piece pair is purely coherent (every listed contact of the
-    pair is a coherent twin plane) AND the periodic image of the deleted pair equals the shift
-    of one of that pair's coherent contacts, so that the two atoms touch THROUGH that contact.
-    A pair of the same two pieces that touches across a periodic seam (another image) is not a
-    coherent-plane overlap, however the contact table lists the pair.
+    With *ledger* carrying the image bookkeeping (``OverlapLedger.images_recorded``) a deletion is
+    booked when the periodic image of the deleted pair equals the shift of one of the pair's
+    coherent contacts, so that the two atoms touch THROUGH that contact.  This holds for every
+    pair that has a coherent contact, purely coherent or not: a pair that also touches across a
+    periodic seam, or through an incoherent plane, keeps its coherent contact checked, and a
+    deletion at one of the pair's OTHER contacts (another image) is not a coherent-plane overlap.
+    A deletion at an image that a non-coherent contact of the same pair also has is not certified
+    as coherent either (the two contacts cannot be told apart by their image); a pair of convex
+    pieces has at most one contact per image, so this only arises for inconsistent tables.
 
-    With *ledger* carrying the image bookkeeping (``OverlapLedger.images_recorded``) the test is
-    the one above.  Without it (``ledger`` omitted or recorded without images) the pair-level
-    count ``r.n_overlap_deleted`` is returned, as before (image-blind).
+    Without the image bookkeeping (``ledger`` omitted or recorded without images) the only
+    available number is the pair-level count ``r.n_overlap_deleted``, which cannot say which
+    contact a deletion belongs to.  It is returned for a PURELY coherent pair (every listed contact
+    of the pair is a coherent twin plane) and a pair that also has a non-coherent contact is not
+    counted: an incoherent or seam deletion is never booked as coherent.  The image-aware path
+    above is the exact test; pipeline G28 always runs with it for twin runs with overlap removal.
 
     Contact (a, b, s) means ``x_a = y_b + s``; for the stored positions ``r_lo`` / ``r_hi`` of
     the two deleted atoms ``(r_hi - r_lo) - minimg(r_hi - r_lo) = -s_lohi`` (see
@@ -160,15 +170,18 @@ def n_deleted_coherent(res, boundary_reports, ledger=None, tol_A: float = IMAGE_
     for r in boundary_reports:
         key = (r.grain_i, r.grain_j)
         d = pairs.get(key)
-        if d is None or not (d["coh"] >= d["area"] * (1.0 - 1e-12) and d["area"] > 0):
+        if d is None or not d["coh"] > 0:
             continue
         if not image_aware:
-            tot += int(r.n_overlap_deleted)
+            if d["coh"] >= d["area"] * (1 - 1e-12):            # purely coherent pair
+                tot += int(r.n_overlap_deleted)
             continue
         wanted = [-np.asarray(s, dtype=np.float64) for s in d["coh_shifts"]]
+        foreign = [-np.asarray(s, dtype=np.float64) for s in d["other_shifts"]]
         for img, cnt in ledger.deletions_by_pair_image.get(key, {}).items():
             im = np.asarray(img, dtype=np.float64)
-            if any(float(np.max(np.abs(im - w))) <= tol_A for w in wanted):
+            if (any(float(np.max(np.abs(im - w))) <= tol_A for w in wanted)
+                    and not any(float(np.max(np.abs(im - f))) <= tol_A for f in foreign)):
                 tot += int(cnt)
     return tot
 

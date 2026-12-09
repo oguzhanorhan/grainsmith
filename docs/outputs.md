@@ -339,10 +339,21 @@ explicit. Each species also has `{sp}_n_final` and
 `{sp}_final_mass_fraction`; `n_species_final` counts the species present.
 The `lammps_masses` section records the actual exported masses, including
 `output.lammps.masses` overrides. In the `atoms` section, `mass_total_amu`,
-`number_density_material_per_A3`, `number_density_export_per_A3`,
-`density_material_g_cm3` and `density_export_g_cm3` use the FINAL atom
-counts and those same masses. The material/export densities differ only
-in their denominators (before/after vacuum padding). They are box-average
+`number_density_export_per_A3` and `density_export_g_cm3` use the FINAL
+atom counts and those same masses literally: every atom of the file, over
+the exported box including the vacuum padding.
+`number_density_material_per_A3` and `density_material_g_cm3` divide by
+the material volume (before padding) and use the free-wall weighted count
+N_eff = Σᵢ 2^(−kᵢ) and the weighted mass Σᵢ mᵢ·2^(−kᵢ) of the final atoms,
+where kᵢ ∈ {0, 1, 2, 3} is the number of free (non-periodic) box walls the
+atom sits ON (evaluated in the material box [0, L], before the export
+shift). A commensurate crystal on a free axis keeps both wall planes, and
+those atoms carry only 1/2 (face), 1/4 (edge) or 1/8 (corner) of a site's
+volume, so an ideal Cu(100) 10-cell slab reads the bulk density
+(8.9345 g/cm³), not 5 % more; this is the same weight gate G8 uses. In a
+fully periodic box, and in any run with no atom exactly on a free wall
+(every random-orientation polycrystal), all weights are 1 and the rows
+equal `len(atoms)/V` and `mass_total_amu/V` exactly. They are box-average
 densities of the generated, unrelaxed structure, not measurements of an
 equilibrated bulk phase; `crystal,density_g_cm3` remains the ideal-crystal
 basis density. Multiphase nominal atom fractions use expected atom counts
