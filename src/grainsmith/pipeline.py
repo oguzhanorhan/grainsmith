@@ -541,6 +541,13 @@ def _stage_tessellation(
     # base is an intermediate object whose grain shapes never reach outputs.
     base: Any
     if sdot is not None:
+        if curved.base in ("additive_weights", "anisotropic"):
+            # resolve Rule 10 rejects this at G1; kept here so a programmatic
+            # caller cannot get the base silently replaced either.
+            raise ConfigError(
+                "grains.size_distribution replaces the warp base by a "
+                "volume-fitted power diagram, so boundaries.curved.base "
+                f"{curved.base!r} would be discarded (use 'flat' or 'power').")
         base = sdot.tess          # volume-fitted power base (never guards
         # at construction; stamped anyway, for consistency).
         base.memory_limit_bytes = limit_bytes
@@ -995,11 +1002,22 @@ def _analysis_voxel_grid(config: RunConfig, tess):
     boundaries.csv would silently use the tessellation's own 'auto' grid while
     grains.csv/statistics.csv use the explicit one (a cross-file desync whenever
     the user overrides ``analysis.voxel_grid``).
+
+    ``voxel_import`` is the exception: the imported label field IS the geometry
+    (``fill`` atomizes it, ``boundaries.csv`` / ``mdf.csv`` / G12 / G23 read
+    ``tess.voxel_grid`` through ``get_voxel_grid``), so its own grid is the
+    analysis grid whatever ``analysis.voxel_grid`` says — an integer would only
+    resample the field by nearest lookup (no information gained at a finer grid,
+    small grains lost at a coarser one) and used to split the consumers between
+    two grids.  resolve.py warns that the integer is ignored.
     """
     from grainsmith.analysis.grains import get_voxel_grid
     from grainsmith.tessellation.voxel import build_voxel_grid, voxel_grid_shape
+    from grainsmith.tessellation.voxel_import import VoxelTessellation
 
     L = np.asarray(config.box.lengths, dtype=np.float64)
+    if isinstance(tess, VoxelTessellation):
+        return tess.voxel_grid
     if isinstance(config.analysis.voxel_grid, int):
         # Only curved backends carry a ``_voxel`` slot; flat/single use exact
         # geometry and never share a grid, so build fresh for them.
@@ -1251,7 +1269,10 @@ def _summary_rows(
             # gaussian + correlation_length is the complete row set --
             # hurst/l_min/l_max/hurst_estimated apply only to the
             # self_affine spectrum, which this branch never sees.
-            rows.append(("tessellation", "base", curved.base))
+            # the base the warp actually displaces: a size_distribution replaces
+            # 'flat' by the volume-fitted power diagram (_stage_tessellation)
+            rows.append(("tessellation", "base",
+                         "power" if sdot_res is not None else curved.base))
             rows.append(("tessellation", "amplitude_A", curved.amplitude))
             rows.append(("tessellation", "spectrum", curved.spectrum))
             rows.append(("tessellation", "correlation_length_A",
@@ -1676,8 +1697,16 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
             for ax, name in enumerate("xyz"):
                 fh.write(f"rms_u_{name} "
                          f"{fmt(float(np.sqrt(np.mean(u[ax] ** 2))))}\n")
-            fh.write("max_norm_u "
-                     f"{fmt(float(np.max(np.sqrt(np.sum(u ** 2, axis=0)))))}\n")
+            max_norm = float(np.max(np.sqrt(np.sum(u ** 2, axis=0))))
+            fh.write(f"max_norm_u {fmt(max_norm)}\n")
+            # The lines above describe the RAW grid field.  On a free axis the
+            # wall-normal component is tapered to zero at the walls over
+            # D = max(ℓ, 2·max‖u‖) (tessellation/warp.py, module docstring);
+            # record D only when a free axis exists.
+            if not all(config.box.periodic):
+                taper = max(float(_curved_cfg(config).correlation_length),
+                            2.0 * max_norm)
+                fh.write(f"wall_taper_length {fmt(taper)}\n")
         written.append(p)
 
     if config.boundaries.geometry != "flat":
@@ -2050,7 +2079,7 @@ def run(config: RunConfig, jobs: int = 1,
             t = time.perf_counter()
             assert config.twins is not None and config.twins.commensurate is not None
             comm_plan = make_plan(config.twins.commensurate, float(crystal.A[0, 0]),
-                                  config.twins.s_min)
+                                  config.twins.s_min, config.twins.m_min)
             n = comm_plan.n_grains
             msd = wigner_seitz_radius(float(np.prod(L)), n)   # informative
             tess = SlabTessellation(comm_plan.slabs, comm_plan.L)
@@ -2660,8 +2689,12 @@ def run(config: RunConfig, jobs: int = 1,
 
             # polytope path: the registry audit is exact; sample path: the audit
             # reports the same fields from its re-measurement (twins/sampled.py)
+            # no overlap removal -> no ledger -> no atomistic count to certify:
+            # G28 says "not evaluated" (same pass/fail) instead of "0 atoms deleted"
             gates.require(gate_g28_twin_registry(
-                twin_res.report, n_deleted_coherent(twin_res, boundary_reports, ledger),
+                twin_res.report,
+                None if ledger is None
+                else n_deleted_coherent(twin_res, boundary_reports, ledger),
                 image_aware=ledger is not None and ledger.images_recorded))
         # G8/G9: multiphase runs expect Σ_p ρ_p·V_p^assigned atoms and a
         # volume-weighted nominal composition mix.

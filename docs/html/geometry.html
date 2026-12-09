@@ -341,9 +341,17 @@ boundaries: {geometry: flat}
 <h2 id="3-curved--domain-warped-voronoi-gaussian-spectrum">3. Curved — domain-warped Voronoi (Gaussian spectrum)</h2>
 <p><strong>What it does.</strong> The <code>curved</code> geometry with <code>method: warp</code> (the default curved
 method) takes a flat (or power) base tessellation and <strong>displaces space</strong> by a
-smooth, periodic, divergence-free Gaussian random field (GRF). Straight Voronoi
-faces become gently curved surfaces, mimicking the wavy grain boundaries seen in
-real microstructures — without changing grain topology or adjacency.</p>
+smooth, periodic Gaussian random field (GRF) whose three components are
+<strong>independent</strong> scalar fields. No solenoidal projection is applied, so the
+displacement is not volume-preserving: cell volumes change, and with
+<code>grains.size_distribution</code> gate G24 re-measures the final volumes against the
+targets. Straight Voronoi faces become gently curved surfaces, mimicking the wavy
+grain boundaries seen in real microstructures — without changing grain topology
+or adjacency.</p>
+<p>With <code>geometry: curved</code> and no <code>curved:</code> block the defaults of the table below
+are used (method <code>warp</code>, <code>amplitude: 4.0</code>, <code>correlation_length: 15.0</code>); they are
+resolved into <code>resolved_config.yaml</code> at G1 and checked by Rules 7–9 like an
+explicit block.</p>
 <p><strong>Parameters</strong> (<code>boundaries.curved</code>, <code>method: warp</code>, <code>spectrum: gaussian</code>):</p>
 <table>
 <thead>
@@ -361,7 +369,7 @@ real microstructures — without changing grain topology or adjacency.</p>
 </tr>
 <tr>
 <td><code>base</code></td>
-<td>base tessellation to warp: <code>flat</code>, <code>power</code>, <code>additive_weights</code>, <code>anisotropic</code></td>
+<td>base tessellation to warp: <code>flat</code>, <code>power</code>, <code>additive_weights</code> (<code>weight_sigma ≤ min_seed_distance / 6</code>, Rule 9), <code>anisotropic</code>. With <code>grains.size_distribution</code> the base is the SDOT power diagram: use <code>flat</code> (implied) or <code>power</code>; <code>additive_weights</code> / <code>anisotropic</code> are refused (Rule 10) and <code>summary.csv</code> reports <code>power</code></td>
 <td><code>flat</code></td>
 </tr>
 <tr>
@@ -388,7 +396,9 @@ real microstructures — without changing grain topology or adjacency.</p>
   tapered to zero at the free walls over <code>D = max(ℓ, 2·max‖u‖)</code> (C¹ smoothstep), so
   a warped grain never leaves the box and the free surface is not moved; the
   tangential components and every periodic axis are untouched (a fully periodic
-  run is unchanged). G6 is evaluated on the tapered field.</li>
+  run is unchanged). G6 is evaluated on the tapered field, and the taper length
+  is recorded in <code>diagnostics/warp_field_stats.dat</code> (<code>wall_taper_length</code>, verbose
+  ≥ 3, only when a free axis exists).</li>
 </ul>
 <pre><code class="language-yaml"># examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
 box: {lengths: [80.0, 80.0, 80.0]}
@@ -649,7 +659,7 @@ diagram: each seed carries an additive radius, so cells meet on hyperbolic
 <tbody>
 <tr>
 <td><code>weight_sigma</code></td>
-<td>weight spread σ_w (Å). <strong>Constraint:</strong> <code>σ_w ≤ min_seed_distance / 6</code></td>
+<td>weight spread σ_w (Å). <strong>Constraint:</strong> <code>σ_w ≤ min_seed_distance / 6</code> (Rule 9; also for a <code>warp</code> over <code>base: additive_weights</code>)</td>
 <td><code>0.0</code></td>
 </tr>
 </tbody>
@@ -769,8 +779,8 @@ boundaries: {geometry: flat}
 </tr>
 <tr>
 <td><code>curved.weight_sigma</code></td>
-<td>additive weights</td>
-<td><code>≤ min_seed_distance / 6</code></td>
+<td>additive weights (also a warp base)</td>
+<td><code>≤ min_seed_distance / 6</code> (Rule 9)</td>
 </tr>
 <tr>
 <td><code>curved.aspect_ratio_range</code></td>

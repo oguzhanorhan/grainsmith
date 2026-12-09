@@ -484,7 +484,9 @@ commented file shows the first 12 hex of each:
 grainsmith verify ./out
 ```
 
-`verify` works from the shipped files alone — no config, no network, no re-run.
+`verify` works from the shipped files alone — no config, no network, no re-run, and
+no input files either (a CIF or imported label field is bound to the run by the
+`sha256` recorded in `resolved_config.yaml`, not by the file's presence).
 It re-reads `MANIFEST.txt`, recomputes the SHA-256 of every listed file,
 re-derives `config_sha256` from the shipped `resolved_config.yaml`, recomputes
 `provenance_sha256` from that digest plus the recorded version string, and

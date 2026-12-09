@@ -91,6 +91,12 @@ site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 median thickness should (warning); 35 `f9_target` needs `p_multi > 0` and
 `max_generation ≥ 2`, `f3 + f9 ≤ 1`, and a warning if `f3_target` exceeds the estimated
 capacity.
+The curved-boundary rules act on the RESOLVED block: with `geometry: curved` and no `curved:`
+block the defaults (`warp`, amplitude 4 Å, ℓ 15 Å) are filled in at G1 and checked by Rules 7–9
+(amplitude ≤ `min_seed_distance/4` for `warp`, `weight_sigma ≤ min_seed_distance/6` — Rule 9, also for a
+`warp` over `base: additive_weights` — and the `perturbed_distance` seed-containment bound); Rule 10
+refuses `grains.size_distribution` over a warp base other than `flat`/`power` (the SDOT power
+diagram replaces the base, so `summary.csv` reports `tessellation,base,power`).
 `twins.mode: commensurate` is checked by Rules 31, 32a–c, 33 and 36–40: **36** applicability
 (36a block ⇔ mode, 36b only the keys of the chosen `kind`, 36c the stochastic H+ controls
 `f3_target`/`f9_target`/`p_multi`/`max_generation`/`tolerance`/`twinned_fraction`/`wedge_rule`/… must be unset,
@@ -98,10 +104,21 @@ capacity.
 `number`), `boundaries` (except `overlap_removal`) are derived and must be at their defaults, 36e
 `identity_gate: lattice_inherit`); **37** derived box (37a a given `box.lengths` / `grains.number` must equal
 the derived value, so `resolved_config.yaml` re-loads; 37b every box length ≥ 3 d_nn); **38** film stacking
-(38a every separation integer ≥ `s_min`, 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); **39** bicrystal (39a plane /
+(38a every separation integer ≥ max(`s_min`, `m_min`), 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); **39** bicrystal (39a plane /
 Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); **40** periodic twin families (40a
-period divides the image period, thickness a multiple of 3, `s_min`, offset range; 40b `families` and
+period divides the image period, thickness a multiple of 3, both slabs ≥ max(`s_min`, `m_min`), offset range; 40b `families` and
 `random_families` are exclusive and do not apply to films).
+Three further checks live in the body of existing rules (no new rule number): **Rule 3** — an
+`orientation.scheme` of `fixed`, `fiber` or `from_list` needs its parameter block (without it the run
+used to die after the tessellation; the `from_list` length is still checked at generation time);
+**Rule 28** — a `box.resolved_h` that is present on input (a re-loaded `resolved_config.yaml`) must equal
+the box it is derived from (`diag(box.lengths)`, or the matrix built from `box.cells` and the crystal
+cell) to rtol 1e-9 / atol 1e-9 Å, the tolerance that absorbs last-bit libm differences between machines;
+**Rules 27 / 17** — the SHA-256 of every input file (`crystal.cif`, each `phases[].crystal.cif`, the
+`boundaries.voxel_import` label field) is computed once (streamed in 1 MiB blocks) and written to the
+`sha256` field of its block, so it lands in `resolved_config.yaml`, in `config_sha256` and in
+`provenance_sha256`; a `sha256` that is already present (re-loading a resolved config, or locking an
+input) must equal the file on disk, otherwise G1 names the field, the path and both digests.
 **Trips when.** Unknown key, wrong type, out-of-range value, or a violated
 cross-field rule. **What to do.** Read the message — it names the field/rule and
 the offending value. Cross-reference `docs/config_reference.md` for the field's
@@ -916,8 +933,10 @@ periodic seam of the box or through an incoherent plane (another image) can over
 registry fault; such a deletion is ordinary overlap removal and is not counted, and an image that a
 non-coherent contact of the pair also has is not certified as coherent. Without the image bookkeeping
 only purely coherent pairs are counted. The message says which count it is: `N atoms deleted at listed
-coherent contacts` (image-aware count, every pipeline run with overlap removal) or `N atoms deleted across purely coherent
-boundaries` (pair-level fallback). **Trips when** any coherent contact fails or any such atom is deleted.
+coherent contacts` (image-aware count, every pipeline run) or `N atoms deleted across purely coherent
+boundaries` (pair-level fallback). With `boundaries.overlap_removal.enabled: false` there is no
+deletion ledger: the message says `atomistic check not evaluated` (the registry test alone decides
+the gate). **Trips when** any coherent contact fails or any such atom is deleted.
 **What to do.** Internal error; report with the seed. On the sample-based engine (curved envelopes) the
 build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
 behind this gate cannot be tripped by a sliver the build never looked at (`twins.sample.min_area_A2` has no

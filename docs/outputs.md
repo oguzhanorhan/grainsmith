@@ -426,7 +426,7 @@ unchanged. Its `provenance` block holds the full 64-hex `config_sha256` and
 forms of the same two digests.
 
 **`METHODS.md`** — an auto-generated methods paragraph for THIS run: the exact
-algorithm chain with parameter values and numbered literature citations — a
+algorithm chain with parameter values and author-year literature citations — a
 copy-paste starting point for the paper's Methods section.
 
 ## Estimator-bias notes (honest, stated per section)
@@ -478,7 +478,12 @@ At verbosity 3 the pipeline dumps extra per-run diagnostics into
   all `auto` values computed) actually used by the run. Re-running it reproduces
   the result. Everything below its two `#` header lines is exactly the byte
   sequence hashed into `config_sha256`, which is what lets `grainsmith verify`
-  re-derive that digest from the shipped file.
+  re-derive that digest from the shipped file. An input file is identified in it by
+  its CONTENT, not only its path: `crystal.cif.sha256` (and `phases[].crystal.cif.sha256`
+  of a multiphase run) and `boundaries.voxel_import.sha256` hold the SHA-256 of the
+  CIF / label-field bytes, so two different files under one name give different
+  `config_sha256` / `provenance_sha256`. The input files themselves are not listed in
+  `MANIFEST.txt`, and `grainsmith verify` never needs them.
 - **`run.log`** — the INFO/DEBUG log (verbosity from `meta.verbose`); ASCII-safe
   for Windows cp1254 consoles. It is the one output whose content is wall-clock
   by design, so `MANIFEST.txt` lists it *without* a digest.

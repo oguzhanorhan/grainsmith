@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from grainsmith.config.schema import RunConfig
+from grainsmith.config.schema import CurvedBoundaryConfig, RunConfig
 from grainsmith.constants import AMORPHOUS_P1_ATOMS_MIN, ATOMIC_MASSES
 from grainsmith.errors import ConfigError
 
@@ -188,8 +188,24 @@ def resolve_config(
             "slab / thin-film setup (e.g. periodic: [true, true, false])."
         )
 
-    # Rule 3: from_list length == grains.number — enforced in the
-    # orientation stage (pipeline._stage_orientation) with a clear message.
+    # Rule 3: an orientation scheme needs its parameter block (fixed / fiber / from_list).  A scheme
+    # without its block used to pass G1 (``grainsmith validate`` printed OK) and die in
+    # ``pipeline._stage_orientation`` after the tessellation.  ('odf_components' is Rule 13, 'imported'
+    # Rule 19.)  The from_list LENGTH == grains.number stays a generation-time check
+    # (pipeline._stage_orientation; schema: "checked at generation time"), so a list of the wrong
+    # length still reaches Rule 30b/Rule 22 first where those apply.
+    _orient_block = {"fixed": config.orientation.fixed, "fiber": config.orientation.fiber,
+                     "from_list": config.orientation.from_list}
+    if config.orientation.scheme in _orient_block and _orient_block[config.orientation.scheme] is None:
+        _sch = config.orientation.scheme
+        raise ConfigError(
+            f"orientation.scheme is '{_sch}' but the 'orientation.{_sch}' block is missing (Rule 3). "
+            + {"fixed": "Give exactly one of hkl_uvw, euler_bunge_deg, axis_angle, quaternion, e.g. "
+                        "'fixed: {euler_bunge_deg: [0, 0, 0]}'.",
+               "fiber": "Give at least the crystal axis, e.g. 'fiber: {crystal_axis: [1, 1, 1]}' "
+                        "(sample_direction and spread_deg are optional).",
+               "from_list": "Give one entry per grain (grains.number entries), each with exactly one of "
+                            "hkl_uvw, euler_bunge_deg, axis_angle, quaternion."}[_sch])
 
     # Rule 27: crystal.cif is mutually exclusive with the manual
     # space_group/lattice/wyckoff_sites trio; when given, the CIF is read
@@ -288,6 +304,16 @@ def resolve_config(
             "curved block."
         )
 
+    # geometry 'curved' without a 'curved' block means "the curved defaults"
+    # (method warp, amplitude 4 Å, ℓ 15 Å): the pipeline always ran with
+    # ``CurvedBoundaryConfig()`` there, but Rules 7–9 below used to be skipped
+    # for it (``validate`` printed OK and the run died late in the warp G6
+    # guard) and METHODS.md asserted the block existed.  Resolve the block
+    # HERE, so every rule, METHODS.md, summary.csv and resolved_config.yaml
+    # see the parameters the run uses (the config echo is now explicit).
+    if config.boundaries.geometry == "curved" and config.boundaries.curved is None:
+        config.boundaries.curved = CurvedBoundaryConfig()
+
     # Rules 7–9: curved-boundary parameter constraints (§6.6, §7).
     # min_seed_distance resolves to 1.0·r_ws when "auto".
     if config.boundaries.geometry == "curved" and config.boundaries.curved is not None:
@@ -346,14 +372,20 @@ def resolve_config(
                     "the warp bijectivity guard (G6) may trip at run time."
                 )
 
-        if curved.method == "additive_weights":
-            # Rule 9 (hard): empty-cell guard (§6.6).
+        # Rule 9 (hard): empty-cell guard (§6.6).  It binds the additive_weights
+        # method AND a warp over an additive_weights base (the base is the same
+        # WeightedTessellation, built with the same min_seed_distance guard —
+        # before this the warp spelling passed G1 and died at construction).
+        if curved.method == "additive_weights" or (
+                curved.method == "warp" and curved.base == "additive_weights"):
             limit = msd / 6.0
             if curved.weight_sigma > limit:
+                where = ("" if curved.method == "additive_weights"
+                         else " (warp base 'additive_weights')")
                 raise ConfigError(
                     f"boundaries.curved.weight_sigma={curved.weight_sigma:.4g} Å "
-                    f"exceeds min_seed_distance/6 = {limit:.4g} Å (empty-cell "
-                    "guard, §6.6). Reduce weight_sigma."
+                    f"exceeds min_seed_distance/6 = {limit:.4g} Å{where} "
+                    "(empty-cell guard, §6.6). Reduce weight_sigma."
                 )
 
         if curved.method == "perturbed_distance":
@@ -507,6 +539,19 @@ def resolve_config(
                     "grains.size_distribution requires flat geometry or "
                     f"the warp method (got curved method {method!r}): only "
                     "the power/Laguerre diagram offers volume control."
+                )
+            # size_distribution replaces the warp base by the volume-fitted
+            # power diagram (pipeline._stage_tessellation), so an
+            # additive_weights / anisotropic base would be discarded without a
+            # word (and summary.csv used to keep naming it).
+            if curved_blk is not None and curved_blk.base in (
+                    "additive_weights", "anisotropic"):
+                raise ConfigError(
+                    "grains.size_distribution replaces the warp base by a "
+                    "volume-fitted power diagram, so boundaries.curved.base "
+                    f"{curved_blk.base!r} would be discarded. Use base "
+                    "'flat' (implied) or 'power', or remove "
+                    "grains.size_distribution."
                 )
         # Rule 11: explicit volumes must match the grain count.
         if size_dist.type == "volumes":
@@ -687,6 +732,8 @@ def resolve_config(
                 "boundaries.voxel_import.euler_dataset requires a "
                 "DREAM.3D HDF5 file — .npy carries no orientation data."
             )
+        # K-9: the content digest of the label field (streamed; a re-loaded resolved config is checked)
+        _pin_input_digest(vi, vi.file, "boundaries.voxel_import")
         # Rule 18: generation-only grain controls are ignored — warn.
         if config.grains.lloyd_iterations > 0:
             log.warning(
@@ -695,6 +742,13 @@ def resolve_config(
         if config.boundaries.curved is not None:
             log.warning(
                 "boundaries.curved is ignored for voxel_import geometry.")
+        if isinstance(config.analysis.voxel_grid, int):
+            log.warning(
+                "analysis.voxel_grid=%d is ignored for voxel_import: the "
+                "imported label field IS the geometry, so every analysis "
+                "output is measured on its own grid (resampling it would add "
+                "no information and could drop small grains).",
+                config.analysis.voxel_grid)
     elif vi is not None:
         log.warning(
             "boundaries.voxel_import is set but geometry is %r — the "
@@ -1184,7 +1238,7 @@ def _resolve_commensurate(config: RunConfig) -> None:
                               "boundaries.overlap_removal can be set (geometry is flat slabs).")
 
     a = float(config.crystal.lattice.a)  # type: ignore[union-attr]  (Rule 31)
-    plan = cplan.make_plan(cm, a, tw.s_min)           # Rules 37b, 38, 39 raise ConfigError
+    plan = cplan.make_plan(cm, a, tw.s_min, tw.m_min)  # Rules 37b, 38, 39 raise ConfigError
     # Rule 40: families
     if cm.families is not None and cm.random_families is not None:
         raise ConfigError("twins.commensurate (Rule 40b): 'families' and 'random_families' are "
@@ -1202,6 +1256,9 @@ def _resolve_commensurate(config: RunConfig) -> None:
         n = n / np.linalg.norm(n)
         Pn = fam.image_period_layers(n, plan.vecs, d111)
         opts = fam.period_options(Pn, tw.s_min, tw.m_min)
+        # the floor of every slab is max(s_min, m_min); name the one that sets it (s_min: stacking fault,
+        # not a twin; m_min: the creation thickness that gate G29 checks)
+        lo_name = "s_min" if tw.m_min <= tw.s_min else "m_min"
         where = f"twins.commensurate.families[{i}] (variant {f.variant}, grain {f.grain})"
         if Pn is None:
             raise ConfigError(
@@ -1212,19 +1269,21 @@ def _resolve_commensurate(config: RunConfig) -> None:
             raise ConfigError(
                 f"{where} (Rule 40a): period_layers = {f.period_layers} is not admissible. The plane "
                 f"images repeat every {Pn} layer(s) in this box, so the family period must divide "
-                f"{Pn} and leave room for two slabs of >= s_min = {tw.s_min} layers: admissible "
-                f"periods = {opts}.")
+                f"{Pn} and leave room for two slabs of >= {lo_name} = {max(tw.s_min, tw.m_min)} layers: "
+                f"admissible periods = {opts}.")
         if f.thickness_layers % 3 != 0:
             raise ConfigError(
                 f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} is not a multiple of 3. "
                 "The lamella and the matrix on its two sides differ by the offset 2 s d111 along the "
                 "plane normal, which is a lattice vector only if 3 | s (mod-3 rule): use "
                 f"{[h for h in fam.thickness_options(f.period_layers, tw.s_min, tw.m_min)]}.")
-        if f.thickness_layers < tw.s_min or (f.period_layers and f.period_layers - f.thickness_layers < tw.s_min):
+        if not fam.thickness_admissible(f.thickness_layers, f.period_layers, tw.s_min, tw.m_min):
+            # a m_min above s_min used to pass G1 and trip the hard gate G29 after the build
             raise ConfigError(
                 f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} and period_layers = "
-                f"{f.period_layers} leave a slab thinner than s_min = {tw.s_min} layers (stacking "
-                "fault, not a twin).")
+                f"{f.period_layers} leave a slab thinner than {lo_name} = {max(tw.s_min, tw.m_min)} "
+                "layers (s_min: stacking fault, not a twin; m_min: the minimum domain thickness "
+                "checked by gate G29).")
         if f.period_layers and f.offset_layers >= f.period_layers:
             raise ConfigError(f"{where} (Rule 40a): offset_layers must be < period_layers.")
     if cm.random_families is not None and cm.random_families.generation > 1:
@@ -1259,6 +1318,39 @@ def _twins_box_volume(config: RunConfig) -> float:
     return float(lengths[0]) * float(lengths[1]) * float(lengths[2])
 
 
+# Rule 28, ``box.resolved_h`` is DERIVED: a value that is present on input (a re-loaded resolved_config.yaml, or
+# a hand edit) must agree with the box it is derived from.  Tolerance = the Rule 37a value for the relative part
+# (rtol 1e-9) plus an absolute 1e-9 A for the entries that are exactly zero in exact arithmetic (tilts of a box
+# whose cell angles are 90 deg come out as ~1e-16 from cos(90 deg)): both are far below any physical resolution,
+# and they absorb the last-bit libm differences between the machine that wrote an archived file and the one that
+# re-loads it.  Exact float equality would reject such an archive for no scientific reason.
+_RESOLVED_H_RTOL = 1.0e-9
+_RESOLVED_H_ATOL_A = 1.0e-9
+
+
+def _check_given_resolved_h(box, derived: np.ndarray, source: str) -> None:
+    """Rule 28: refuse a given ``box.resolved_h`` that contradicts the *derived* (3, 3) box matrix.
+    *source* names where *derived* comes from, for the message."""
+    given = box.resolved_h
+    if given is None:
+        return
+    try:
+        arr = np.asarray(given, dtype=np.float64)
+    except (TypeError, ValueError):
+        arr = None
+    if arr is None or arr.shape != (3, 3):
+        shape = "ragged" if arr is None else "x".join(str(n) for n in arr.shape)
+        raise ConfigError(
+            f"box.resolved_h (Rule 28): must be a 3 x 3 matrix (row i = box vector component i), got a {shape} "
+            f"value. It is DERIVED from {source}: remove it, or use the derived value {derived.tolist()}.")
+    if not np.allclose(arr, derived, rtol=_RESOLVED_H_RTOL, atol=_RESOLVED_H_ATOL_A):
+        raise ConfigError(
+            f"box.resolved_h (Rule 28): the given matrix {arr.tolist()} contradicts the box derived from "
+            f"{source}, {derived.tolist()} (tolerance: rtol {_RESOLVED_H_RTOL:g}, atol {_RESOLVED_H_ATOL_A:g} A). "
+            "resolved_h is a derived cache (re-loading a resolved_config.yaml is consistent): remove it, or "
+            "change the box input and the matrix together.")
+
+
 def _resolve_box_cells(config: RunConfig) -> None:
     """Rule 28: ``box.lengths`` / ``box.cells`` mutual exclusivity,
     and every precondition of the ``box.cells`` (triclinic
@@ -1287,7 +1379,10 @@ def _resolve_box_cells(config: RunConfig) -> None:
             "cell matrix — remove one of the two."
         )
     if box.cells is None:
-        return  # orthogonal path (box.lengths) — nothing further here
+        # orthogonal path (box.lengths): nothing to derive.  A given resolved_h (derived-only field of the
+        # box.cells path) must still not contradict the box: it would be echoed into resolved_config.yaml.
+        _check_given_resolved_h(box, np.diag(np.asarray(box.lengths, dtype=np.float64)), "box.lengths")
+        return
 
     # --- box.cells preconditions ---
     if config.grains.number != 1:
@@ -1427,6 +1522,9 @@ def _resolve_box_cells(config: RunConfig) -> None:
                 "cell/space-group inputs."
             )
 
+    # a resolved_h given on input (a re-loaded resolved_config.yaml) must agree with the matrix derived here;
+    # the freshly derived value then replaces it, so the echo stays bit-identical run to run
+    _check_given_resolved_h(box, H, f"box.cells {list(box.cells)} and the crystal cell")
     box.resolved_h = H.tolist()
     log.info(
         "box.cells: %dx%dx%d lattice multiples of the %s cell -> "
@@ -1438,6 +1536,42 @@ def _resolve_box_cells(config: RunConfig) -> None:
         H[0, 0], H[0, 1], H[1, 1], H[0, 2], H[1, 2], H[2, 2],
         xy, xz, yz,
     )
+
+
+_HASH_BLOCK_BYTES = 1 << 20     # 1 MiB: the digest of a multi-GB DREAM.3D file never holds more than this
+
+
+def _sha256_file(path: str | Path, field: str) -> str:
+    """Full SHA-256 (64 lower-case hex) of the bytes of *path*, streamed in 1 MiB blocks (OOM-safe for
+    multi-GB HDF5).  An unreadable file (directory, permission) is a ConfigError naming *field*."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(_HASH_BLOCK_BYTES), b""):
+                h.update(block)
+    except OSError as exc:
+        raise ConfigError(f"{field}: cannot read {path} to compute its SHA-256: {exc}") from exc
+    return h.hexdigest()
+
+
+def _pin_input_digest(owner, path: str, field: str) -> None:
+    """K-9: bind an input file to the resolved config by its content.
+
+    *owner* is the ``CifConfig`` / ``VoxelImportConfig`` whose ``sha256`` is a DERIVED field (the pattern of
+    ``box.resolved_h``).  Absent: the digest of the file as it is NOW is written back, so it lands in
+    ``resolved_config.yaml`` and thereby in ``config_sha256`` / ``provenance_sha256`` (the path alone never
+    identified the input).  Given (a re-loaded resolved config, or a user lock): it must equal the digest
+    of the file on disk.  ``config_sha256()`` and the MANIFEST are untouched: ``grainsmith verify`` recomputes
+    the config digest from ``resolved_config.yaml`` alone and never needs the input file."""
+    actual = _sha256_file(path, f"{field}.sha256")
+    if owner.sha256 is None:
+        owner.sha256 = actual
+    elif owner.sha256 != actual:
+        raise ConfigError(
+            f"{field}.sha256: the file {path} has SHA-256 {actual}, but the configuration records "
+            f"{owner.sha256}. The input changed since the configuration (or the resolved_config.yaml it "
+            "was loaded from) was written, so a run would not reproduce it. Restore the original file, or "
+            "remove 'sha256' to re-resolve against the file as it is now.")
 
 
 def _resolve_path_with_base_dir(
@@ -1667,6 +1801,9 @@ def _resolve_crystal_cif(
         crystal_cfg.cif.file, base_dir, f"{label}.cif.file")
     if used_fallback:
         crystal_cfg.cif.file = resolved
+    # K-9: the digest of the file bytes is part of the resolved config (checked BEFORE the file is parsed, so a
+    # changed CIF is reported as such rather than as whatever the parser makes of it)
+    _pin_input_digest(crystal_cfg.cif, crystal_cfg.cif.file, f"{label}.cif")
 
     spec = read_cif_crystal(crystal_cfg.cif.file,
                              symprec=crystal_cfg.cif.symprec)

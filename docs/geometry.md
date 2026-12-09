@@ -117,16 +117,25 @@ boundaries: {geometry: flat}
 
 **What it does.** The `curved` geometry with `method: warp` (the default curved
 method) takes a flat (or power) base tessellation and **displaces space** by a
-smooth, periodic, divergence-free Gaussian random field (GRF). Straight Voronoi
-faces become gently curved surfaces, mimicking the wavy grain boundaries seen in
-real microstructures — without changing grain topology or adjacency.
+smooth, periodic Gaussian random field (GRF) whose three components are
+**independent** scalar fields. No solenoidal projection is applied, so the
+displacement is not volume-preserving: cell volumes change, and with
+`grains.size_distribution` gate G24 re-measures the final volumes against the
+targets. Straight Voronoi faces become gently curved surfaces, mimicking the wavy
+grain boundaries seen in real microstructures — without changing grain topology
+or adjacency.
+
+With `geometry: curved` and no `curved:` block the defaults of the table below
+are used (method `warp`, `amplitude: 4.0`, `correlation_length: 15.0`); they are
+resolved into `resolved_config.yaml` at G1 and checked by Rules 7–9 like an
+explicit block.
 
 **Parameters** (`boundaries.curved`, `method: warp`, `spectrum: gaussian`):
 
 | Field | Meaning | Default |
 |-------|---------|---------|
 | `method` | `warp` (domain-warped Voronoi via periodic GRF) | `warp` |
-| `base` | base tessellation to warp: `flat`, `power`, `additive_weights`, `anisotropic` | `flat` |
+| `base` | base tessellation to warp: `flat`, `power`, `additive_weights` (`weight_sigma ≤ min_seed_distance / 6`, Rule 9), `anisotropic`. With `grains.size_distribution` the base is the SDOT power diagram: use `flat` (implied) or `power`; `additive_weights` / `anisotropic` are refused (Rule 10) and `summary.csv` reports `power` | `flat` |
 | `amplitude` | warp-field RMS displacement per component, Å. **Hard cap:** `≤ min_seed_distance / 4` | `4.0` |
 | `correlation_length` | Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries | `15.0` |
 
@@ -142,7 +151,9 @@ real microstructures — without changing grain topology or adjacency.
   tapered to zero at the free walls over `D = max(ℓ, 2·max‖u‖)` (C¹ smoothstep), so
   a warped grain never leaves the box and the free surface is not moved; the
   tangential components and every periodic axis are untouched (a fully periodic
-  run is unchanged). G6 is evaluated on the tapered field.
+  run is unchanged). G6 is evaluated on the tapered field, and the taper length
+  is recorded in `diagnostics/warp_field_stats.dat` (`wall_taper_length`, verbose
+  ≥ 3, only when a free axis exists).
 
 ```yaml
 # examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
@@ -390,7 +401,7 @@ diagram: each seed carries an additive radius, so cells meet on hyperbolic
 
 | Field | Meaning | Default |
 |-------|---------|---------|
-| `weight_sigma` | weight spread σ_w (Å). **Constraint:** `σ_w ≤ min_seed_distance / 6` | `0.0` |
+| `weight_sigma` | weight spread σ_w (Å). **Constraint:** `σ_w ≤ min_seed_distance / 6` (Rule 9; also for a `warp` over `base: additive_weights`) | `0.0` |
 
 **Anisotropic** (`method: anisotropic`) — a per-grain ellipsoidal metric
 (grain-boundary power-diagram family), producing **elongated** grains for
@@ -478,7 +489,7 @@ boundaries: {geometry: flat}
 | `curved.hurst` | perturbed_distance + self_affine | G13 (warn): `|Ĥ − H| ≤ 0.15` |
 | `curved.l_min` | perturbed_distance + self_affine | `≥ 2·h_field` (grid Nyquist), `< l_max` |
 | `curved.l_max` | perturbed_distance + self_affine | `≤ min(L)/2` |
-| `curved.weight_sigma` | additive weights | `≤ min_seed_distance / 6` |
+| `curved.weight_sigma` | additive weights (also a warp base) | `≤ min_seed_distance / 6` (Rule 9) |
 | `curved.aspect_ratio_range` | anisotropic | both `> 0`, `min ≤ max` |
 | warp field gradient | warp (gaussian spectrum only) | G6: `max‖∇u‖ < 0.5` |
 | `curved.amplitude` | perturbed_distance | seed-containment guard: `≤ min_seed_distance / 12` (n/a for G6); under `amplitude_convention: reference_wavelength`, the REALIZED total-RMS-equivalent amplitude (`amplitude / κ`) is what is actually checked — Rule 29(d) |

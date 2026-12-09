@@ -30,6 +30,38 @@ from grainsmith.constants import (
 from grainsmith.io.common import Provenance, atomic_writer
 
 
+# Abbreviations are expanded at their first use in the text (CSL, LAGB, BLAS: at the sentence
+# that introduces them).  METHODS.md is assembled paragraph by paragraph in reading order, so the
+# first call of ``_Abbrevs.first(key)`` IS the first occurrence in the document: every site that
+# writes an abbreviation asks the tracker and writes the expansion when it is the first.
+_CIF = "Crystallographic Information File (CIF)"
+_ASE = "Atomic Simulation Environment (ASE)"
+_CIF_READ = f"the {_CIF}"          # "read directly from the Crystallographic Information File (CIF) x.cif"
+
+
+class _Abbrevs:
+    """Reading-order bookkeeping of abbreviations (CSL, FCC, RMS, MD, GB, ...).
+
+    ``first(key)`` is True exactly once per key: the site that gets True writes the expanded form, every
+    later site the bare abbreviation.  A mode in which an abbreviation never appears never calls it."""
+
+    def __init__(self) -> None:
+        self._seen: set[str] = set()
+
+    def first(self, key: str) -> bool:
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        return True
+
+    def csl_noun(self) -> str:
+        """The coincidence-site lattice as a noun ("... or CSL is defined")."""
+        return "coincidence-site lattice (CSL)" if self.first("CSL") else "CSL"
+
+    def fcc(self) -> str:
+        return "face-centred cubic (FCC)" if self.first("FCC") else "FCC"
+
+
 def _gate(gates, gate_id: str):
     if gates is None:
         return None
@@ -51,7 +83,7 @@ def _lattice_str(cellpar) -> str:
     return ", ".join(parts)
 
 
-def _commensurate_geometry_text(config, twin_res) -> str:
+def _commensurate_geometry_text(config, twin_res, ab: _Abbrevs) -> str:
     """METHODS paragraph of the box/grain geometry of a commensurate run."""
     r = twin_res.report
     cm = config.twins.commensurate
@@ -59,7 +91,7 @@ def _commensurate_geometry_text(config, twin_res) -> str:
     L = config.box.lengths
     head = (f"The periodic cell is COMMENSURATE with the crystal by construction (twins.mode "
             f"'commensurate', kind '{cm.kind}'): its box vectors, {L[0]:.4f} × {L[1]:.4f} × "
-            f"{L[2]:.4f} Å along {info.get('axes', 'x, y, z')}, are exact vectors of the FCC lattice "
+            f"{L[2]:.4f} Å along {info.get('axes', 'x, y, z')}, are exact vectors of the {ab.fcc()} lattice "
             f"(a = {r['a_A']:g} Å)")
     if cm.kind == "bicrystal":
         head += (f" and of the coincidence-site lattice of the two grains (symmetric tilt boundary "
@@ -118,7 +150,19 @@ def _commensurate_twins_text(config, twin_res) -> str:
             "same seed reproduces the model bit-for-bit." + _twin_ids_text())
 
 
-def _amorphous_phase_text(label: str, g) -> str:
+def _glass_window_phrase(crystals) -> str:
+    """How the glass windows of the amorphous grains are generated, from the phases' own
+    ``random_rotation`` flags: every window is translated by a random vector, and rotated
+    only where ``crystal.amorphous.random_rotation`` is on."""
+    flags = [c.glass.random_rotation for c in crystals if c.glass is not None]
+    if all(flags):
+        return "translated and rotated"
+    if not any(flags):
+        return "translated (not rotated)"
+    return "translated (and, for the phases with random_rotation on, rotated)"
+
+
+def _amorphous_phase_text(label: str, g, ab: _Abbrevs) -> str:
     """METHODS.md sentence(s) for one amorphous phase (``phase_kind:
     amorphous``): what the phase is, which length scale replaces d_nn and why."""
     r1 = (f"{g.r1_A:.4g} Å" if g.r1_A == g.r1_A else "not evaluated "
@@ -126,10 +170,11 @@ def _amorphous_phase_text(label: str, g) -> str:
     return (
         f"Phase {label} is amorphous: a periodic glass cell of {g.n_atoms} atoms "
         f"(number density {g.rho_per_A3:.5g} Å⁻³, shortest pair "
-        f"{g.d_min_A:.4g} Å, first g(r) peak r1 = {r1} from a "
+        f"{g.d_min_A:.4g} Å, first peak of the radial distribution function "
+        f"g(r) at r1 = {r1} from a "
         f"{g.gr_bin_A:g} Å histogram to {g.gr_rmax_A:.4g} Å) was used as a "
         "template, not as a crystal. A glass has no point group, so no "
-        "orientation, misorientation or CSL is defined for it; each of its "
+        f"orientation, misorientation or {ab.csl_noun()} is defined for it; each of its "
         "grains is a window of the periodic images of the cell, translated by a "
         "uniform random vector"
         + (" and rotated by a Haar-uniform random SO(3) rotation (dedicated "
@@ -175,6 +220,7 @@ def build_methods_md(
         labels = (METHODS_BIBLIOGRAPHY[k].author_year for k in keys)
         return "(" + "; ".join(labels) + ")"
 
+    ab = _Abbrevs()
     triclinic = config.box.cells is not None
     if triclinic:
         H = np.asarray(config.box.resolved_h, dtype=np.float64)
@@ -216,14 +262,19 @@ def build_methods_md(
             f"{geom} contains {n} grain{'s' if n != 1 else ''} and was "
             f"generated with grainsmith {provenance.version}.")
     elif all(periodic):
-        geom = "A fully periodic"
+        geom = "A fully periodic simulation cell"
     else:
         free = ", ".join("xyz"[k] for k in range(3) if not periodic[k])
-        geom = (f"A slab (free along {free}, "
-                f"{config.box.vacuum:g} Å vacuum) periodic")
+        per = ", ".join("xyz"[k] for k in range(3) if periodic[k])
+        if per:
+            geom = (f"A simulation cell periodic along {per} and free along "
+                    f"{free} ({config.box.vacuum:g} Å vacuum)")
+        else:
+            geom = (f"A non-periodic simulation cell (free along {free}; "
+                    f"{config.box.vacuum:g} Å vacuum)")
     if not triclinic:
         paras.append(
-            f"{geom} simulation cell of {L[0]:g} × {L[1]:g} × {L[2]:g} Å³ "
+            f"{geom} of {L[0]:g} × {L[1]:g} × {L[2]:g} Å³ "
         f"containing {n} grain{'s' if n != 1 else ''} was generated with "
         f"grainsmith {provenance.version}.")
 
@@ -231,47 +282,98 @@ def build_methods_md(
     if multiphase:
         assert config.phases is not None
         descs = []
+        cif_intro = False                 # expand "CIF"/"ASE" at the first CIF phase only
         for p, (pc, c) in enumerate(zip(config.phases, crystals,
                                         strict=True)):
-            frag = (f"{pc.name} — {c.dataset['international']} (space "
-                    f"group No. {c.dataset['number']}; "
-                    f"{_lattice_str(c.cellpar)}), target volume fraction "
-                    f"{pc.fraction:g}")
+            pcif = pc.crystal.cif
+            if pcif is None:
+                src = ""
+            elif not cif_intro:
+                cif_intro = True
+                src = (f", read directly from {_CIF_READ} {pcif.file} with the "
+                       f"{_ASE} and spglib symprec = {pcif.symprec:g}")
+            else:
+                src = (f", read directly from the CIF {pcif.file} with spglib "
+                       f"symprec = {pcif.symprec:g}")
+            if c.glass is not None:
+                frag = (f"{pc.name} — amorphous cell of {c.glass.n_atoms} atoms "
+                        f"({_lattice_str(c.cellpar)}){src}, target volume fraction "
+                        f"{pc.fraction:g}")
+            else:
+                frag = (f"{pc.name} — {c.dataset['international']} (space "
+                        f"group No. {c.dataset['number']}; "
+                        f"{_lattice_str(c.cellpar)}){src}, target volume fraction "
+                        f"{pc.fraction:g}")
             if phase_achieved is not None:
                 frag += f" (achieved {float(phase_achieved[p]):.4f})"
             descs.append(frag)
+        any_special = any(pc.crystal.cif is not None or c.glass is not None
+                          for pc, c in zip(config.phases, crystals, strict=True))
+        if any_special:
+            manual = [pc.name for pc, c in zip(config.phases, crystals, strict=True)
+                      if pc.crystal.cif is None and c.glass is None]
+            # "CIF" was expanded in the phase descriptions above iff some phase is read from one;
+            # a run without a CIF file must not introduce the abbreviation here unexpanded
+            given_as = ("CIF file or atom list" if any(pc.crystal.cif is not None for pc in config.phases)
+                        else "atom list")
+            lead = ("The phases given site by site (" + ", ".join(manual)
+                    + ") were expanded from their Wyckoff sites, the others "
+                    f"were read as given ({given_as}); every"
+                    if manual else "Every")
+            verify_txt = (f". {lead} crystalline phase was verified by an "
+                          f"spglib symmetry round-trip {cite('spglib')} (gate G2)"
+                          if not all(c.glass is not None for c in crystals) else
+                          f". The spglib symmetry check {cite('spglib')} (gate G2) was "
+                          "run on every cell")
+        else:
+            verify_txt = (". Each phase was expanded from its Wyckoff sites and "
+                          f"verified by an spglib symmetry round-trip {cite('spglib')} "
+                          "(gate G2)")
         paras.append(
             f"The cell contains {len(crystals)} phases: "
             + "; ".join(descs)
-            + ". Each phase was expanded from its Wyckoff sites and "
-            f"verified by an spglib symmetry round-trip {cite('spglib')} "
-            "(gate G2). Grains were partitioned among the phases by a "
+            + verify_txt
+            + ". Grains were partitioned among the phases by a "
             "deterministic greedy (largest-grain-first) assignment of the "
             "measured cell volumes; the achieved volume fractions were "
             "re-measured by gate G15.")
         for pc, c in zip(config.phases, crystals, strict=True):
             if c.glass is not None:
-                paras.append(_amorphous_phase_text(pc.name, c.glass))
+                paras.append(_amorphous_phase_text(pc.name, c.glass, ab))
     else:
         c = crystals[0]
         cif_cfg = config.crystal.cif if config.crystal is not None else None
-        crystal_para = (
-            f"The {c.dataset['international']} structure (space group "
-            f"No. {c.dataset['number']}; {_lattice_str(c.cellpar)}) was ")
-        if cif_cfg is not None:
-            crystal_para += (
-                f"read directly from the CIF file {cif_cfg.file} (ASE "
-                "parser) with its space group detected by spglib at "
-                f"symprec = {cif_cfg.symprec:g} {cite('spglib')} (gate G2); "
-                "the symmetry-inequivalent Wyckoff sites were expanded "
-                "and re-verified against the same detected group.")
+        if c.glass is not None:
+            # a glass cell is a template, not a crystal: no Wyckoff expansion
+            # or crystal symmetry is claimed for it (_amorphous_phase_text)
+            src = (f"read directly from {_CIF_READ} {cif_cfg.file}, parsed with the {_ASE}"
+                   if cif_cfg is not None else "taken from the configuration")
+            crystal_para = (
+                f"The amorphous cell ({c.glass.n_atoms} atoms; "
+                f"{_lattice_str(c.cellpar)}) was {src}; its spglib symmetry "
+                f"check {cite('spglib')}"
+                + (f" at symprec = {cif_cfg.symprec:g}" if cif_cfg is not None else "")
+                + f" (gate G2) detected space group No. {c.dataset['number']} "
+                f"({c.dataset['international']}); no crystal symmetry is applied "
+                "to a glass (see below).")
         else:
-            crystal_para += (
-                "expanded from its Wyckoff sites and verified by an "
-                f"spglib symmetry round-trip {cite('spglib')} (gate G2).")
+            crystal_para = (
+                f"The {c.dataset['international']} structure (space group "
+                f"No. {c.dataset['number']}; {_lattice_str(c.cellpar)}) was ")
+            if cif_cfg is not None:
+                crystal_para += (
+                    f"read directly from {_CIF_READ} {cif_cfg.file}, parsed with the "
+                    f"{_ASE}, with its space group detected by spglib at "
+                    f"symprec = {cif_cfg.symprec:g} {cite('spglib')} (gate G2); "
+                    "the symmetry-inequivalent Wyckoff sites were expanded "
+                    "and re-verified against the same detected group.")
+            else:
+                crystal_para += (
+                    "expanded from its Wyckoff sites and verified by an "
+                    f"spglib symmetry round-trip {cite('spglib')} (gate G2).")
         paras.append(crystal_para)
         if c.glass is not None:
-            paras.append(_amorphous_phase_text("'crystal'", c.glass))
+            paras.append(_amorphous_phase_text("'crystal'", c.glass, ab))
 
     comm = twin_res is not None and twin_res.report.get("mode") == "commensurate"
 
@@ -287,7 +389,7 @@ def build_methods_md(
 
     # --- tessellation ---
     if comm:
-        paras.append(_commensurate_geometry_text(config, twin_res))
+        paras.append(_commensurate_geometry_text(config, twin_res, ab))
     elif single and any_am:
         paras.append(
             "The box constitutes a single amorphous grain (one window of the "
@@ -328,6 +430,8 @@ def build_methods_md(
             "minimum-image grain centroids preserve the exact one-cover "
             "tiling of the periodic cell.")
     else:
+        # geometry 'curved' always carries its block here: resolve_config fills the
+        # CurvedBoundaryConfig defaults at G1 when the YAML has none (Rule 6/7 area)
         curved_cfg = (config.boundaries.curved
                       if config.boundaries.geometry == "curved" else None)
         warp_base = (curved_cfg.base
@@ -381,13 +485,32 @@ def build_methods_md(
                 # this paragraph does not branch on curved.spectrum.
                 grad = (f"{tess.grad_max:.3f}"
                         if is_warp_geometry(tess) else "n/a")
+                # u has three INDEPENDENT scalar GRF components
+                # (tessellation.warp.synthesize_grf) and no solenoidal
+                # projection: it is not divergence-free, so cell volumes are
+                # not conserved (G24 re-measures them against size targets).
+                rms_amp = ("root-mean-square (RMS) amplitude" if ab.first("RMS")
+                           else "RMS amplitude")
+                vol_txt = (" and the deviation of the final grain volumes from "
+                           "the size-distribution targets is re-measured by "
+                           "gate G24" if sdot_res is not None else "")
                 tess_txt += (
-                    ". Boundaries were curved by a divergence-free domain "
-                    "warp u(x) sampled from a periodic Gaussian random "
-                    f"field (RMS amplitude {curved.amplitude:g} Å per "
-                    "component; bijectivity guard max‖∇u‖ = "
-                    f"{grad} < {WARP_GRAD_MAX:g}, gate G6) with "
-                    f"correlation length {curved.correlation_length:g} Å")
+                    ". Boundaries were curved by a domain warp u(x) whose "
+                    "three components are independent periodic Gaussian random "
+                    f"fields ({rms_amp} {curved.amplitude:g} Å per "
+                    f"component, correlation length ℓ = {curved.correlation_length:g} Å; "
+                    "no solenoidal projection is applied, so the warp is "
+                    f"not volume-preserving{vol_txt}; bijectivity guard "
+                    f"max‖∇u‖ = {grad} < {WARP_GRAD_MAX:g}, gate G6)")
+                free_ax = [k for k in range(3) if not periodic[k]]
+                if free_ax:
+                    names = ", ".join("xyz"[k] for k in free_ax)
+                    axes_word = "axes" if len(free_ax) > 1 else "axis"
+                    tess_txt += (
+                        f". On the free {axes_word} {names} the wall-normal "
+                        "component of u is tapered to "
+                        "zero at the free walls over D = max(ℓ, 2·max‖u‖), so "
+                        "the free surfaces are not moved")
             elif curved.method == "additive_weights":
                 tess_txt += (
                     ", generalized to an additive-weight (Johnson–Mehl) "
@@ -413,11 +536,18 @@ def build_methods_md(
                     )
                 else:
                     amp_txt = f"RMS amplitude {curved.amplitude:g} Å"
+                if ab.first("RMS"):
+                    amp_txt = f"amplitude A as a root-mean-square (RMS) value: {amp_txt}"
+                if curved.spectrum == "gaussian":
+                    amp_txt += ("; single-scale Gaussian spectrum with "
+                                f"correlation length ℓ = {curved.correlation_length:g} Å, "
+                                "exp(−k²ℓ²/4)")
                 tess_txt += (
                     ", replaced by a perturbed-distance level-set "
                     "assignment argmin_i[d(x,s_i) − A·η_i(x)] with an "
                     f"independent per-grain scalar field ({amp_txt})")
                 if curved.spectrum == "self_affine":
+                    md_txt = "molecular dynamics (MD)" if ab.first("MD") else "MD"
                     g13 = _gate(gates, "G13")
                     h_est = (f"{float(g13.measured):.3f}"
                              if g13 is not None else "n/a")
@@ -442,8 +572,8 @@ def build_methods_md(
                         "roughness index "
                         "estimated from 2D cross-sections over the "
                         f"synthesis band is D_b = {db_est} (flat-Voronoi "
-                        "limit D_b = 1.000, gate G20); at MD-typical "
-                        "grain sizes/synthesis-band widths this is "
+                        "limit D_b = 1.000, gate G20); at the grain sizes and "
+                        f"synthesis-band widths typical of {md_txt} simulations this is "
                         "evidence of local cross-section roughness, not "
                         "a converged, large-effect-size fractal-dimension "
                         "measurement (docs/physics.md §5b)")
@@ -493,9 +623,19 @@ def build_methods_md(
             mix_parts.append(
                 f"{n_random} Haar-uniform random component"
                 f"{'s' if n_random != 1 else ''}")
+        if o.component_weight_basis == "volume":
+            basis_txt = ("weight = target volume fraction of material; grains "
+                         "were assigned to components by a deterministic "
+                         "volume-balanced partition, largest grain first, "
+                         "component_weight_basis 'volume'")
+        else:
+            basis_txt = ("weight = grain-count fraction; independent categorical "
+                         "draw ∝ weight per grain, component_weight_basis 'count', "
+                         "so the realised volume fractions differ from the "
+                         "weights by the grain-size distribution")
         ori_txt = (
             f"Grain orientations were sampled from {len(o.components)} "
-            "weighted texture components (categorical draw ∝ weight): "
+            f"weighted texture components ({basis_txt}): "
             + "; ".join(mix_parts))
     elif o.scheme == "imported":
         ori_txt = ("Grain orientations were read from the imported "
@@ -511,13 +651,24 @@ def build_methods_md(
             if o.mdf_target.odf_drift_max is not None else
             "the drift was measured (uncapped) during annealing"
         )
+        mt = o.mdf_target
+        t_final = (mdf_res.t_final if mdf_res.t_final is not None
+                   else mt.t_end)
+        if mt.cooling == "auto":
+            sched_txt = ("geometric cooling T_k = T_0·(T_end/T_0)^(k/(n−1)) "
+                         "spanning the whole move budget (cooling: auto)")
+        else:
+            sched_txt = (f"geometric cooling T_k = T_0·r^k with the fixed ratio "
+                         f"r = {mt.cooling:g} (cooling: {mt.cooling:g})")
+        t_end_txt = f", T_end = {t_final:g}" if t_final is not None else ""
         ori_txt += (
             ". The grain-to-orientation assignment was annealed "
-            f"({mdf_res.n_steps} swap moves) toward a "
+            f"({mdf_res.n_steps} swap moves; Metropolis acceptance, "
+            f"T_0 = {mt.t0:g}{t_end_txt} in χ² units, {sched_txt}) toward a "
             f"{o.mdf_target.type} target for the boundary-area-weighted "
             "disorientation-ANGLE distribution — a one-dimensional "
             "marginal of the full misorientation distribution; no "
-            "misorientation-axis condition enters the objective (true CSL "
+            f"misorientation-axis condition enters the objective (true {ab.csl_noun()} "
             "character, including the ⟨111⟩ axis condition, is reported "
             "independently, gate G23). The anneal only permutes which "
             "grain receives which orientation from the fixed sampled set: "
@@ -531,20 +682,39 @@ def build_methods_md(
             f"the cubic case) {cite('mackenzie')} (gate G12)")
     if all_am:
         ori_txt = ("No crystal orientation was assigned: every grain is a "
-                   "randomly translated (and rotated) window of the amorphous "
-                   "cell, so orientation, misorientation and CSL are undefined")
+                   f"randomly {_glass_window_phrase(crystals)} window of the "
+                   "amorphous cell, so orientation, misorientation and the "
+                   f"{ab.csl_noun()} are undefined")
     elif any_am:
         ori_txt += (" for the grains of the crystalline phase(s); the "
                     "amorphous grains carry no orientation")
     paras.append(ori_txt + ".")
 
     # --- fill + overlap ---
-    fill_txt = (
-        "Each grain was filled by direct lattice enumeration of its "
-        "compact home cell; home cells tile the periodic cell exactly "
-        "once, so any — also incommensurate — lattice orientation yields "
-        "each lattice point exactly once, with no wrap-and-deduplicate "
-        "step.")
+    if all_am:
+        fill_txt = (
+            "Each grain was filled by direct enumeration of the periodic "
+            "images of the glass cell — a window randomly "
+            f"{_glass_window_phrase(crystals)} — inside its compact home "
+            "cell; home cells tile the periodic cell exactly once, so every "
+            "image atom is generated exactly once, with no "
+            "wrap-and-deduplicate step.")
+    elif any_am:
+        fill_txt = (
+            "Each crystalline grain was filled by direct lattice enumeration "
+            "of its compact home cell and each amorphous grain by the same "
+            "enumeration over the periodic images of its glass cell — a "
+            f"window randomly {_glass_window_phrase(crystals)}; home cells tile the "
+            "periodic cell exactly once, so any — also incommensurate — "
+            "lattice orientation yields each lattice point exactly once, "
+            "with no wrap-and-deduplicate step.")
+    else:
+        fill_txt = (
+            "Each grain was filled by direct lattice enumeration of its "
+            "compact home cell; home cells tile the periodic cell exactly "
+            "once, so any — also incommensurate — lattice orientation yields "
+            "each lattice point exactly once, with no wrap-and-deduplicate "
+            "step.")
     if cutoff is not None:
         ov = config.boundaries.overlap_removal
         fill_txt += (
@@ -578,16 +748,21 @@ def build_methods_md(
                f"Crofton estimator (S_V = 2 P_L, {r['crofton_n_lines']} seeded isotropic "
                f"lines, step {r['crofton_step_A']:g} Å; calibration factor "
                f"{r['crofton_kappa']:.3f})")
+        fcc1 = ab.fcc()
         paras.append(
             f"Every grain of the tessellation was treated as a twin-related domain "
-            f"(TRD) with its own FCC lattice (a = {a_cu:g} Å, d111 = {r['d111_A']:.4f} Å). "
+            f"(TRD) with its own {fcc1} lattice (a = {a_cu:g} Å, d111 = {r['d111_A']:.4f} Å). "
             f"Inside each TRD, coherent Σ3 lamellae were created by a multi-generation "
             f"binary space partition by {{111}} planes of the lattice of the piece being cut "
-            f"(maximum generation {tw.max_generation}; mode '{tw.mode}'): a plane at a "
+            f"(maximum generation {tw.max_generation}; mode '{tw.mode}': "
+            + ("each operation places two parallel planes, X | T | X′, cutting "
+               "out a twin lamella T" if tw.mode == "lamella" else
+               "each operation places one plane, X | T")
+            + "): a plane at a "
             f"half-integer layer index (m + 1/2)·d111 cuts the piece, and the far side "
             f"receives the mirror image of the lattice through the atomic layer next to the "
             f"plane (a 180° rotation about the plane normal, exact for the "
-            f"centrosymmetric FCC lattice, with the lattice origin shifted by "
+            f"centrosymmetric {ab.fcc()} lattice, with the lattice origin shifted by "
             f"2·(m + u)·d111·n), so every cut plane is a perfect coherent twin. Variant "
             f"({{111}} plane), layer indices and mirror parities were drawn from a "
             f"dedicated random stream ('twins'; p_multi = {tw.p_multi:g}"
@@ -623,7 +798,8 @@ def build_methods_md(
             "atoms in place and interstitial dopants occupy "
             "crystallographic interstices of each grain's own lattice "
             "and orientation, with candidate sites rejected inside the "
-            "per-dopant minimum-distance cutoff.  GB segregation uses a "
+            "per-dopant minimum-distance cutoff.  "
+            f"{'Grain-boundary (GB)' if ab.first('GB') else 'GB'} segregation uses a "
             "two-level shell/bulk Bernoulli model (target enrichment "
             "E = c_shell/c_bulk); target concentrations are atom "
             "fractions of the final structure "
@@ -636,9 +812,10 @@ def build_methods_md(
     # --- analysis ---
     ana: list[str] = []
     if config.analysis.csl:
+        csl_adj = "coincidence-site-lattice (CSL)" if ab.first("CSL") else "CSL"
         ana.append(
             "Boundaries were classified against the cubic "
-            "coincidence-site-lattice table under the Brandon criterion "
+            f"{csl_adj} table under the Brandon criterion "
             f"Δθ ≤ 15°·Σ^(−1/2) {cite('brandon', 'csl_table')}.")
     if config.analysis.gb_character:
         ana.append(
@@ -681,7 +858,8 @@ def build_methods_md(
             "Grain-size statistics (equivalent-sphere diameters with a "
             "log-normal fit), Wadell sphericity, grain-boundary area per "
             "volume S_V, triple-junction line length per volume L_V, and "
-            f"boundary-character area fractions (LAGB < {LAGB_MAX_DEG:g}°) "
+            "boundary-character area fractions (low-angle grain boundaries, "
+            f"LAGB < {LAGB_MAX_DEG:g}°) "
             "are tabulated in statistics.csv; the complete "
             "machine-readable record of the run is microstructure.json.")
     if config.analysis.gb_curvature:
@@ -719,9 +897,12 @@ def build_methods_md(
     # --- reproducibility ---
     paras.append(
         f"All stochastic stages draw from a single master seed "
-        f"({provenance.seed}) through named child streams, independent of "
+        f"({provenance.seed}) through named child streams (one numpy PCG64 "
+        "generator per stage, spawned from a single SeedSequence of the "
+        "master seed; a stage that does not run draws nothing), independent of "
         "the number of worker processes. Re-running this configuration on "
-        "the same machine (BLAS vendor, CPU family) with the pinned "
+        "the same machine (Basic Linear Algebra Subprograms (BLAS) vendor, "
+        "CPU family) with the pinned "
         "library set (constraints-repro.txt) reproduces every output "
         "byte-for-byte (timestamps aside); a different BLAS build or CPU "
         "keeps the same grains, atom count, species and gate values but "

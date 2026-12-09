@@ -196,7 +196,11 @@ class BoxConfig(BaseModel):
             "'resolve once, cache on the config' pattern crystal.cif "
             "uses. Row-major nested list (row i = box vector component "
             "i across a, b, c). None for the box.lengths (orthogonal) "
-            "path."
+            "path. A value present on input (a re-loaded "
+            "resolved_config.yaml) must agree with the box it is derived "
+            "from — box.cells and the crystal cell, or diag(box.lengths) — "
+            "to rtol 1e-9 / atol 1e-9 Å, otherwise Rule 28 refuses the "
+            "config; the freshly derived matrix then replaces it."
         ),
     )
     periodic: list[bool] = Field(
@@ -418,6 +422,25 @@ class WyckoffSiteConfig(BaseModel):
     )
 
 
+_SHA256_HEX_LEN = 64
+
+
+def _normalise_sha256(v: str | None) -> str | None:
+    """Validate the digest of an input file: exactly 64 hexadecimal characters.
+
+    Upper-case digests (``certutil``, some web UIs) are accepted and NORMALISED to lower case, so the same
+    file gives the same ``resolved_config.yaml`` and ``config_sha256`` whichever spelling the user typed.
+    Anything else (wrong length, non-hex characters, surrounding blanks) is a schema error: a mistyped
+    digest must not silently become "no digest".  (pydantic prefixes the error with the field's location.)"""
+    if v is None:
+        return v
+    if len(v) != _SHA256_HEX_LEN or any(c not in "0123456789abcdefABCDEF" for c in v):
+        raise ValueError(
+            f"sha256 must be a SHA-256 digest: exactly {_SHA256_HEX_LEN} hexadecimal characters, got {v!r}"
+        )
+    return v.lower()
+
+
 class CifConfig(BaseModel):
     """Direct crystal-structure input from a CIF file (ASE + spglib path).
 
@@ -461,6 +484,23 @@ class CifConfig(BaseModel):
             "separate nearly-degenerate settings."
         ),
     )
+    sha256: str | None = Field(
+        default=None,
+        description=(
+            "DERIVED (K-9): SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is "
+            "computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by "
+            "config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in "
+            "provenance_sha256: two different CIFs under the same path give different digests. When given (a "
+            "re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on "
+            "disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is "
+            "accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt."
+        ),
+    )
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha256_is_hex(cls, v: str | None) -> str | None:
+        return _normalise_sha256(v)
 
 
 class AmorphousConfig(BaseModel):
@@ -738,7 +778,13 @@ class OrientationFiberConfig(BaseModel):
         default=10.0,
         ge=0.0,
         le=180.0,
-        description="Gaussian angular spread (standard deviation) around the fiber axis in degrees.",
+        description=(
+            "Angular spread of the fiber in degrees: the standard deviation σ of a Gaussian "
+            "kernel on the sphere. The misalignment between the crystal axis and the sample "
+            "direction has density per unit solid angle ∝ exp(−θ²/(2σ²)) (θ itself has pdf "
+            "∝ sin θ · exp(−θ²/(2σ²))), so there is no density singularity at the fiber axis; "
+            "the rotation about the fiber axis is uniform."
+        ),
     )
 
 
@@ -1121,7 +1167,10 @@ class CurvedBoundaryConfig(BaseModel):
             "Base tessellation for the warp method (ignored for other "
             "methods). 'power' requires grains.size_distribution (a "
             "volume-fitted Laguerre base) — and is implied when "
-            "size_distribution is present with base 'flat'."
+            "size_distribution is present with base 'flat' (summary.csv "
+            "then reports 'power'). With size_distribution the bases "
+            "'additive_weights' and 'anisotropic' are rejected (the power "
+            "diagram would replace them)."
         ),
     )
     amplitude: float = Field(
@@ -1258,7 +1307,8 @@ class CurvedBoundaryConfig(BaseModel):
         default=0.0,
         ge=0.0,
         description=(
-            "Weight spread σ_w in Å for the additive_weights method. "
+            "Weight spread σ_w in Å for the additive_weights method and "
+            "for a warp over an additive_weights base. "
             "Constraint: σ_w ≤ min_seed_distance / 6."
         ),
     )
@@ -1373,6 +1423,25 @@ class VoxelImportConfig(BaseModel):
             "convention), true = degrees."
         ),
     )
+    sha256: str | None = Field(
+        default=None,
+        description=(
+            "DERIVED (K-9): SHA-256 (64 hexadecimal characters) of the exact bytes of 'file' (the whole HDF5 "
+            "container for a DREAM.3D file). When absent it is computed at validation (streamed in 1 MiB "
+            "blocks, so a multi-GB file is never read into memory) and written back onto this config by "
+            "config/resolve.py (Rule 17), so it lands in resolved_config.yaml, in config_sha256 and therefore "
+            "in provenance_sha256: two different label fields under the same path give different digests. "
+            "When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with "
+            "the file on disk and a mismatch is a configuration error naming the path and both digests. "
+            "Upper-case hex is accepted and normalised to lower case. Not computed when geometry is not "
+            "'voxel_import' (the block is then ignored). The input file itself is not part of MANIFEST.txt."
+        ),
+    )
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha256_is_hex(cls, v: str | None) -> str | None:
+        return _normalise_sha256(v)
 
 
 class BoundariesConfig(BaseModel):
@@ -1395,7 +1464,11 @@ class BoundariesConfig(BaseModel):
         description=(
             "Curved-boundary parameters. Used when geometry == 'curved'. "
             "Providing this block with geometry == 'flat' is a config "
-            "error (it would otherwise be silently ignored)."
+            "error (it would otherwise be silently ignored). With geometry "
+            "== 'curved' and no block the CurvedBoundaryConfig defaults "
+            "(method warp, amplitude 4 Å, correlation_length 15 Å) are "
+            "resolved at validation and checked by Rules 7–9 like an "
+            "explicit block."
         ),
     )
     voxel_import: VoxelImportConfig | None = Field(
@@ -1469,7 +1542,10 @@ class AnalysisConfig(BaseModel):
         description=(
             "Voxel grid resolution. "
             "'auto': derive from ℓ/4 and r_ws/10, capped at VOXEL_GRID_MAX³. "
-            "Integer: explicit number of voxels along the shortest box edge."
+            "Integer: explicit number of voxels along the shortest box edge. "
+            "Ignored for boundaries.geometry 'voxel_import' (the imported label "
+            "field is the geometry and every analysis output is measured on its "
+            "own grid; resolve warns when an integer is given)."
         ),
     )
     gb_character: bool = Field(
@@ -1667,7 +1743,7 @@ class OutputConfig(BaseModel):
         description=(
             "Write METHODS.md: an auto-generated methods "
             "paragraph describing the exact algorithm chain of THIS run "
-            "with parameter values and numbered literature citations — a "
+            "with parameter values and author-year literature citations — a "
             "copy-paste starting point for the paper."
         ),
     )

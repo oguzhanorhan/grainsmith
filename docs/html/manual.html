@@ -606,7 +606,9 @@ commented file shows the first 12 hex of each:</p>
 <h3 id="checking-an-archived-run">Checking an archived run</h3>
 <pre><code class="language-bash">grainsmith verify ./out
 </code></pre>
-<p><code>verify</code> works from the shipped files alone — no config, no network, no re-run.
+<p><code>verify</code> works from the shipped files alone — no config, no network, no re-run, and
+no input files either (a CIF or imported label field is bound to the run by the
+<code>sha256</code> recorded in <code>resolved_config.yaml</code>, not by the file's presence).
 It re-reads <code>MANIFEST.txt</code>, recomputes the SHA-256 of every listed file,
 re-derives <code>config_sha256</code> from the shipped <code>resolved_config.yaml</code>, recomputes
 <code>provenance_sha256</code> from that digest plus the recorded version string, and

@@ -939,7 +939,7 @@ unchanged. Its <code>provenance</code> block holds the full 64-hex <code>config_
 <code>provenance_sha256</code> — the truncated 12-hex forms in the file headers are display
 forms of the same two digests.</p>
 <p><strong><code>METHODS.md</code></strong> — an auto-generated methods paragraph for THIS run: the exact
-algorithm chain with parameter values and numbered literature citations — a
+algorithm chain with parameter values and author-year literature citations — a
 copy-paste starting point for the paper's Methods section.</p>
 <h2 id="estimator-bias-notes-honest-stated-per-section">Estimator-bias notes (honest, stated per section)</h2>
 <p>The <code>estimator</code> key in each <code>statistics.csv</code> section records <em>how</em> a quantity was
@@ -1007,7 +1007,12 @@ reports rather than silently corrects</strong>:</p>
   all <code>auto</code> values computed) actually used by the run. Re-running it reproduces
   the result. Everything below its two <code>#</code> header lines is exactly the byte
   sequence hashed into <code>config_sha256</code>, which is what lets <code>grainsmith verify</code>
-  re-derive that digest from the shipped file.</li>
+  re-derive that digest from the shipped file. An input file is identified in it by
+  its CONTENT, not only its path: <code>crystal.cif.sha256</code> (and <code>phases[].crystal.cif.sha256</code>
+  of a multiphase run) and <code>boundaries.voxel_import.sha256</code> hold the SHA-256 of the
+  CIF / label-field bytes, so two different files under one name give different
+  <code>config_sha256</code> / <code>provenance_sha256</code>. The input files themselves are not listed in
+  <code>MANIFEST.txt</code>, and <code>grainsmith verify</code> never needs them.</li>
 <li><strong><code>run.log</code></strong> — the INFO/DEBUG log (verbosity from <code>meta.verbose</code>); ASCII-safe
   for Windows cp1254 consoles. It is the one output whose content is wall-clock
   by design, so <code>MANIFEST.txt</code> lists it <em>without</em> a digest.</li>

@@ -428,6 +428,12 @@ site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 median thickness should (warning); 35 <code>f9_target</code> needs <code>p_multi &gt; 0</code> and
 <code>max_generation ≥ 2</code>, <code>f3 + f9 ≤ 1</code>, and a warning if <code>f3_target</code> exceeds the estimated
 capacity.
+The curved-boundary rules act on the RESOLVED block: with <code>geometry: curved</code> and no <code>curved:</code>
+block the defaults (<code>warp</code>, amplitude 4 Å, ℓ 15 Å) are filled in at G1 and checked by Rules 7–9
+(amplitude ≤ <code>min_seed_distance/4</code> for <code>warp</code>, <code>weight_sigma ≤ min_seed_distance/6</code> — Rule 9, also for a
+<code>warp</code> over <code>base: additive_weights</code> — and the <code>perturbed_distance</code> seed-containment bound); Rule 10
+refuses <code>grains.size_distribution</code> over a warp base other than <code>flat</code>/<code>power</code> (the SDOT power
+diagram replaces the base, so <code>summary.csv</code> reports <code>tessellation,base,power</code>).
 <code>twins.mode: commensurate</code> is checked by Rules 31, 32a–c, 33 and 36–40: </strong>36<strong> applicability
 (36a block ⇔ mode, 36b only the keys of the chosen <code>kind</code>, 36c the stochastic H+ controls
 <code>f3_target</code>/<code>f9_target</code>/<code>p_multi</code>/<code>max_generation</code>/<code>tolerance</code>/<code>twinned_fraction</code>/<code>wedge_rule</code>/… must be unset,
@@ -435,10 +441,21 @@ capacity.
 <code>number</code>), <code>boundaries</code> (except <code>overlap_removal</code>) are derived and must be at their defaults, 36e
 <code>identity_gate: lattice_inherit</code>); </strong>37<strong> derived box (37a a given <code>box.lengths</code> / <code>grains.number</code> must equal
 the derived value, so <code>resolved_config.yaml</code> re-loads; 37b every box length ≥ 3 d_nn); </strong>38<strong> film stacking
-(38a every separation integer ≥ <code>s_min</code>, 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); </strong>39<strong> bicrystal (39a plane /
+(38a every separation integer ≥ max(<code>s_min</code>, <code>m_min</code>), 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); </strong>39<strong> bicrystal (39a plane /
 Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); </strong>40<strong> periodic twin families (40a
-period divides the image period, thickness a multiple of 3, <code>s_min</code>, offset range; 40b <code>families</code> and
+period divides the image period, thickness a multiple of 3, both slabs ≥ max(<code>s_min</code>, <code>m_min</code>), offset range; 40b <code>families</code> and
 <code>random_families</code> are exclusive and do not apply to films).
+Three further checks live in the body of existing rules (no new rule number): </strong>Rule 3<strong> — an
+<code>orientation.scheme</code> of <code>fixed</code>, <code>fiber</code> or <code>from_list</code> needs its parameter block (without it the run
+used to die after the tessellation; the <code>from_list</code> length is still checked at generation time);
+</strong>Rule 28<strong> — a <code>box.resolved_h</code> that is present on input (a re-loaded <code>resolved_config.yaml</code>) must equal
+the box it is derived from (<code>diag(box.lengths)</code>, or the matrix built from <code>box.cells</code> and the crystal
+cell) to rtol 1e-9 / atol 1e-9 Å, the tolerance that absorbs last-bit libm differences between machines;
+</strong>Rules 27 / 17<strong> — the SHA-256 of every input file (<code>crystal.cif</code>, each <code>phases[].crystal.cif</code>, the
+<code>boundaries.voxel_import</code> label field) is computed once (streamed in 1 MiB blocks) and written to the
+<code>sha256</code> field of its block, so it lands in <code>resolved_config.yaml</code>, in <code>config_sha256</code> and in
+<code>provenance_sha256</code>; a <code>sha256</code> that is already present (re-loading a resolved config, or locking an
+input) must equal the file on disk, otherwise G1 names the field, the path and both digests.
 </strong>Trips when.<strong> Unknown key, wrong type, out-of-range value, or a violated
 cross-field rule. </strong>What to do.** Read the message — it names the field/rule and
 the offending value. Cross-reference <code>docs/config_reference.md</code> for the field's
@@ -1257,8 +1274,10 @@ periodic seam of the box or through an incoherent plane (another image) can over
 registry fault; such a deletion is ordinary overlap removal and is not counted, and an image that a
 non-coherent contact of the pair also has is not certified as coherent. Without the image bookkeeping
 only purely coherent pairs are counted. The message says which count it is: <code>N atoms deleted at listed
-coherent contacts</code> (image-aware count, every pipeline run with overlap removal) or <code>N atoms deleted across purely coherent
-boundaries</code> (pair-level fallback). <strong>Trips when</strong> any coherent contact fails or any such atom is deleted.
+coherent contacts</code> (image-aware count, every pipeline run) or <code>N atoms deleted across purely coherent
+boundaries</code> (pair-level fallback). With <code>boundaries.overlap_removal.enabled: false</code> there is no
+deletion ledger: the message says <code>atomistic check not evaluated</code> (the registry test alone decides
+the gate). <strong>Trips when</strong> any coherent contact fails or any such atom is deleted.
 <strong>What to do.</strong> Internal error; report with the seed. On the sample-based engine (curved envelopes) the
 build refuses a split that creates a failing coherent plane group of any area, so the threshold-0 audit
 behind this gate cannot be tripped by a sliver the build never looked at (<code>twins.sample.min_area_A2</code> has no

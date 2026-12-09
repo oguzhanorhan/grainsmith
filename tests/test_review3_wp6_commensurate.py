@@ -248,14 +248,8 @@ def test_y5_builder_refuses_a_family_that_will_fail_g29_at_creation():
         comm.build_commensurate(plan, cfg, p4, np.random.default_rng(0))
 
 
-# config/resolve.py (owned by WP-7) must pass the m_min to the plan and use the same thickness rule as the
-# builder; remove this marker when the patch is in (strict: an unexpected pass tells you so):
-#   resolve.py ~L1187   plan = cplan.make_plan(cm, a, tw.s_min, tw.m_min)
-#   resolve.py ~L1223   if not fam.thickness_admissible(f.thickness_layers, f.period_layers, tw.s_min, tw.m_min):
-#                           lo_name = "s_min" if tw.m_min <= tw.s_min else "m_min"
-#                           ... "leave a slab thinner than {lo_name} = {max(tw.s_min, tw.m_min)} layers" ...
-@pytest.mark.xfail(strict=True, reason="Y-5 needs the config/resolve.py patch (pass tw.m_min to make_plan; "
-                   "Rule 40a via fam.thickness_admissible), see the comment above")
+# config/resolve.py (WP-7) passes twins.m_min to the plan (``make_plan(cm, a, tw.s_min, tw.m_min)``) and to the
+# family thickness rule, so a m_min above s_min is refused at G1 (Rule 40a / 38a), not at the hard gate G29.
 def test_y5_resolve_rejects_m_min_above_s_min_at_g1(tmp_path):
     from grainsmith.config.resolve import resolve_config
     from tests.twins_commensurate_common import raw
@@ -804,11 +798,6 @@ def test_b9_feasible_random_stacks_are_not_refused_and_draw_without_exhausting_t
         assert sum(lay) == total and min(lay) >= max(s_min, m_min)
 
 
-# The first case (m_min = 5, four domains in 16 layers) is refused at G1 only once config/resolve.py
-# passes twins.m_min to the plan (owned by WP-7); remove this marker then (strict: an unexpected pass
-# tells you so).  The plan-side check itself is exercised directly by the tests above.
-@pytest.mark.xfail(strict=True, reason="needs config/resolve.py to pass twins.m_min to make_plan "
-                   "(the m_min = 5 stack passes G1 without it)")
 def test_b9_g1_refuses_an_impossible_random_film_stack(tmp_path):
     from grainsmith.config.resolve import resolve_config
     from tests.twins_commensurate_common import raw
