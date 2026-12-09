@@ -2932,7 +2932,8 @@ def run(config: RunConfig, jobs: int = 1,
             write_microstructure_json(
                 micro_path, config, provenance, gates, grain_reports,
                 boundary_reports, statistics, multiphase=multiphase,
-                curvature=curv_on, environment=environment)
+                curvature=curv_on, environment=environment,
+                grains_extra=tw_grain_extra, boundaries_extra=tw_bound_extra)
             files.append(micro_path)
         if config.analysis.section is not None:
             sec = config.analysis.section

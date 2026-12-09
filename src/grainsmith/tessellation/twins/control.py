@@ -100,7 +100,11 @@ def propose(eng: TwinEngine, rng: np.random.Generator, elig: set | None,
 
 
 def build(eng: TwinEngine, rng: np.random.Generator) -> dict:
-    """Run the construction; returns the build report (all counts are iteration counts)."""
+    """Run the construction; returns the build report (all counts are iteration counts).
+
+    With the optional wedge rule R1 on (``twins.wedge_rule.enabled``) EVERY plan has to pass
+    ``eng.wedge_ok`` before it is committed -- the forced lamella of a ``twinned_fraction < 1``
+    run as much as the target-driven splits."""
     P, B = eng.P, eng.P.budget
     t3, t9, tol = P.target, P.f9_target, P.tolerance
     two = t9 is not None
@@ -133,6 +137,12 @@ def build(eng: TwinEngine, rng: np.random.Generator) -> dict:
                 plan, _why = propose(eng, rng, elig, only_trd=trd)
                 n_cand += 1
                 if plan is not None:
+                    # the forced lamella obeys the same wedge rule R1 as every other split
+                    # (a rejected plan is a failed try; it draws nothing, so the plans that
+                    # pass keep their stream positions)
+                    if P.wedge.enabled and not eng.wedge_ok(plan):
+                        rej["sliver"] += 1
+                        continue
                     eng.commit(plan)
                     n_acc += 1
                     n_forced += 1

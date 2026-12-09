@@ -916,6 +916,9 @@ angles — directly comparable to an experimental EBSD map.</p>
 <p><strong><code>microstructure.json</code></strong> — schema <code>grainsmith/microstructure/v1</code>: a strict-JSON
 record of the whole run (config echo, provenance digests, execution environment,
 gate results, per-grain and per-boundary records, statistics). NaN → <code>null</code>.
+In twin and amorphous runs the per-grain and per-boundary records also carry the
+extra columns that <code>grains.csv</code> / <code>boundaries.csv</code> append (the <code>twins:</code> columns, the
+amorphous <code>glass_*</code> window columns), with the same names, order and values.
 This is the Zenodo/dataset-repository artifact.</p>
 <p>It carries <strong>no wall-clock stage timings</strong>, but it <em>does</em> carry the run's UTC
 timestamp (<code>provenance.timestamp_utc</code>) and the <code>environment</code> section, so two
