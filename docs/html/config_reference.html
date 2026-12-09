@@ -605,7 +605,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Optional setting string for groups with multiple standard settings, e.g. '2' (origin choice 2), 'H' or 'R' (rhombohedral). null = first / standard setting.</td>
+<td>Optional setting string for groups with more than one standard setting. It must be one of the strings spglib lists for this space-group number, spelled exactly: e.g. '2' (origin choice 2 of 227); 'H' / 'R' (hexagonal / rhombohedral axes of the seven R-centred groups 146, 148, 155, 160, 161, 166, 167; case-insensitive); 'b1', 'c1', 'a1' (monoclinic cell choice and unique axis). 'H' is also accepted, as the default, for every other group 143-194, whose only axes are hexagonal. An unknown string (and 'R' for a group without a rhombohedral setting) is an error that lists the valid ones. null = first listed setting (origin choice 1, hexagonal axes, monoclinic unique axis b).</td>
 </tr>
 </tbody>
 </table>
@@ -688,7 +688,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | dict[str, float]</td>
 <td><strong>required</strong></td>
 <td>—</td>
-<td>Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6.</td>
+<td>Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6. An occupancy site is labelled by its dominant element (largest fraction, ties to the alphabetically first symbol); sites with different mixtures are different atom types in the G2 round-trip.</td>
 </tr>
 <tr>
 <td><code>coords</code></td>
@@ -702,7 +702,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry.</td>
+<td>Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry. Only for space group 47 is the 27th position (alpha in the ITA) written 'A', 'α' or 'alpha'; there a lower-case 'a' means position 1a. In any other group 'α' / 'alpha' never match and a capital 'A' is read as 'a'.</td>
 </tr>
 </tbody>
 </table>
@@ -733,7 +733,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>0.0001</code></td>
 <td>&gt; 0.0</td>
-<td>spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure — analogous to constants.VERIFY_SYMPREC used for the manual-path G2 round-trip. Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings.</td>
+<td>spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure. It is also the tolerance of this crystal's G2 round-trip (loader and pipeline), so the group is verified at the tolerance it was detected at; the manual space-group path uses constants.VERIFY_SYMPREC (1e-4). Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings.</td>
 </tr>
 <tr>
 <td><code>sha256</code></td>
@@ -1103,7 +1103,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>0.3</code></td>
 <td>&gt; 0.0, &lt; 1.0</td>
-<td>sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)<em>haar_random + f</em>angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23.</td>
+<td>sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)*haar_random + f*angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23.</td>
 </tr>
 <tr>
 <td><code>bin_edges</code></td>
@@ -1492,7 +1492,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>one of: 'fcc_octahedral' | 'fcc_tetrahedral' | 'bcc_octahedral' | 'bcc_tetrahedral' | 'hcp_octahedral' | 'hcp_tetrahedral' | <a href="#sitescoordsconfig">SitesCoordsConfig</a> | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Interstitial only: named preset (fcc_<em> requires SG 225, bcc_</em> SG 229, hcp_* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig).</td>
+<td>Interstitial only: named preset (fcc_* requires SG 225, bcc_* SG 229, hcp_* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig).</td>
 </tr>
 <tr>
 <td><code>host</code></td>

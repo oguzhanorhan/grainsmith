@@ -74,8 +74,10 @@ def _type_str(tp: Any) -> str:
 
 
 def _md_escape(text: str) -> str:
-    """Single-line, table-safe text."""
-    return " ".join(text.split()).replace("|", "\\|")
+    """Single-line, table-safe text.  Every ``*`` of a description is literal (a product such as
+    ``(1-f)*haar_random``, a wildcard such as ``fcc_*``), so it is escaped: two of them would
+    otherwise render as emphasis."""
+    return " ".join(text.split()).replace("|", "\\|").replace("*", "\\*")
 
 
 def _contains_list_of(tp: Any, sub: type[BaseModel]) -> bool:

@@ -162,15 +162,18 @@ def _available_cpus() -> int:
         return os.cpu_count() or 1
 
 
-def _family_from_sg(number: int) -> str:
-    """Map ITA space-group number (1–230) to crystal family name.
+def _family_from_sg(number: int, setting: str | None = None) -> str:
+    """Map ITA space-group number (1–230) + setting to crystal family name.
 
     Thin wrapper kept for call-site stability; the mapping itself (shared
-    with the CIF loader, crystal/cif.py) lives in
-    ``crystal.cell.family_from_sg``.
+    with the CIF loader, crystal/cif.py, and the box.cells path in
+    config/resolve.py) lives in ``crystal.cell.family_from_sg``, which also
+    validates the setting (unknown setting / "R" for a group without a
+    rhombohedral setting -> ConfigError) and picks the rhombohedral and
+    monoclinic-unique-axis families.
     """
     from grainsmith.crystal.cell import family_from_sg
-    return family_from_sg(number)
+    return family_from_sg(number, setting)
 
 
 def _stage_crystal(config: RunConfig) -> CrystalData:
@@ -189,7 +192,11 @@ def _build_crystal(crystal_cfg, masses_cfg, label: str = "crystal") -> CrystalDa
     added as ``CrystalData.glass`` (atoms.amorphous); *label* names the block
     in error messages."""
     from grainsmith.atoms.fill import _compute_d_nn
-    from grainsmith.constants import AMU_PER_A3_TO_G_PER_CM3, ATOMIC_MASSES
+    from grainsmith.constants import (
+        AMU_PER_A3_TO_G_PER_CM3,
+        ATOMIC_MASSES,
+        VERIFY_SYMPREC,
+    )
     from grainsmith.crystal import (
         WyckoffSite,
         cell_matrix,
@@ -204,12 +211,11 @@ def _build_crystal(crystal_cfg, masses_cfg, label: str = "crystal") -> CrystalDa
 
     sg_number = crystal_cfg.space_group.number
     sg_setting = crystal_cfg.space_group.setting
-    family = _family_from_sg(sg_number)
-    # Trigonal R-groups in the rhombohedral (primitive) axis setting take
-    # (a, α) instead of the hexagonal (a, c) — selected via setting: "R".
-    if family == "trigonal" and sg_setting is not None \
-            and sg_setting.upper() == "R":
-        family = "rhombohedral"
+    # The family follows number AND setting (one rule, crystal.cell.family_from_sg,
+    # shared with hall_from_international below): trigonal R-groups with setting
+    # "R" take (a, α) instead of (a, c); monoclinic unique axis a/c take α/γ
+    # instead of β.  An unknown setting is a ConfigError here, not a fall-back.
+    family = _family_from_sg(sg_number, sg_setting)
 
     latt = crystal_cfg.lattice
     params = {
@@ -228,13 +234,20 @@ def _build_crystal(crystal_cfg, masses_cfg, label: str = "crystal") -> CrystalDa
         for s in crystal_cfg.wyckoff_sites
     ]
     basis = expand_wyckoff(sites, rots, trans)
-    dataset = verify_spacegroup(cellpar, basis, sg_number)  # gate G2
+    # Gate G2 at the tolerance the group was determined with: the user's
+    # crystal.cif.symprec for a CIF crystal (also what summary.csv and
+    # METHODS.md report), VERIFY_SYMPREC for the manual space-group path.
+    g2_symprec = (VERIFY_SYMPREC if crystal_cfg.cif is None
+                  else crystal_cfg.cif.symprec)
+    dataset = verify_spacegroup(cellpar, basis, sg_number,
+                                symprec=g2_symprec)  # gate G2
     # G2 extension; non-default settings only warn — spglib letters refer
     # to its standardized description (see verify_wyckoff_letters).
     verify_wyckoff_letters(
         [(s.coords, s.letter) for s in crystal_cfg.wyckoff_sites],
         basis, dataset["wyckoffs"],
         strict=sg_setting is None,
+        sg_number=sg_number,
     )
 
     A = cell_matrix(cellpar.a, cellpar.b, cellpar.c,

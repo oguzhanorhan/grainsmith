@@ -32,7 +32,9 @@ Pipeline
    ``symmetry_ops`` -> ``expand_wyckoff`` -> ``verify_spacegroup``) here,
    at config-resolution time, so a mismatched setting or tolerance
    surfaces immediately with a CIF-specific error instead of deep inside
-   the pipeline.
+   the pipeline.  Gate G2 of that round-trip (here and in
+   ``pipeline._build_crystal``) runs at the SAME ``symprec`` the group was
+   detected at, i.e. the user's ``crystal.cif.symprec``.
 
 Traceability (project rule: no silent assumptions): the returned
 :class:`CifCrystalSpec` carries the detected space-group number + H-M
@@ -381,6 +383,9 @@ def _verify_cif_spec(spec: CifCrystalSpec) -> None:
             "symmetry-detection tolerance (atoms would be double-placed "
             "or missing). Try adjusting crystal.cif.symprec."
         )
-    # Gate G2 round-trip, exactly as the manual path does in
-    # pipeline._build_crystal — surfaces here with CIF context instead.
-    verify_spacegroup(cellpar, basis, spec.sg_number)
+    # Gate G2 round-trip, exactly as the pipeline does in
+    # pipeline._build_crystal — surfaces here with CIF context instead — and
+    # at the SAME tolerance the group was detected at (the user's
+    # crystal.cif.symprec, which summary.csv / METHODS.md report): a CIF whose
+    # symmetry only exists below the default 1e-4 must not fail its own check.
+    verify_spacegroup(cellpar, basis, spec.sg_number, symprec=spec.symprec)

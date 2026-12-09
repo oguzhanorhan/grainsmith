@@ -374,7 +374,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--setting",
         default=None,
         metavar="SETTING",
-        help="Optional setting string (e.g. '2', 'H', 'R').",
+        help=("Optional setting string spglib lists for this group (e.g. '2' "
+              "for 227, 'H'/'R' for the R-centred groups, 'b1'/'c1' for "
+              "monoclinic; 'H' is also accepted, as the default, for groups "
+              "143-194); an unknown string is an error."),
     )
     p_info.add_argument(
         "--site",

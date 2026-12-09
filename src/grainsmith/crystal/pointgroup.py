@@ -3,6 +3,16 @@ import numpy as np
 
 from grainsmith.errors import CrystalError
 
+ORTHOGONALITY_TOL: float = 1e-8
+"""Largest accepted ‖R_c R_cᵀ − I‖_F of a Cartesian symmetry operation
+R_c = A R_f A⁻¹.  A symmetry operation of a lattice is an isometry of its
+metric, so R_c is exactly orthogonal; the only departure is float error, which
+over every operation of all 530 Hall settings on strongly skewed cells (rhombohedral
+α = 20°, c/a = 17, triclinic 43°/67°/52°) is at most 2e-14.  1e-8 is six orders
+above that and four to five orders below the error a genuine mismatch between
+cell and operations produces (hexagonal operations on a cell with γ off by
+0.01° give ~1e-4; on γ = 100° ~1)."""
+
 
 def proper_rotation_quaternions(cell_matrix: np.ndarray,
                                 rotations_frac: np.ndarray) -> np.ndarray:
@@ -11,12 +21,22 @@ def proper_rotation_quaternions(cell_matrix: np.ndarray,
 
     Steps (§6.3):
         R_cart = A @ R_frac @ A^{-1}
-        Keep only det = +1 (proper rotations)
-        Orthonormalize via SVD: U @ V^T
+        Require R_cart orthogonal (‖R R^T − I‖ ≤ ORTHOGONALITY_TOL): the cell
+            metric must be invariant under every operation, otherwise the cell
+            and the operations describe different lattices
+        Keep only proper rotations: det of the INTEGER matrix R_frac = +1
+            (the determinant is invariant under the similarity transform, so
+            this is the det of R_cart without float noise)
+        Orthonormalize via SVD: U @ V^T (rounding-level clean-up only)
         Deduplicate (angular tolerance 1e-4 rad)
         Convert to quaternions, canonicalize w >= 0
 
     Returns (Nsym, 4) float64 array, scalar-first convention (w,x,y,z).
+
+    Raises CrystalError if an operation is not orthogonal in the Cartesian frame
+    (e.g. hexagonal operations on a cell with γ ≠ 120°, rhombohedral operations on
+    hexagonal axes, unique-axis-c operations on a unique-axis-b cell) or if no
+    proper rotation remains.
     """
     A = cell_matrix
     Ainv = np.linalg.inv(A)
@@ -24,9 +44,18 @@ def proper_rotation_quaternions(cell_matrix: np.ndarray,
 
     for Rf in rotations_frac:
         Rc = A @ Rf.astype(np.float64) @ Ainv
-        # Keep only proper rotations (det = +1)
-        det = np.linalg.det(Rc)
-        if abs(det - 1.0) > 0.1:
+        deviation = float(np.linalg.norm(Rc @ Rc.T - np.eye(3)))
+        if not deviation <= ORTHOGONALITY_TOL:
+            raise CrystalError(
+                "Symmetry operation is not orthogonal in the Cartesian frame of the cell "
+                f"(‖R Rᵀ − I‖ = {deviation:.3g} > {ORTHOGONALITY_TOL:g}) for the fractional "
+                f"rotation {np.asarray(Rf).astype(int).tolist()}: the lattice parameters do "
+                "not have the symmetry of the space-group setting (check the cell family "
+                "against space_group.setting, e.g. hexagonal vs rhombohedral axes, or the "
+                "monoclinic unique axis)."
+            )
+        # Keep only proper rotations (integer det = +1)
+        if int(round(float(np.linalg.det(Rf.astype(np.float64))))) != 1:
             continue
         # Orthonormalize via SVD
         U, _, Vt = np.linalg.svd(Rc)

@@ -13,6 +13,7 @@ from grainsmith.crystal.spacegroup import (
     WyckoffSite,
     expand_wyckoff,
     hall_from_international,
+    normalise_setting,
     symmetry_ops,
 )
 from grainsmith.crystal.verify import verify_spacegroup
@@ -20,7 +21,8 @@ from grainsmith.crystal.verify import verify_spacegroup
 __all__ = [
     "cell_matrix", "validate_cellpar", "CellPar",
     "family_from_sg", "lattice_params_for_family", "reduce_triclinic_tilts",
-    "hall_from_international", "symmetry_ops", "expand_wyckoff", "WyckoffSite", "Basis",
+    "hall_from_international", "normalise_setting", "symmetry_ops", "expand_wyckoff",
+    "WyckoffSite", "Basis",
     "proper_rotation_quaternions",
     "verify_spacegroup",
 ]

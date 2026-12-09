@@ -341,9 +341,17 @@ class SpaceGroupConfig(BaseModel):
     setting: str | None = Field(
         default=None,
         description=(
-            "Optional setting string for groups with multiple standard settings, "
-            "e.g. '2' (origin choice 2), 'H' or 'R' (rhombohedral). "
-            "null = first / standard setting."
+            "Optional setting string for groups with more than one standard "
+            "setting. It must be one of the strings spglib lists for this "
+            "space-group number, spelled exactly: e.g. '2' (origin choice 2 "
+            "of 227); 'H' / 'R' (hexagonal / rhombohedral axes of the seven "
+            "R-centred groups 146, 148, 155, 160, 161, 166, 167; "
+            "case-insensitive); 'b1', 'c1', 'a1' (monoclinic cell choice and "
+            "unique axis). 'H' is also accepted, as the default, for every "
+            "other group 143-194, whose only axes are hexagonal. An unknown "
+            "string (and 'R' for a group without a rhombohedral setting) is an "
+            "error that lists the valid ones. null = first listed setting "
+            "(origin choice 1, hexagonal axes, monoclinic unique axis b)."
         ),
     )
 
@@ -354,6 +362,9 @@ class LatticeConfig(BaseModel):
     Which parameters are required depends on the crystal system and is
     validated in the crystal module.  The schema accepts all parameters
     as optional so that validation errors report exactly the missing ones.
+
+    Monoclinic: beta (unique axis b, default), gamma (unique axis c) or
+    alpha (unique axis a); the unique axis follows ``space_group.setting``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -402,7 +413,11 @@ class WyckoffSiteConfig(BaseModel):
         description=(
             "Element symbol (e.g. 'Ni') for a fully-occupied site, "
             "or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a "
-            "solid solution.  Occupancy values must sum to 1 ± 1e-6."
+            "solid solution.  Occupancy values must sum to 1 ± 1e-6.  An "
+            "occupancy site is labelled by its dominant element (largest "
+            "fraction, ties to the alphabetically first symbol); sites with "
+            "different mixtures are different atom types in the G2 "
+            "round-trip."
         ),
     )
     coords: list[float] = Field(
@@ -417,7 +432,11 @@ class WyckoffSiteConfig(BaseModel):
         default=None,
         description=(
             "Wyckoff letter (e.g. 'a', 'b', '4c').  Optional; if provided, "
-            "the crystal module verifies it matches the detected site symmetry."
+            "the crystal module verifies it matches the detected site symmetry.  "
+            "Only for space group 47 is the 27th position (alpha in the ITA) "
+            "written 'A', 'α' or 'alpha'; there a lower-case 'a' means "
+            "position 1a.  In any other group 'α' / 'alpha' never match and a "
+            "capital 'A' is read as 'a'."
         ),
     )
 
@@ -477,9 +496,11 @@ class CifConfig(BaseModel):
         gt=0.0,
         description=(
             "spglib symmetry-detection tolerance (Å-scale fractional "
-            "distance) used for the CIF structure — analogous to "
-            "constants.VERIFY_SYMPREC used for the manual-path G2 "
-            "round-trip. Loosen for CIFs with larger coordinate "
+            "distance) used for the CIF structure. It is also the tolerance "
+            "of this crystal's G2 round-trip (loader and pipeline), so the "
+            "group is verified at the tolerance it was detected at; the "
+            "manual space-group path uses constants.VERIFY_SYMPREC (1e-4). "
+            "Loosen for CIFs with larger coordinate "
             "roundoff (e.g. Rietveld-refined structures); tighten to "
             "separate nearly-degenerate settings."
         ),

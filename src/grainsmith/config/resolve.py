@@ -1787,6 +1787,18 @@ def _resolve_crystal_cif(
                 f"space_group, lattice, AND wyckoff_sites all set — "
                 f"missing: {missing}."
             )
+        # The space_group.setting must be one spglib has for this number
+        # ("H"/"R" ignore case; "R" only for the R-centred groups): checked here,
+        # at G1, so a misspelled setting fails `grainsmith validate` with this
+        # block's label instead of falling through to the G2 crystal build.
+        # family_from_sg applies the one setting rule (normalise_setting) that
+        # the crystal build and the symmetry operations share.
+        from grainsmith.crystal.cell import family_from_sg
+        try:
+            family_from_sg(crystal_cfg.space_group.number,
+                           crystal_cfg.space_group.setting)
+        except ConfigError as exc:
+            raise ConfigError(f"{label}.space_group.setting: {exc}") from exc
         # Rule 30, manual path: P1 has a single (general) position, so the
         # cell holds one atom per listed site.
         _rule30_phase_kind(crystal_cfg, label,

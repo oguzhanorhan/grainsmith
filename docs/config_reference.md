@@ -82,7 +82,7 @@ Simulation-box geometry.
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `lengths` | list[float] \| null | `None` | len ≥ 3, len ≤ 3 | Box edge lengths [Lx, Ly, Lz] in Å for an ORTHOGONAL box. Mutually exclusive with 'cells' (Rule 28). |
-| `cells` | list[int] \| null | `None` | len ≥ 3, len ≤ 3 | [n1, n2, n3] positive integer lattice multiples for a TRICLINIC single-crystal box: the box vectors are h_i = n_i * a_i, where a_i are the crystal's own conventional cell vectors (restricted-triclinic convention: a along +x, b in the xy-plane with positive y, c with positive z — exactly the form crystal.cell.cell_matrix() returns). Commensurability then holds EXACTLY by construction (gate G14 measures 0 misfit). Requires grains.number: 1, box.periodic all true, box.vacuum: 0, and an identity crystal orientation (an arbitrary rotation would break the box-vector/lab-axis alignment) — enforced in resolve.py Rule 28. Mutually exclusive with 'lengths'. |
+| `cells` | list[int] \| null | `None` | len ≥ 3, len ≤ 3 | [n1, n2, n3] positive integer lattice multiples for a TRICLINIC single-crystal box: the box vectors are h_i = n_i \* a_i, where a_i are the crystal's own conventional cell vectors (restricted-triclinic convention: a along +x, b in the xy-plane with positive y, c with positive z — exactly the form crystal.cell.cell_matrix() returns). Commensurability then holds EXACTLY by construction (gate G14 measures 0 misfit). Requires grains.number: 1, box.periodic all true, box.vacuum: 0, and an identity crystal orientation (an arbitrary rotation would break the box-vector/lab-axis alignment) — enforced in resolve.py Rule 28. Mutually exclusive with 'lengths'. |
 | `resolved_h` | list[list[float]] \| null | `None` | — | DERIVED (not user-set): the resolved (3,3) LAMMPS-tilt-reduced box matrix for box.cells, written back onto this config by config/resolve.py Rule 28 — the same 'resolve once, cache on the config' pattern crystal.cif uses. Row-major nested list (row i = box vector component i across a, b, c). None for the box.lengths (orthogonal) path. A value present on input (a re-loaded resolved_config.yaml) must agree with the box it is derived from — box.cells and the crystal cell, or diag(box.lengths) — to rtol 1e-9 / atol 1e-9 Å, otherwise Rule 28 refuses the config; the freshly derived matrix then replaces it. |
 | `periodic` | list[bool] | `[True, True, True]` | len ≥ 3, len ≤ 3 | Per-axis periodicity flags [px, py, pz]. Set an axis to false for slab / thin-film geometry. |
 | `vacuum` | float | `0.0` | ≥ 0.0 | Vacuum thickness in Å added on non-periodic axes. Requires at least one periodic=false axis (enforced in resolve.py). |
@@ -147,7 +147,7 @@ Space-group identification.
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `number` | int | **required** | ≥ 1, ≤ 230 | International (Hermann–Mauguin) space-group number, 1–230. |
-| `setting` | str \| null | `None` | — | Optional setting string for groups with multiple standard settings, e.g. '2' (origin choice 2), 'H' or 'R' (rhombohedral). null = first / standard setting. |
+| `setting` | str \| null | `None` | — | Optional setting string for groups with more than one standard setting. It must be one of the strings spglib lists for this space-group number, spelled exactly: e.g. '2' (origin choice 2 of 227); 'H' / 'R' (hexagonal / rhombohedral axes of the seven R-centred groups 146, 148, 155, 160, 161, 166, 167; case-insensitive); 'b1', 'c1', 'a1' (monoclinic cell choice and unique axis). 'H' is also accepted, as the default, for every other group 143-194, whose only axes are hexagonal. An unknown string (and 'R' for a group without a rhombohedral setting) is an error that lists the valid ones. null = first listed setting (origin choice 1, hexagonal axes, monoclinic unique axis b). |
 
 ## LatticeConfig
 
@@ -176,9 +176,9 @@ One representative Wyckoff site (fractional coordinates + species).
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `element` | str \| dict[str, float] | **required** | — | Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6. |
+| `element` | str \| dict[str, float] | **required** | — | Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6. An occupancy site is labelled by its dominant element (largest fraction, ties to the alphabetically first symbol); sites with different mixtures are different atom types in the G2 round-trip. |
 | `coords` | list[float] | **required** | len ≥ 3, len ≤ 3 | Representative fractional coordinates [x, y, z] of the Wyckoff position. Free parameters must be substituted with numeric values. |
-| `letter` | str \| null | `None` | — | Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry. |
+| `letter` | str \| null | `None` | — | Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry. Only for space group 47 is the 27th position (alpha in the ITA) written 'A', 'α' or 'alpha'; there a lower-case 'a' means position 1a. In any other group 'α' / 'alpha' never match and a capital 'A' is read as 'a'. |
 
 ## CifConfig
 
@@ -191,7 +191,7 @@ Direct crystal-structure input from a CIF file (ASE + spglib path).
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `file` | str | **required** | — | Path to a CIF file (any format ase.io.read accepts for '.cif'). Read with ASE; the space group is then determined by spglib — the file's own _symmetry_Int_Tables_number (if present) is cross-checked against the spglib-detected number; a mismatch only WARNS (the spglib-detected group is always the one used), since a CIF legally under-declaring its own symmetry (e.g. exporting every atom under 'P 1') is common and not itself an error. A relative path is resolved against the working directory first, then against the directory of the YAML file it appears in. |
-| `symprec` | float | `0.0001` | > 0.0 | spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure — analogous to constants.VERIFY_SYMPREC used for the manual-path G2 round-trip. Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings. |
+| `symprec` | float | `0.0001` | > 0.0 | spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure. It is also the tolerance of this crystal's G2 round-trip (loader and pipeline), so the group is verified at the tolerance it was detected at; the manual space-group path uses constants.VERIFY_SYMPREC (1e-4). Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings. |
 | `sha256` | str \| null | `None` | — | DERIVED (K-9): SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different CIFs under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt. |
 
 ## AmorphousConfig
@@ -204,7 +204,7 @@ Options of an amorphous phase (``crystal.phase_kind: amorphous``, resolve Rule 3
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `d_ref` | float \| null | `None` | > 0.0 | Length scale d_ref (A) that the overlap-cutoff expression '<f>*d_nn' resolves to for this phase. Unset (default): the position r1 of the first peak of the glass cell's g(r) (histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half the cell's smallest perpendicular width). A crystal's d_nn is its bond length; the shortest pair of a finite glass cell is an extreme-value statistic well below the first-peak position, so the g(r) peak is the glass' own scale. The value used and its source are written to summary.csv and METHODS.md. Gate G33 refuses a run whose resulting cutoff is not below the glass cell's own shortest pair. |
+| `d_ref` | float \| null | `None` | > 0.0 | Length scale d_ref (A) that the overlap-cutoff expression '<f>\*d_nn' resolves to for this phase. Unset (default): the position r1 of the first peak of the glass cell's g(r) (histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half the cell's smallest perpendicular width). A crystal's d_nn is its bond length; the shortest pair of a finite glass cell is an extreme-value statistic well below the first-peak position, so the g(r) peak is the glass' own scale. The value used and its source are written to summary.csv and METHODS.md. Gate G33 refuses a run whose resulting cutoff is not below the glass cell's own shortest pair. |
 | `random_rotation` | bool | `True` | — | Rotate each grain's window of the glass cell by a Haar-uniform random SO(3) rotation (RNG stream 'amorphous') in addition to the random translation. Default true: a glass is statistically isotropic, so the rotation changes no property of a single grain, but it breaks the common lattice registry the periodic images of different grains would otherwise share (identically oriented windows are translated copies of ONE periodic structure). false: translation only (grains keep the cell's own axes). The per-grain translation and rotation are written to grains.csv. |
 
 ## PhaseConfig
@@ -321,7 +321,7 @@ Boundary-area-weighted disorientation-angle target via assignment annealing.
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `type` | one of: 'mackenzie' \| 'haar_random' \| 'csl_enriched' \| 'sigma3_angle_enriched' \| 'histogram' | `'haar_random'` | — | Target for the boundary-AREA-weighted marginal distribution of the disorientation ANGLE — this is NOT a misorientation distribution function (an MDF is a density over the full misorientation space; this objective never sees the misorientation axis). 'haar_random': the random-pair disorientation-angle reference of the ACTUAL point group; this estimates the Mackenzie cubic law only for the 24-rotation proper group of m-3m. Other point groups have different references. 'mackenzie' is a deprecated alias for 'haar_random'. 'sigma3_angle_enriched': 'haar_random' base mixed with a window-only distribution using sigma3_fraction as the mixture coefficient in the Σ3 Brandon ANGULAR window 60° ± 15°/√3 — this enforces only the NECESSARY angular condition; the ⟨111⟩ axis condition that CSL classification also requires is NOT part of the objective (cubic only). 'csl_enriched' is a deprecated alias for 'sigma3_angle_enriched'. 'histogram': explicit bin_edges + densities. |
-| `sigma3_fraction` | float | `0.3` | > 0.0, < 1.0 | sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)*haar_random + f*angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23. |
+| `sigma3_fraction` | float | `0.3` | > 0.0, < 1.0 | sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)\*haar_random + f\*angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23. |
 | `bin_edges` | list[float] \| null | `None` | — | histogram: increasing misorientation-angle bin edges in degrees over [0, θ_max]; length = len(densities) + 1. |
 | `densities` | list[float] \| null | `None` | — | histogram: non-negative target densities per bin (normalized internally to unit integral). |
 | `annealing_steps` | int | `20000` | ≥ 0 | Number of swap moves of the simulated annealing. 0 = no annealing — only measure the χ² distance (gate G12). |
@@ -400,7 +400,7 @@ Atom-overlap removal parameters (§6.9).
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `enabled` | bool | `True` | — | Whether to run the GB overlap-removal pass. |
-| `cutoff` | float \| str | `'0.85*d_nn'` | — | Overlap cutoff as an absolute distance in Å, or as an expression referencing 'd_nn' (nearest-neighbour distance of the ideal crystal). Example: '0.85*d_nn' (default) or '1.5' (Å). |
+| `cutoff` | float \| str | `'0.85*d_nn'` | — | Overlap cutoff as an absolute distance in Å, or as an expression referencing 'd_nn' (nearest-neighbour distance of the ideal crystal). Example: '0.85\*d_nn' (default) or '1.5' (Å). |
 | `policy` | one of: 'delete_shallower' \| 'keep_lower_id' \| 'midpoint_merge' | `'delete_shallower'` | — | Deletion policy for overlapping inter-grain atom pairs. 'delete_shallower': remove the atom with smaller boundary margin. 'keep_lower_id': always keep the atom belonging to the lower grain id. 'midpoint_merge': replace the pair with one atom at the midpoint (single-species systems only). |
 
 ## DopingConfig
@@ -428,7 +428,7 @@ One dopant species and its placement rule.
 | `element` | str | **required** | — | Dopant element symbol (e.g. 'C'). Must have a known mass (constants.ATOMIC_MASSES or an output.lammps.masses override) — checked at config time. |
 | `mode` | one of: 'substitutional' \| 'interstitial' | **required** | — | substitutional: replace host atoms in place. interstitial: insert new atoms on an interstitial sublattice of the host crystal. |
 | `concentration` | float | **required** | > 0.0, < 1.0 | Target dopant atom fraction of the FINAL structure (n_dopant / n_total_after_doping). |
-| `sites` | one of: 'fcc_octahedral' \| 'fcc_tetrahedral' \| 'bcc_octahedral' \| 'bcc_tetrahedral' \| 'hcp_octahedral' \| 'hcp_tetrahedral' \| [SitesCoordsConfig](#sitescoordsconfig) \| null | `None` | — | Interstitial only: named preset (fcc_* requires SG 225, bcc_* SG 229, hcp_* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig). |
+| `sites` | one of: 'fcc_octahedral' \| 'fcc_tetrahedral' \| 'bcc_octahedral' \| 'bcc_tetrahedral' \| 'hcp_octahedral' \| 'hcp_tetrahedral' \| [SitesCoordsConfig](#sitescoordsconfig) \| null | `None` | — | Interstitial only: named preset (fcc_\* requires SG 225, bcc_\* SG 229, hcp_\* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig). |
 | `host` | str \| null | `None` | — | Substitutional only: replace only this host species. Default: any host species (earlier dopants are never replaced). |
 | `min_distance` | float \| null | `None` | > 0.0 | Interstitial only, Å: candidate sites closer than this to ANY atom (host, earlier dopants, or accepted sites of this dopant) are rejected; gate G18 re-verifies after placement (hard). |
 | `gb_segregation` | [GbSegregationConfig](#gbsegregationconfig) | (sub-block defaults) | — | GB-segregation control (disabled ⇒ uniform). |
@@ -481,7 +481,7 @@ Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 | `m_min` | int | `3` | ≥ 3 | Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3). |
 | `s_min` | int | `3` | ≥ 3 | Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin. |
 | `min_piece_volume_A3` | float | `300.0` | > 0.0 | Smallest admissible piece volume (A^3). |
-| `capacity_eta` | float | `0.515` | > 0.0 | Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min (warning and report only; never changes a model). Default 0.515 = pooled fit of the production capacity builds (120-360 A, 10 TRDs, flat/power); eta depends on box size and boundary family (0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family. |
+| `capacity_eta` | float | `0.515` | > 0.0 | Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), x = S_V \* lambda_min (warning and report only; never changes a model). Default 0.515 = pooled fit of the production capacity builds (120-360 A, 10 TRDs, flat/power); eta depends on box size and boundary family (0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family. |
 | `identity_gate` | one of: 'lattice_inherit' \| 'reject' | `'lattice_inherit'` | — | Same-orientation contacts: 'lattice_inherit' accepts them only if perfect (translation is a lattice vector) or inherited (same orientation as the parent TRD, same TRD, lattice-vector offset: the misfit equals the pre-existing self-join misfit eps0); 'reject' refuses every identity contact (freezes TRDs that touch their own periodic image). |
 | `wedge_rule` | [TwinWedgeConfig](#twinwedgeconfig) | (sub-block defaults) | — | Optional local chord rule R1 (default off). |
 | `crofton` | [TwinCroftonConfig](#twincroftonconfig) | (sub-block defaults) | — | Crofton area estimator (non-polytope envelopes only). |
@@ -502,7 +502,7 @@ Log-normal lamella-thickness law (cut-plane layers).
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `median_layers` | float | **required** | ≥ 3.0 | Median lamella thickness in {111} cut-plane layers (d111 each); the drawn thickness is max(m_min, round(median * exp(sigma * Z))), Z ~ N(0,1) — a thickness below m_min layers is never produced. |
+| `median_layers` | float | **required** | ≥ 3.0 | Median lamella thickness in {111} cut-plane layers (d111 each); the drawn thickness is max(m_min, round(median \* exp(sigma \* Z))), Z ~ N(0,1) — a thickness below m_min layers is never produced. |
 | `sigma` | float | `0.5` | ≥ 0.0 | Log-normal shape parameter (std of ln thickness). |
 
 ## TwinWedgeConfig
@@ -515,7 +515,7 @@ Optional local chord ('wedge') rule R1.
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `enabled` | bool | `False` | — | Reject a split whose new coherent contact sides carry more than 'sliver_atoms' atoms of area where the local chord of an adjacent piece is below lam_layers * d111 outside the exemption bands. OFF by default; the thin-tip area share is reported either way. |
+| `enabled` | bool | `False` | — | Reject a split whose new coherent contact sides carry more than 'sliver_atoms' atoms of area where the local chord of an adjacent piece is below lam_layers \* d111 outside the exemption bands. OFF by default; the thin-tip area share is reported either way. |
 | `delta_A` | float | `3.2` | > 0.0 | Exemption band (A) next to the terminating TRD-TRD envelope surface (random-HAGB core half-width; relaxed 180 A Cu models: median 3.1-3.2 A). |
 | `delta_int_A` | float \| null | `None` | > 0.0 | Exemption band (A) next to an internal terminating twin plane; null = d111 of the crystal. |
 | `lam_layers` | int \| null | `None` | ≥ 1 | Minimum local chord in {111} layers; null = m_min. |
@@ -533,7 +533,7 @@ Crofton line design used to estimate the boundary area of non-polytope envelopes
 |---|---|---|---|---|
 | `n_lines` | int | `16000` | ≥ 100 | Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark). |
 | `step_A` | float | `0.5` | > 0.0 | Sampling step (A) along each line; step bias <= 0.4 % at 0.5 A. |
-| `length_factor` | float | `2.0` | > 0.0 | Line length = length_factor * max(box length). |
+| `length_factor` | float | `2.0` | > 0.0 | Line length = length_factor \* max(box length). |
 
 ## TwinBudgetConfig
 
@@ -546,7 +546,7 @@ Iteration budgets. There is deliberately NO wall-clock cap: a clock would make t
 | field | type | default | constraints | description |
 |---|---|---|---|---|
 | `max_candidates` | int | `200000` | ≥ 1 | Hard cap on proposed splits (stop reason 'max_candidates'). |
-| `reject_streak_base` | int | `400` | ≥ 1 | Stop after max(base, per_piece * n_pieces) consecutive rejections. |
+| `reject_streak_base` | int | `400` | ≥ 1 | Stop after max(base, per_piece \* n_pieces) consecutive rejections. |
 | `reject_streak_per_piece` | float | `10.0` | ≥ 0.0 | Per-piece term of the reject-streak limit. |
 | `creep_window` | int | `200` | ≥ 1 | Stop ('creep') if the last creep_window accepted splits improved the target distance by less than creep_min_gain. |
 | `creep_min_gain` | float | `0.005` | ≥ 0.0 | Minimum distance improvement over the creep window. |

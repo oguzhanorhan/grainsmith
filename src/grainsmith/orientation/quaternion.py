@@ -228,8 +228,15 @@ def quat_to_bunge(q: np.ndarray) -> tuple[float, float, float]:
         warnings.filterwarnings("ignore", "Gimbal lock", UserWarning)
         angles = rot_R.as_euler('ZXZ', degrees=True)
     phi1, Phi, phi2 = float(angles[0]), float(angles[1]), float(angles[2])
-    # Bring to [0, 360) x [0, 180] x [0, 360)
+    # Bring to [0, 360) x [0, 180] x [0, 360).  A tiny negative angle (e.g.
+    # -1e-17) gives ``x % 360.0 == 360.0`` in float64 (360 - 1e-17 is not
+    # representable): that value is the same orientation as 0.0 and lies
+    # outside the half-open range, so it is folded to 0.0.
     phi1 = phi1 % 360.0
     Phi = float(np.clip(Phi, 0.0, 180.0))
     phi2 = phi2 % 360.0
+    if phi1 >= 360.0:
+        phi1 = 0.0
+    if phi2 >= 360.0:
+        phi2 = 0.0
     return phi1, Phi, phi2

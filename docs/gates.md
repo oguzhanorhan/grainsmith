@@ -68,7 +68,7 @@ a misspelt key is an error, not a silent no-op. Beyond single-field validation,
 `config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
 cubic point group*; SDOT feasibility — smallest target volume above the
-floor). ****Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
+floor). **Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
 every crystal block (`crystal` and each `phases[].crystal`). *Rule 30:* a cell whose
 **spglib-detected** space group is P1 (not the CIF header's group — a P1-header export such as
 the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
@@ -129,13 +129,24 @@ type, default and constraints.
 **Checks.** The Wyckoff orbits are expanded to a full unit cell, then handed to
 spglib; the detected ITA space-group number must equal the requested one
 (`crystal/verify.py`). This proves the generated motif actually has the claimed
-symmetry rather than trusting the input.
+symmetry rather than trusting the input. spglib runs at `VERIFY_SYMPREC`
+(1e-4) for a manual space group and at the user's `crystal.cif.symprec` for a
+CIF crystal (each phase at its own value), i.e. at the tolerance the group was
+detected at. Atoms are typed by site composition, so two sites with the same
+dominant element but different `occupancy` mixtures are different types.
 **Trips when.** Wrong Wyckoff coordinates, a free Wyckoff parameter left
-unsubstituted, an incompatible `setting`, or coincident sites across distinct
-Wyckoff positions (which would silently overlap atoms).
+unsubstituted, a cell whose metric is incompatible with the setting's
+operations (hexagonal vs rhombohedral axes, the monoclinic unique axis), or
+coincident sites across distinct Wyckoff positions (which would silently
+overlap atoms). An unknown or misspelled `setting` is rejected earlier, at G1,
+with the list of valid strings (there is no fall-back to the default setting);
+so is `R` for a group without a rhombohedral setting. `H` is accepted for every
+group 143–194 (their only axes are hexagonal).
 **What to do.** Verify the space group number, the Wyckoff `coords` (substitute
-free parameters with numbers), and the `setting` (origin choice / R vs H). Use
-`grainsmith info --sg <N>` to inspect the group.
+free parameters with numbers), and the `setting` (origin choice / R vs H /
+monoclinic unique axis and cell choice). Use `grainsmith info --sg <N>` to
+inspect the group. The 27th Wyckoff position of space group 47 (α in the ITA)
+is written `A`, `α` or `alpha`; there a lower-case `a` is position 1a.
 
 **`crystal.cif` path.** A CIF-derived structure (`crystal.cif: {file: ...}`,
 `crystal/cif.py`) runs through this SAME gate: spglib detects the file's true
