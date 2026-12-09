@@ -284,7 +284,7 @@ parameter as much as a physics one, because the per-grain fill box scales as
 | file | expands | what the scale buys | ~atoms | sort peak |
 |---|---|---|---|---|
 | `huge_pdau_perturbed.yaml` | `adv_pdau_perturbed` | self-affine roughness over 4 octaves at 256 grains instead of 28; `l_min` raised to 9.0 Å because the 384-voxel grid cap puts the Nyquist floor at 7.81 Å | 2.3×10⁸ | ~18 GB |
-| `huge_cu_rolling_twin.yaml` | `adv_cu_rolling_twin` | a four-component β-fibre ODF and an angle histogram built from ~1700 boundaries; carries `odf_drift_max` (G22) and the angle-window-vs-true-CSL comparison (G23) | 2.9×10⁸ | ~23 GB |
+| `huge_cu_rolling_twin.yaml` | `adv_cu_rolling_twin` | a four-component β-fibre ODF and an angle histogram built from ~1900 boundaries; carries `odf_drift_max` (G22) and the angle-window-vs-true-CSL comparison (G23) | 2.9×10⁸ | ~23 GB |
 | `huge_cufe_composite.yaml` | `adv_cufe_composite` | a 60/40 phase split whose granularity is set by grain volumes — 256 grains land far closer than 48 (G15) | 2.9×10⁸ | ~23 GB |
 
 *(Gates: `additive_weights` and `anisotropic` report 10/10 rather than 11/11

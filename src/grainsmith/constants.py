@@ -649,18 +649,35 @@ CSL_TABLE: dict[str, tuple[float, list[int]]] = {
     "19b": (46.83,  [1, 1, 1]),
     "21a": (21.79,  [1, 1, 1]),
     "21b": (44.42,  [2, 1, 1]),
-    "23":  (40.45,  [3, 1, 1]),
+    "23":  (40.46,  [3, 1, 1]),
     "25a": (16.26,  [1, 0, 0]),
     "25b": (51.68,  [3, 3, 1]),
     "27a": (31.59,  [1, 1, 0]),
     "27b": (35.43,  [2, 1, 0]),
     "29a": (43.60,  [1, 0, 0]),
+    "29b": (46.40,  [2, 2, 1]),
 }
 """Cubic CSL table: Sigma label → (disorientation_angle_deg, rotation_axis [h,k,l]).
 
-Used by analysis/boundaries.py to assign CSL Σ values under the Brandon
-criterion (Δθ ≤ CSL_BRANDON_FACTOR × Σ^−½).  String keys handle the a/b
-variants that share the same Σ integer (e.g. Σ13a and Σ13b).
+Used by analysis/boundaries.py (boundaries.csv ``csl_sigma``) and by the twin
+classifier (tessellation/twins/crystallography.py) to assign CSL Σ values under
+the Brandon criterion (Δθ ≤ CSL_BRANDON_FACTOR × Σ^−½).  String keys handle the
+a/b variants that share the same Σ integer (e.g. Σ13a and Σ13b).
+
+Every angle is the EXACT CSL angle rounded to 0.01° (Σ23: 2·atan2(√11, 9) =
+40.459083°; Σ29b: 2·atan2(3, 7) = 46.397181°; ``crystallography.exact_csl_angle``
+returns the unrounded value), and the exact rotation is a point of the cubic
+fundamental zone for every entry.  The 21 classes are listed in the order in
+which the classifier's integer codes index them (``crystallography.KEYS``): new
+classes are APPENDED (Σ29b), never inserted.
+
+Brandon rule (one rule for both consumers): among the classes with Δθ ≤
+CSL_BRANDON_FACTOR × Σ^−½ the SMALLEST Σ wins, and among equal Σ (a/b variants)
+the smallest deviation Δθ from the exact rotation
+(``crystallography.select_brandon_class``).  Eight pairs of the 21 Brandon balls
+overlap (all coaxial: Σ5/Σ17a, Σ5/Σ29a, Σ7/Σ19b, Σ9/Σ27a, Σ13a/Σ17a, Σ13a/Σ25a,
+Σ13b/Σ21a, Σ19a/Σ27a); no exact CSL rotation lies inside another class's ball
+and no two classes of equal Σ overlap.
 """
 
 # ---------------------------------------------------------------------------

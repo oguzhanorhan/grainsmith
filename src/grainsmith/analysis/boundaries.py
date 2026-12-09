@@ -17,7 +17,9 @@ The mean unit normal n̂ is the normalized area-weighted resultant of the
 local normals (oriented from grain i toward grain j, i < j).  When the
 resultant is degenerate — e.g. a pair meeting through two opposite periodic
 faces with antiparallel normals — the boundary has no meaningful mean plane:
-character is reported as "undefined" and the plane indices as (000).  The
+character is reported as "undefined" (same-phase crystalline pair; an
+interphase / amorphous pair keeps its "interphase" / "amorphous" label, which
+does not depend on the normal) and the plane indices as (000).  The
 normal-spread angle (area-weighted RMS angle to n̂) qualifies the "mean
 plane" claim for curved boundaries (§6.10).
 
@@ -42,7 +44,12 @@ CSL (cubic only)
 The disorientation is matched against the built-in cubic table under the
 Brandon criterion Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2), where Δθ is the
 symmetry-reduced misorientation between the boundary's disorientation and
-the exact Σ rotation.  The smallest qualifying Σ wins.
+the EXACT Σ rotation (``crystallography.exact_csl_angle``, not the
+two-decimal table angle).  The smallest qualifying Σ wins; among equal Σ
+(a/b variants) the smallest Δθ.  The rule is implemented ONCE
+(``crystallography.select_brandon_class``) and shared with the twin
+classifier, so boundaries.csv's ``csl_sigma`` and the twin report's
+Brandon junction statistics label every boundary identically.
 """
 from __future__ import annotations
 
@@ -53,7 +60,6 @@ import numpy as np
 from grainsmith.constants import (
     CHAR_TILT_DEG,
     CHAR_TWIST_DEG,
-    CSL_BRANDON_FACTOR,
     CSL_TABLE,
     IDENTITY_ANGLE_TOL,
 )
@@ -62,6 +68,7 @@ from grainsmith.orientation.descriptors import direction_miller, plane_miller
 from grainsmith.orientation.misorientation import disorientation
 from grainsmith.orientation.quaternion import axis_angle_to_quat, quat_to_matrix
 from grainsmith.tessellation.base import Tessellation
+from grainsmith.tessellation.twins import crystallography as xtal
 
 _EMPTY_NORMALS_AREAS: tuple[np.ndarray, np.ndarray] = (np.empty((0, 3)),
                                                         np.empty(0))
@@ -239,7 +246,11 @@ def _pair_report_fields(
         axis_uvw, axis_dev = [0, 0, 0], float("nan")
 
     if n_hat is None:
-        char_str = "undefined"
+        # No mean plane.  An amorphous / interphase pair's label does not depend on
+        # the normal (same labels as the ``not character`` branch below); only a
+        # same-phase crystalline pair has a tilt/twist character that is undefined.
+        char_str = ("amorphous" if amorph_pair
+                    else "undefined" if same_phase else "interphase")
         psi = float("nan")
         hkl_i, dev_i = [0, 0, 0], float("nan")
         hkl_j, dev_j = [0, 0, 0], float("nan")
@@ -564,26 +575,27 @@ def _csl_match(
     axis_crystal: np.ndarray,
     sym_quats: np.ndarray,
 ) -> str:
-    """Smallest Σ of the cubic table satisfying the Brandon criterion
-    Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2)."""
+    """Brandon CSL label of a disorientation (``""`` = no class).
+
+    Δθ is the class deviation (:func:`_misorientation_class_deviation`) from the EXACT
+    rotation of each table class; the winner among the classes with
+    Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2) is chosen by the shared rule
+    ``crystallography.select_brandon_class`` (smallest Σ, then smallest Δθ) — the same
+    function the twin classifier calls, so the two paths cannot drift."""
     q_dis = axis_angle_to_quat(axis_crystal, angle_deg)
-    best = ""
-    best_sigma = np.inf
-    for label, (theta_s, axis_s) in CSL_TABLE.items():
-        sigma = float(int("".join(ch for ch in label if ch.isdigit())))
-        if sigma >= best_sigma:
+    dev = np.full(len(xtal.KEYS), np.inf)
+    for j, label in enumerate(xtal.KEYS):
+        # Cheap angle prefilter: the class deviation is bounded below by the difference
+        # of DISORIENTATION angles (1-Lipschitz in the class metric), here against the
+        # disorientation angle of the same exact rotation the deviation is measured to.
+        if abs(angle_deg - xtal.class_disorientation_deg(label)) > xtal.brandon_tol_deg(label):
             continue
-        brandon = CSL_BRANDON_FACTOR / np.sqrt(sigma)
-        # Cheap angle prefilter: the class deviation is bounded below by
-        # the difference of disorientation angles.
-        if abs(angle_deg - theta_s) > brandon:
-            continue
-        q_sigma = axis_angle_to_quat(np.array(axis_s, dtype=np.float64), theta_s)
-        dev = _misorientation_class_deviation(q_sigma, q_dis, sym_quats)
-        if dev <= brandon:
-            best = label
-            best_sigma = sigma
-    return best
+        axis_s = CSL_TABLE[label][1]
+        q_sigma = axis_angle_to_quat(np.array(axis_s, dtype=np.float64),
+                                     xtal.exact_csl_angle(label))
+        dev[j] = _misorientation_class_deviation(q_sigma, q_dis, sym_quats)
+    pick = int(xtal.select_brandon_class(dev[None, :])[0])
+    return xtal.KEYS[pick] if pick >= 0 else ""
 
 
 def analyze_boundaries(

@@ -459,7 +459,7 @@ warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of 
 </tr>
 <tr>
 <td><code>mean_normal_x/y/z</code>, <code>normal_spread_deg</code></td>
-<td>mean boundary-plane normal and its scatter</td>
+<td>mean boundary-plane normal and its scatter (one area-weighted mean per pair; see the note below the table)</td>
 </tr>
 <tr>
 <td><code>plane_i_hkl/dev_deg</code>, <code>plane_j_hkl/dev_deg</code></td>
@@ -471,7 +471,7 @@ warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of 
 </tr>
 <tr>
 <td><code>csl_sigma</code></td>
-<td>CSL Σ (cubic only; blank if none/non-cubic)</td>
+<td>CSL Σ from the 21-class cubic table: the smallest Σ whose Brandon window about the exact CSL rotation contains the boundary (a/b variants of equal Σ by the smaller Δθ; e.g. <code>5</code>, <code>29a</code>, <code>29b</code>); blank if none/non-cubic</td>
 </tr>
 <tr>
 <td><code>n_overlap_deleted</code></td>
@@ -491,6 +491,18 @@ warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of 
 </tr>
 </tbody>
 </table>
+<p><strong>One mean normal per pair.</strong> <code>mean_normal_*</code> is the area-weighted vector mean of the normals of all
+faces of the pair (oriented from grain <code>i</code> to grain <code>j</code>) and <code>normal_spread_deg</code> the area-weighted RMS
+angle to it; <code>character</code>, <code>character_angle_deg</code> and <code>plane_*_hkl</code> are derived from that one normal. A
+pair that meets through several distinct sheets (small-N periodic boxes, e.g. a periodic bicrystal that
+touches through both box faces) therefore has one normal for all its sheets, and antiparallel sheets
+cancel: exactly equal sheets leave no mean plane (<code>character = undefined</code>, <code>plane_*_hkl = (0 0 0)</code>,
+<code>mean_normal_* = 0</code>, <code>normal_spread_deg = 90</code>), nearly equal ones give a normal — and with it the
+character and the plane indices — that need not represent either sheet. For N ≳ 12 grains a pair
+shares a single face and this does not arise. An interphase or amorphous pair keeps its <code>interphase</code> /
+<code>amorphous</code> label whatever its normal. In a flat or power run a row exists only for grains whose cells
+share a face of positive area (contact through a periodic image counts; a box wall or a grain's own
+periodic image does not), so <code>area_A2 &gt; 0</code> for every row.</p>
 <p><strong>Amorphous-phase outputs</strong> (<code>phase_kind: amorphous</code>; a run without an amorphous phase writes
 exactly the columns above). The orientation columns of <code>grains.csv</code> (<code>q_*</code>, <code>euler_*</code>, <code>axis_*</code>,
 <code>angle_deg</code>, <code>z_plane_*</code>, <code>x_dir_*</code>) are <code>nan</code> / empty for a grain of an amorphous phase — a glass has
@@ -908,15 +920,32 @@ angles — directly comparable to an experimental EBSD map.</p>
 <ul>
 <li><code>grain_size</code>: <code>n_grains</code> (the number of RESOLVED grains, see <code>n_unresolved</code> below), equivalent-diameter <code>d_eq_{mean,std,min,max}_A</code>,
   log-normal <code>lognormal_{mu,sigma}_hat</code>, and <code>lognormal_ks_{statistic,p}</code>.</li>
-<li><code>sphericity</code>: Wadell sphericity <code>{estimator, mean, std, min, max}</code>.</li>
+<li><code>sphericity</code>: Wadell sphericity <code>{estimator, mean, std, min, max}</code> over the grains that are bodies. A
+  grain that touches its <strong>own periodic image</strong> (a <em>percolating</em> grain: in the universal cover an
+  infinite slab, column or network) has no sphericity: its Ψ is <code>NaN</code> on every geometry path, it is left
+  out of <code>mean/std/min/max</code> and counted in the <code>n_percolating</code> row (see <em>Percolating grains</em> below).</li>
 <li><code>n_unresolved</code> (a row of <code>grain_size</code> and <code>sphericity</code>, and of their per-phase sections, written
   <strong>only when non-zero</strong>): the number of grains the voxel estimator could not resolve and that were
   therefore left out of that section (see <em>Unresolved grains</em> below). <code>n_grains</code> of <code>grain_size</code> is
   the number of resolved grains, i.e. the number of grains the statistics are over (total grains =
   <code>n_grains + n_unresolved</code>); without unresolved grains <code>n_grains</code> is the total.</li>
-<li><code>topology</code>: faces-per-grain stats.</li>
+<li><code>n_percolating</code> (a row of <code>sphericity</code> and of its per-phase sections, written <strong>only when non-zero</strong>):
+  the number of grains that touch their own periodic image and were therefore left out of that section.
+  It is not <code>n_unresolved</code> (a voxel-unresolved grain, V = 0 or A = 0) and a grain is never counted in both;
+  when every grain is excluded the section is still well-formed (<code>mean/std/min/max</code> are <code>nan</code>).</li>
+<li><code>topology</code>: faces-per-grain stats. <strong>F is the number of grain–grain <em>faces</em></strong> of a grain, not its number of
+  neighbours: on flat/power geometry it is exact from the cell faces — a neighbour met through two periodic
+  images (a periodic bicrystal: <code>z = Lz/2</code> and <code>z = 0 ≡ Lz</code>) contributes two faces, while faces with the
+  grain's own periodic image and box-wall (free-surface) faces are not grain faces. On curved / imported
+  voxel geometry the image-distinct patches of one neighbour cannot be separated robustly and the number of
+  distinct neighbour grains (<code>grains.csv</code> <code>n_neighbors</code>) stands in for F — an estimator that approximates F
+  from below. <code>grains.csv</code> keeps its <code>n_neighbors</code> column (distinct neighbours) unchanged.</li>
 <li><code>boundaries</code>: <code>n_boundaries</code>, total GB area, surface density <code>S_V_per_A</code>.</li>
-<li><code>triple_junctions</code>: total TJ length and line density <code>L_V_per_A2</code>.</li>
+<li><code>triple_junctions</code>: total TJ length and line density <code>L_V_per_A2</code>. Flat/power: exact cell-face edges
+  (two different edges that join the same two wrapped nodes on opposite sides of a small periodic box are
+  both counted). Twin runs (<code>twins:</code>): the physical length of the triple lines of the crystal domains
+  reported by the commensurate twin builder, not the edges of the pieces (which would add ghost lines
+  wherever a periodic box face cuts one crystal into pieces).</li>
 <li><code>gb_character</code>: tilt/twist/mixed/undefined area fractions.</li>
 <li><code>csl</code> (if <code>analysis.csl</code>): <code>area_fraction_sigma3</code>, <code>area_fraction_non_csl</code>.</li>
 <li><code>mdf</code>: <code>mean_misorientation_deg</code>, <code>lagb_area_fraction</code>.</li>
@@ -952,6 +981,20 @@ reports rather than silently corrects</strong>:</p>
   factor <strong>√3</strong> (axis-aligned voxel faces approximating a tilted plane) and triple
   lines by the voxel-edge staircase. The bias shrinks with finer
   <code>analysis.voxel_grid</code>. The <code>estimator</code> field says which applies.</li>
+<li><strong>Percolating grains (touching their own periodic image).</strong> The Wadell sphericity
+  Ψ = π^(1/3)(6V)^(2/3)/A is a property of a body. A grain with a winding vector w ≠ 0 in π1(T³) = Z³
+  meets its own image: in the universal cover it is an infinite slab / column / network, so Ψ is
+  undefined (a voxel face count ignores the self-contact and can exceed 1 — 1.52 for a periodic
+  bicrystal, which the isoperimetric inequality forbids; a polyhedral face sum would include the
+  artificial self-image cut faces and depend on the box size). Such a grain gets Ψ = NaN on every path and is counted in
+  <code>n_percolating</code>. Flat/power: the cell has a positive-area face whose neighbour is the grain itself.
+  Voxel: an exact winding-number search on the 6-neighbour graph over the periodic axes (a voxel reached
+  with two different winding vectors); it only sees self-contacts wider than a voxel face. Single
+  crystal: at least one periodic axis (an all-free box, a nanocube, keeps its exact value
+  (π/6)^(1/3) for a cube). Small periodic boxes are mostly percolating (measured in a 60 Å box: all
+  grains at N = 2, the large majority at N = 4, a minority at N = 8 and almost none from N ≈ 12 on; the
+  exact fractions depend on the seeding); when every grain percolates the sphericity scalars are <code>nan</code>
+  and <code>n_percolating = N</code>. A finer <code>analysis.voxel_grid</code> resolves thinner self-contacts.</li>
 <li><strong>Unresolved grains (voxel volumes of thin pieces).</strong> On curved/voxel geometry the volume of a grain
   is its voxel count (<code>analysis.voxel_grid</code>, automatic voxel edge 18 Å at a 360 Å box). A piece thinner
   than a voxel — typically a thin twin lamella of a few {111} layers (≈ 6 Å) or a tiny twin piece in a

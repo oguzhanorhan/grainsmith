@@ -175,7 +175,8 @@ class FlatTessellation(Tessellation):
 
         self._volume_check()                 # gate G3
 
-        self._adj = self._build_adjacency(vor)
+        self._adj = self._build_adjacency()
+        self._ridge_pairs = self._scan_ridge_pairs(vor)
 
         # Trees for membership queries (grain_of still uses these)
         self._tree = KDTree(all_pts)
@@ -288,9 +289,34 @@ class FlatTessellation(Tessellation):
                 f"{box_vol:.6g} Å³ (rel. err {rel_err:.3e} > {VOL_REL_TOL:g}, G3)."
             )
 
-    def _build_adjacency(self, vor: Voronoi) -> list[tuple[int, int]]:
-        """Grain adjacency from ridge topology.  Wall ridges (mirror
-        replicas) and self-image ridges are not grain pairs."""
+    def _build_adjacency(self) -> list[tuple[int, int]]:
+        """Grain adjacency = the grain pairs that share a positive-area face.
+
+        Read from the HOME cells' own faces (``neighbor_id >= 0``, not the grain
+        itself, ``area > 0``), never from the raw Qhull ridge list: the replica set
+        is truncated at its outer shell, so the cells of the outermost replicas are
+        too large and Qhull reports ridges between two outer replicas that the real
+        tiling does not have.  Taking those ridges made grain pairs "adjacent" that
+        share no face at all (ghost pairs: zero-area ``undefined`` rows of
+        boundaries.csv, inflated ``n_neighbors`` / ``n_boundaries``; flat N = 50 in a
+        periodic box: 87 of 470).  The home cells lie in the middle of the replica set,
+        so their faces are exact (gate G3 certifies that they tile the box) -- and every
+        true contact, also one that goes through a periodic image, is a face of some
+        home cell.  Wall faces (mirror replicas,
+        ``neighbor_id == WALL_NEIGHBOR_ID``) and a grain's own periodic image
+        (``neighbor_id == grain_id``) are not pairs."""
+        adj: set[tuple[int, int]] = set()
+        for cell in self._cells:
+            for face in cell.faces:
+                j = face.neighbor_id
+                if j >= 0 and j != cell.grain_id and face.area > 0.0:
+                    adj.add((min(cell.grain_id, j), max(cell.grain_id, j)))
+        return sorted(adj)
+
+    def _scan_ridge_pairs(self, vor: Voronoi) -> list[tuple[int, int]]:
+        """Every grain pair with a Qhull ridge anywhere in the replica set (the pre-WP-3c
+        ``adjacency()``): a SUPERSET of the true pairs that also holds the ghost pairs of
+        the truncated outer shell."""
         adj: set[tuple[int, int]] = set()
         for p1, p2 in vor.ridge_points:
             p1, p2 = int(p1), int(p2)
@@ -494,6 +520,10 @@ class FlatTessellation(Tessellation):
 
     def adjacency(self) -> list[tuple[int, int]]:
         return list(self._adj)
+
+    def ridge_pairs(self) -> list[tuple[int, int]]:
+        """Superset of :meth:`adjacency`: every pair with a ridge in the truncated replica set."""
+        return list(getattr(self, "_ridge_pairs", self._adj))
 
     def bounding_radius(self, i: int) -> float:
         return self._cells[i].bounding_radius

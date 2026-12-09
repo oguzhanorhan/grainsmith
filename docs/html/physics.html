@@ -214,10 +214,20 @@ within <code>1e-8°</code> → smaller <code>‖·‖∞</code>); for <code>N &g
 candidate are scanned (<strong>not exhaustive</strong>). A cubic cell keeps the index-space round scan over
 denominators <code>1…N</code> (<strong>not exhaustive</strong>). The angular deviation is always reported (never an
 exact claim).</p>
-<p><strong>CSL Σ</strong> assignment uses a built-in <strong>cubic</strong> coincidence-site-lattice table; a
-boundary is labelled ΣN when its disorientation lies within the <strong>Brandon</strong>
-window Δθ ≤ 15°/√Σ of an exact CSL rotation [Brandon 1966]. This is a
-distance between full rotation classes, not a test on the angle alone.
+<p><strong>CSL Σ</strong> assignment uses a built-in <strong>cubic</strong> table of 21
+coincidence-site-lattice classes (Σ3 … Σ29; the a/b variants of Σ13, 17,
+19, 21, 25, 27 and 29 are separate classes; each stored angle is the exact
+CSL angle rounded to 0.01°). A boundary is labelled ΣN when its
+disorientation lies within the <strong>Brandon</strong> window Δθ ≤ 15°/√Σ of the
+exact CSL rotation [Brandon 1966]. This is a distance between full
+rotation classes, not a test on the angle alone. Where several windows
+contain the boundary (eight pairs of windows overlap, each pair about a
+common axis: Σ5/Σ17a, Σ5/Σ29a, Σ7/Σ19b, Σ9/Σ27a, Σ13a/Σ17a, Σ13a/Σ25a,
+Σ13b/Σ21a, Σ19a/Σ27a) the smallest Σ is assigned, and between a/b
+variants of equal Σ the smaller Δθ. No exact CSL rotation lies inside
+another class's window, so this rule never relabels an exact
+higher-Σ boundary. The twin report's Brandon junction statistics use the
+same rule, so a boundary carries the same label in both outputs.
 The implementation requires 24 proper cubic rotations; enabling
 <code>analysis.csl</code> for an unsupported point group is an error. Disabled
 classification leaves the CSV field blank. A blank classification with
@@ -230,11 +240,21 @@ indices reported in both crystal frames.
 Zero disorientation has no rotation axis: its axis indices are <code>(0,0,0)</code>,
 axis deviation and character angle are <code>nan</code>, and character is <code>undefined</code>.
 Geometrically defined boundary-plane indices and areas are retained.</p>
+<p>The boundary plane is the area-weighted mean normal of the pair's faces, one normal per pair. A pair
+that meets through several distinct sheets (small-N periodic boxes, e.g. a periodic bicrystal through
+both box faces) has antiparallel sheets that cancel: exactly equal sheets leave no mean plane
+(character <code>undefined</code> for a same-phase crystalline pair, plane indices <code>(0,0,0)</code>), nearly equal ones
+give a normal, and therefore a character and plane indices, that need not represent either sheet.
+For N ≳ 12 grains a pair shares a single face and this does not arise. Interphase and amorphous pairs
+keep their label, which does not depend on the normal.</p>
 <h2 id="3-tessellation">3. Tessellation</h2>
 <p><strong>Flat Voronoi.</strong> Planar Voronoi faces via Qhull. Periodic boundaries are handled
 by <em>mirror seeds</em>; the wall-clipping inequality is <strong>exact</strong> (a d² half-space
 test), and the <code>owns()</code> rule tiles the torus <strong>exactly once</strong> — atoms are filled
-by tiling each grain's compact home cell, with no wrap-and-dedupe.</p>
+by tiling each grain's compact home cell, with no wrap-and-dedupe.
+Two grains are adjacent (a row of <code>boundaries.csv</code>, counted in <code>n_neighbors</code>) only if their cells
+share a face of positive area — read from the home cells themselves, so the truncated outer shell of the
+replica set adds no pair; a box wall and a grain's own periodic image are not pairs.</p>
 <p><strong>Power / Laguerre diagram + SDOT.</strong> To prescribe grain <em>volumes</em>, grainsmith fits
 power-diagram weights by <strong>semi-discrete optimal transport</strong>: damped Newton on
 the Kantorovich dual [Kitagawa–Mérigot–Thibert 2019], applied to polycrystals by
@@ -792,6 +812,19 @@ relationships is planned future work.</p>
   <strong>√3</strong> and triple-line length by the voxel staircase. The
   <code>estimator</code> field in <code>statistics.csv</code> records which was used; finer
   <code>analysis.voxel_grid</code> reduces the bias.</li>
+<li><strong>Percolating grains have no sphericity.</strong> A grain that touches its own periodic image (winding
+  vector w ≠ 0 in π1(T³) = Z³) is an infinite slab/column/network in the universal cover, so the Wadell
+  sphericity Ψ = π^(1/3)(6V)^(2/3)/A is undefined for it. Such grains get Ψ = NaN, are excluded from the
+  <code>sphericity</code> statistics and counted in an <code>n_percolating</code> row (written only when non-zero; never
+  counted together with <code>n_unresolved</code>). Flat/power: a positive-area cell face whose neighbour is the
+  grain itself; voxel: an exact winding-number search on the periodic 6-neighbour graph; single crystal:
+  at least one periodic axis (a fully free box keeps the exact parallelepiped value).</li>
+<li><strong>Faces per grain.</strong> <code>topology</code> reports F, the number of positive-area grain–grain faces (a neighbour
+  met through two periodic images counts twice; self-image and wall faces do not count) — exact on
+  flat/power geometry. On voxel geometry the number of distinct neighbours stands in for F (an estimator,
+  F from below). L_V on a flat tessellation counts every distinct edge of the periodic cell complex
+  (including two edges that join the same wrapped nodes on opposite sides of a small box); twin runs use
+  the physical triple-line length of the crystal domains.</li>
 <li><strong>Voxel volume of pieces thinner than a voxel.</strong> The voxel volume of a grain is a count of voxel
   centres, so a piece thinner than one voxel (a thin twin lamella of a few {111} layers, a tiny twin
   piece; 18 Å voxels at a 360 Å box) can be assigned volume 0 in <code>grains.csv</code> although it owns atoms.

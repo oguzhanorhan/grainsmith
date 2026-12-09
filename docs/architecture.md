@@ -158,7 +158,7 @@ foundation. A test compares this table with a fresh AST extraction.
 | **orientation** | 11 | 1 | - | - | - | - | - | - | - |
 | **tessellation** | 29 | - | 5 | - | - | - | - | - | - |
 | **atoms** | 8 | 1 | 2 | 2 | - | - | - | 1 | - |
-| **analysis** | 5 | 1 | 4 | 11 | - | - | - | - | - |
+| **analysis** | 5 | 1 | 4 | 12 | - | - | - | - | - |
 | **io** | 9 | - | 1 | 8 | 5 | 4 | - | - | 1 |
 | **config** | 6 | 2 | 2 | 4 | 1 | - | 1 | - | - |
 | **orchestration** | 15 | 4 | 5 | 13 | 5 | 4 | 5 | 3 | - |

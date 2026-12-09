@@ -204,12 +204,23 @@ def test_compute_statistics_bicrystal_sections():
     assert stats["mdf"]["mean_misorientation_deg"] == pytest.approx(45.0)
     assert stats["mdf"]["lagb_area_fraction"] == 0.0
     assert stats["gb_character"]["area_fraction_mixed"] == 1.0
-    assert stats["topology"]["n_grains_with_1_faces"] == 2
+    # YO-4 (WP-3a): F = positive-area grain-grain faces, each periodic image of a neighbour counted.
+    # The two grains meet through TWO sheets (z = Lz/2 and z = 0 = Lz): F = 2 per grain (one DISTINCT
+    # neighbour, which is what the 1 here used to count); the x/y self-image sheets are no grain faces.
+    assert stats["topology"]["n_grains_with_2_faces"] == 2
+    assert "n_grains_with_1_faces" not in stats["topology"]
+
+
+# K-3 (WP-3a): a grain that touches its own periodic image has no sphericity (NaN, counted in
+# ``n_percolating``).  The slabs below used to be periodic in x and y and therefore all percolated; they
+# are now FINITE blocks (free x and y, periodic z only: a slab never meets its own image through z because
+# the label across the z wrap is another slab), so these tests keep testing the n_unresolved bookkeeping.
+SLAB_PER = [False, False, True]
 
 
 def _voxel_stats_inputs(present):
     """Voxel-path inputs: 3 grains declared, labels use only *present*
-    (slabs along z); volumes are the voxel counts (0 for an absent grain)."""
+    (compact slab blocks along z, see SLAB_PER); volumes are the voxel counts (0 for an absent grain)."""
     lab = np.zeros((8, 8, 8), dtype=np.int32)
     edges = np.linspace(0, 8, len(present) + 1).astype(int)
     for k, g in enumerate(present):
@@ -224,7 +235,7 @@ def _call_voxel_stats(vg, volumes, **kw):
     greps = [_Rep(n_neighbors=2) for _ in range(3)]
     breps = [_Rep(area_A2=1600.0, misorientation_deg=10.0, character="tilt",
                   csl_sigma="", phase_i="", phase_j="")]
-    return compute_statistics(object(), volumes, greps, breps, L40, PER,
+    return compute_statistics(object(), volumes, greps, breps, L40, SLAB_PER,
                               voxel_grid=vg, **kw)
 
 
@@ -303,7 +314,7 @@ def test_statistics_all_resolved_rows_unchanged():
         "lognormal_ks_p"]
     assert list(st["sphericity"]) == ["estimator", "mean", "std", "min", "max"]
     d = np.cbrt(6.0 * vol / np.pi)
-    surf = grain_surface_areas_voxel(vg, PER)
+    surf = grain_surface_areas_voxel(vg, SLAB_PER)
     psi_legacy = np.pi ** (1.0 / 3.0) * np.cbrt((6.0 * vol) ** 2) / surf
     np.testing.assert_array_equal(sphericity(vol, surf), psi_legacy)
     assert st["grain_size"]["n_grains"] == 3
@@ -525,9 +536,10 @@ def test_single_crystal_statistics(tmp_path):
     assert s["grain_size"]["n_grains"] == 1
     assert s["grain_size"]["d_eq_mean_A"] == \
         pytest.approx((6.0 * box**3 / np.pi) ** (1.0 / 3.0), rel=1e-12)
-    # one grain == the cubic box: sphericity is the cube pin
-    assert s["sphericity"]["mean"] == \
-        pytest.approx((np.pi / 6.0) ** (1.0 / 3.0), rel=1e-12)
+    # K-3 (WP-3a): the periodic single crystal touches its own image in every direction: no sphericity
+    # (it used to report the cube pin (pi/6)^(1/3) of a box that is not a body); the free box below keeps it
+    assert s["sphericity"]["n_percolating"] == 1
+    assert all(np.isnan(s["sphericity"][k]) for k in ("mean", "std", "min", "max"))
     assert s["boundaries"]["S_V_per_A"] == 0.0
     assert s["triple_junctions"]["L_V_per_A2"] == 0.0
     assert s["mdf"]["n_boundaries"] == 0
@@ -539,6 +551,31 @@ def test_single_crystal_statistics(tmp_path):
     assert doc["statistics"]["grain_size"]["lognormal_sigma_hat"] is None
     text = (res.outdir / "METHODS.md").read_text(encoding="utf-8")
     assert "single crystal" in text and "G14" in text
+
+
+def test_single_crystal_free_box_keeps_the_cube_sphericity(tmp_path):
+    """K-3 (WP-3a): a nanocube (every axis free) is a body, not a cell of a lattice of images: the exact
+    parallelepiped sphericity (pi/6)^(1/3) stays, and no ``n_percolating`` row is written."""
+    a = 3.615
+    box = 10 * a
+    cfg = resolve_config({
+        "meta": {"verbose": 0},
+        "seed": {"mode": "fixed", "value": SEED},
+        "box": {"lengths": [box, box, box], "periodic": [False, False, False]},
+        "grains": {"number": 1},
+        "crystal": {"space_group": {"number": 225},
+                    "lattice": {"a": a},
+                    "wyckoff_sites": [{"element": "Cu",
+                                       "coords": [0.0, 0.0, 0.0]}]},
+        "orientation": {"scheme": "fixed",
+                        "fixed": {"quaternion": [1.0, 0.0, 0.0, 0.0]}},
+        "output": {"directory": str(tmp_path / "out")},
+    })
+    res = run(cfg)
+    assert res.gates.all_passed()
+    sph = res.statistics["sphericity"]
+    assert "n_percolating" not in sph
+    assert sph["mean"] == pytest.approx((np.pi / 6.0) ** (1.0 / 3.0), rel=1e-12)
 
 
 # ---------------------------------------------------------------------------

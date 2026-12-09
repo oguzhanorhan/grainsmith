@@ -174,13 +174,17 @@ def test_every_csl_table_entry_canonical_axis_is_the_table_axis(label):
     as its table axis, however the pair is presented (random symmetry
     operators on both grains, grains swapped).
 
-    The table angles are rounded to 0.01°.  For Σ15, Σ17b, Σ23, Σ27b the exact
-    disorientation lies ON the boundary of the cubic fundamental zone
-    (e.g. Σ17b: 2·atan(3/5) = 61.9275° vs the table's 61.93°), so the
-    rounded rotation falls just outside it and its minimum-angle
-    representative is a slightly smaller angle (61.9253°) about an axis a few
-    hundredths of a degree away.  Hence angle to 0.01° and axis to 0.5°, plus
-    the exact integer [uvw]; Σ3/Σ5 above are pinned to 1e-9.
+    The table angles are the exact angles rounded to 0.01°.  For Σ17b the
+    exact disorientation lies ON the boundary of the cubic fundamental zone
+    (Rodrigues sum |x|+|y|+|z| = 1; 2·atan(3/5) = 61.9275° vs the table's
+    61.93°), so the rounded rotation falls just outside it and its
+    minimum-angle representative is a slightly smaller angle (61.9253°) about
+    an axis a few hundredths of a degree away.  It is the only such class of
+    the 21 (checked for every entry, including the Σ23 = 40.46° correction and
+    the appended Σ29b = 46.40°[221]: both are interior points, and the table
+    rotation of every other class is its own disorientation).  Hence angle to
+    0.01° and axis to 0.5°, plus the exact integer [uvw]; Σ3/Σ5 above are
+    pinned to 1e-9.
     """
     _, S = _sym(*_GROUPS["cubic m-3m (24)"])
     theta, axis = CSL_TABLE[label]

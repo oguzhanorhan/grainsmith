@@ -20,14 +20,16 @@ Conventions
 * the four <111> variants are expressed in the CRYSTAL frame; a lab-frame plane normal
   is ``n = +-R @ v_k``;
 * strict CSL = disorientation within ``STRICT_DEG`` of the EXACT rotation (not the
-  two-decimal ``CSL_TABLE`` angle); Brandon CSL uses ``CSL_BRANDON_FACTOR`` and the
-  table angle, as the rest of grainsmith does.
+  two-decimal ``CSL_TABLE`` angle); Brandon CSL uses ``CSL_BRANDON_FACTOR`` and the same
+  EXACT rotation, with ONE selection rule shared with ``analysis/boundaries.py``
+  (:func:`select_brandon_class`: smallest Sigma, then smallest deviation).
 """
 from __future__ import annotations
 
 import itertools
 import math
 from dataclasses import dataclass
+from functools import cache
 from math import gcd
 
 import numpy as np
@@ -153,6 +155,7 @@ def misfit_vector_lab(R: np.ndarray, s: np.ndarray, a: float) -> np.ndarray:
 # --------------------------------------------------------------------------
 # exact CSL rotations and pair classification
 # --------------------------------------------------------------------------
+@cache
 def sigma_int(key: str) -> int:
     return int("".join(ch for ch in key if ch.isdigit()))
 
@@ -163,6 +166,7 @@ def _reduce_odd(n: int) -> int:
     return n
 
 
+@cache
 def exact_csl_angle(key: str) -> float:
     """Exact CSL angle (deg) of ``CSL_TABLE[key]``.
 
@@ -197,6 +201,26 @@ def csl_matrix(key: str, exact: bool = True) -> np.ndarray:
     ax /= np.linalg.norm(ax)
     K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
     return np.eye(3) + math.sin(th) * K + (1.0 - math.cos(th)) * (K @ K)
+
+
+@cache
+def brandon_tol_deg(key: str) -> float:
+    """Brandon tolerance ``CSL_BRANDON_FACTOR * Sigma**-0.5`` (deg) of ``CSL_TABLE[key]``."""
+    return CSL_BRANDON_FACTOR / math.sqrt(sigma_int(key))
+
+
+@cache
+def class_disorientation_deg(key: str) -> float:
+    """Disorientation angle (deg) of the EXACT rotation of ``CSL_TABLE[key]``: the smallest
+    rotation angle in its cubic double coset (24 candidates, atan2 form).
+
+    The disorientation angle is 1-Lipschitz in the misorientation-class metric
+    (``|omega(a) - omega(b)| <= d_class(a, b)``), hence ``|omega(m) - class_disorientation_deg(key)|``
+    is a valid LOWER BOUND of the deviation of ``m`` from the class ``key``: a pair whose
+    disorientation angle is farther than the Brandon tolerance from this value cannot match.
+    (It equals the exact CSL angle for every table entry, which are all inside the
+    fundamental zone; computed rather than assumed.)"""
+    return float(rotation_angle_deg(csl_matrix(key) @ CUBIC_O).min())
 
 
 FAMILY = ("3", "9", "27a", "27b")
@@ -282,10 +306,44 @@ KEYS = list(CSL_TABLE)
 SIG = np.array([sigma_int(k) for k in KEYS])
 
 
+def select_brandon_class(dev_deg, keys=None) -> np.ndarray:
+    """THE Brandon selection rule, shared by every consumer of the CSL table.
+
+    ``dev_deg`` (N, K): angular deviation (deg) of N misorientations from the K classes
+    ``keys`` (default :data:`KEYS`), measured against the EXACT CSL rotations (``inf``/NaN =
+    class not evaluated).  A class qualifies if its deviation is <= its Brandon tolerance
+    ``CSL_BRANDON_FACTOR * Sigma**-0.5``.  Returns, per row, the index into ``keys`` of
+
+    1. the qualifying class with the SMALLEST Sigma integer (``sigma_int``), and
+    2. among classes of equal Sigma (a/b variants) the one with the SMALLEST deviation
+       (exact ties: the first in ``keys`` order),
+
+    or -1 if none qualifies.  Of the 21 table classes exactly 8 Brandon balls overlap (all
+    coaxial) and no exact CSL rotation lies inside another class's ball, so rule 1 never
+    relabels an exact CSL; no two classes of equal Sigma overlap at all, so rule 2 is a
+    defensive tie-break (see tests/test_review3_wp3_csl.py).
+
+    Used by ``Classifier.classify(exact=False)`` (twin reports / junction statistics) and
+    by ``analysis.boundaries._csl_match`` (boundaries.csv): one implementation, so the two
+    labellings cannot drift."""
+    keys = KEYS if keys is None else list(keys)
+    dev = np.atleast_2d(np.asarray(dev_deg, dtype=np.float64))
+    if dev.shape[1] != len(keys):
+        raise ValueError(f"select_brandon_class: {dev.shape[1]} deviation columns for "
+                         f"{len(keys)} classes")
+    sigma = np.array([sigma_int(k) for k in keys], dtype=np.float64)
+    tol = np.array([brandon_tol_deg(k) for k in keys])
+    ok = dev <= tol                                   # NaN -> False
+    s_min = np.where(ok, sigma, np.inf).min(axis=1)
+    cand = ok & (sigma == s_min[:, None])
+    pick = np.where(cand, dev, np.inf).argmin(axis=1)
+    return np.where(np.isfinite(s_min), pick, -1).astype(int)
+
+
 class Classifier:
-    """Brandon (tolerance ``CSL_BRANDON_FACTOR/sqrt(Sigma)`` from the table angle) and
-    strict (<= ``STRICT_DEG`` from the exact rotation) classification of orientation
-    pairs via quaternion products.
+    """Brandon (tolerance ``CSL_BRANDON_FACTOR/sqrt(Sigma)`` about the EXACT rotation,
+    smallest-Sigma rule of :func:`select_brandon_class`) and strict (<= ``STRICT_DEG`` from
+    the exact rotation) classification of orientation pairs via quaternion products.
 
     ``dev(m, Q) = min_ij angle(S_i m S_j, Q)`` equals the angle between ``m`` and the
     closest of the 576 symmetry images of ``Q`` (rotation invariance of the angle).
@@ -320,20 +378,35 @@ class Classifier:
         return self._min_angle_deg(m, self.G)
 
     def classify(self, Ra, Rb, keys=None, exact=False):
-        """-> (code, dis_deg).  code = index into KEYS of the matched class (minimum
-        deviation/tolerance among ``keys``), -1 none, -2 identity (disorientation <
-        STRICT_DEG)."""
+        """-> (code, dis_deg).  code = index into KEYS of the matched class among ``keys``,
+        -1 none, -2 identity (disorientation < STRICT_DEG).
+
+        ``exact=True`` (strict CSL): deviation from the EXACT rotation <= STRICT_DEG; the
+        classes never overlap at this tolerance, the match is the minimum dev/tolerance.
+
+        ``exact=False`` (Brandon CSL): deviation Delta-theta from the EXACT rotation
+        <= ``CSL_BRANDON_FACTOR * Sigma**-0.5``; among the matching classes the smallest
+        Sigma wins and, among equal Sigma (a/b variants), the smallest deviation --
+        :func:`select_brandon_class`, the same rule ``analysis.boundaries`` applies to
+        ``boundaries.csv``'s ``csl_sigma``."""
         keys = KEYS if keys is None else list(keys)
         m = self.misorientation(Ra, Rb)
         dis = self.dis_deg(m)
-        ratio = np.empty((len(m), len(keys)))
-        for j, k in enumerate(keys):
-            d = self.dev_deg(m, k, exact)
-            tol = STRICT_DEG if exact else CSL_BRANDON_FACTOR / math.sqrt(sigma_int(k))
-            ratio[:, j] = d / tol
-        best = ratio.argmin(1)
-        code = np.where(ratio.min(1) <= 1.0,
-                        np.array([KEYS.index(k) for k in keys])[best], -1)
+        if exact:
+            ratio = np.empty((len(m), len(keys)))
+            for j, k in enumerate(keys):
+                d = self.dev_deg(m, k, exact)
+                ratio[:, j] = d / STRICT_DEG
+            best = ratio.argmin(1)
+            code = np.where(ratio.min(1) <= 1.0,
+                            np.array([KEYS.index(k) for k in keys])[best], -1)
+        else:
+            dev = np.empty((len(m), len(keys)))
+            for j, k in enumerate(keys):
+                dev[:, j] = self.dev_deg(m, k, True)
+            pick = select_brandon_class(dev, keys)
+            code = np.where(pick >= 0,
+                            np.array([KEYS.index(k) for k in keys])[np.maximum(pick, 0)], -1)
         code = np.where(dis < STRICT_DEG, -2, code)
         return code.astype(int), dis
 

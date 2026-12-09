@@ -25,9 +25,9 @@
 #     what limits grain size: halve the grain count to 50 and the run stops with "provide a larger
 #     glass cell".  Each grain is a randomly translated and randomly rotated window (glass_shift_*,
 #     glass_q_* in grains.csv).
-#   * Boundaries: every finite-area boundary has character `amorphous` (no misorientation, no CSL);
-#     boundaries of zero area (grains that only touch at an edge or a corner) are written as `undefined`,
-#     which takes precedence over the phase label.
+#   * Boundaries: every boundary has character `amorphous` (no misorientation, no CSL), whatever its mean
+#     normal (the label does not depend on it).  A row exists only for grains that share a face; grains
+#     that merely touch at an edge or a corner are not neighbours and get no row.
 #
 # HOW TO RUN   (about 1 min, 3.7e4 atoms; the O(N^2) glass-cell build dominates)
 #   grainsmith validate examples/amorphous/cu_nanoglass_single_phase.yaml

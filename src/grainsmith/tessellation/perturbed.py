@@ -34,10 +34,9 @@ Non-adjacent (non-competing) grains can safely SHARE one underlying field
 — the argmin only ever compares grains whose perturbed distances can
 plausibly cross, so two grains that never compete are unaffected by
 sharing noise. This is graph coloring: a conservative "conflict graph"
-(the UNION of the actual flat-Voronoi adjacency — a required safety net,
-see :func:`_flat_conflict_edges` — and a generous circumradius-overlap
-test) is greedy-colored (Welsh–Powell order), and each color gets its own
-synthesized field. Sharing a field between two ADJACENT grains would
+(the UNION of the flat-Voronoi ridge pairs, see :func:`_flat_conflict_edges`,
+and a generous circumradius-overlap test) is greedy-colored (Welsh–Powell
+order), and each color gets its own synthesized field. Sharing a field between two ADJACENT grains would
 silently degenerate their shared boundary to the flat bisector (the
 shared term cancels algebraically in the argmin difference) — this is why
 the conflict graph must be a proven superset of true adjacency, not a
@@ -139,17 +138,24 @@ safety margin)."""
 def _flat_conflict_edges(
     seeds: np.ndarray, L: np.ndarray, periodic: list[bool]
 ) -> set[tuple[int, int]]:
-    """Actual flat-Voronoi adjacency of *seeds*, used as a conflict-graph
-    safety net (see module docstring: a pure circumradius-overlap test on
-    HOME-replica distances is not always a superset of true adjacency —
-    ``FlatTessellation.adjacency`` scans ridges across every periodic
-    replica, occasionally realizing an edge between two non-home
-    replicas whose home-to-home distance exceeds the circumradius sum).
-    Reused verbatim rather than re-derived geometrically."""
+    """Flat-Voronoi ridge pairs of *seeds* (``FlatTessellation.ridge_pairs``),
+    the first term of the conflict graph.
+
+    The ridge pairs are a SUPERSET of the true face adjacency: besides every
+    face-sharing pair they hold pairs that only meet in the truncated outer
+    shell of the replica set (no shared face; before WP-3c these were also
+    returned by ``FlatTessellation.adjacency``).  The circumradius-overlap
+    term of :func:`build_conflict_graph` alone already contains every true
+    face pair (a face shared through any periodic image implies a
+    minimum-image seed distance <= r_i + r_j; checked on 12 965 pairs), so
+    these extra pairs are not needed for correctness.  They are kept because
+    extra edges only restrict field sharing (never unsafe) and they keep the
+    coloring -- hence every perturbed realization -- identical to earlier
+    releases."""
     from grainsmith.tessellation.flat import FlatTessellation
 
     ft = FlatTessellation(seeds, L, periodic)
-    return set(ft.adjacency())
+    return set(ft.ridge_pairs())
 
 
 def _min_image_dist_matrix(

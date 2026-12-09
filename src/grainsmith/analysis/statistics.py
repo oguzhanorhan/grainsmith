@@ -19,6 +19,26 @@ equivalent diameters / log-normal fit
     a descriptive goodness-of-fit number, not a calibrated test.
 
 sphericity Ψ = π^(1/3)·(6V)^(2/3) / A
+    The Wadell sphericity is defined for a BODY.  A grain that touches its own
+    periodic image (a winding vector w ≠ 0 in π1(T³) = Z³) is, in the
+    universal cover, an infinite slab / column / network: Ψ is undefined for
+    it and both naive answers are wrong — the voxel face count ignores the
+    self-image contacts (a periodic bicrystal would get Ψ = 1.52 > 1, which
+    the isoperimetric inequality forbids), the flat face sum counts the
+    artificial self-image cut faces (a number that depends on the box size).
+    Such a *percolating* grain gets Ψ = NaN on every path, is left out of the
+    sphericity statistics (per phase likewise) and is counted in an
+    ``n_percolating`` row of that section — only when it is non-zero, so runs
+    without a percolating grain are unchanged byte for byte.  It is not an
+    ``n_unresolved`` grain (see below) and is never counted in both.
+    Detection: flat/power — the cell has a positive-area face whose neighbour
+    is the grain itself; voxel (curved/imported) — a winding-number search on
+    the 6-neighbour graph restricted to the periodic axes (a voxel reached
+    with two different winding vectors ⇔ self contact; the cheap test
+    ``labels[0] == labels[-1]`` would also flag a compact grain cut by the
+    wall); single crystal — at least one periodic axis (an all-free box, a
+    nanocube, is a body and keeps its exact parallelepiped value).  The voxel
+    test sees only self contacts wider than a voxel face.
     flat/power: exact polyhedral face areas.  curved/import: voxel-face
     (staircase) areas, whose area/true ratio equals ‖n̂‖₁ for a face with
     unit normal n̂ — exactly 1 for an axis-aligned face, √2 for a single-axis
@@ -54,10 +74,27 @@ S_V (GB area per volume)
     for single crystals).  Multiphase runs split S_V into same-phase GB
     and interphase area.
 
+topology (faces per grain)
+    F is the number of positive-area grain–grain FACES of the grain: a
+    neighbour met through two periodic images (a periodic bicrystal: z = Lz/2
+    and z = 0 ≡ Lz) contributes two faces; faces with the grain's own
+    periodic image and box-wall (free-surface) faces are not grain faces.
+    flat/power: exact, from the cell faces.  curved/import: the voxel grid
+    cannot separate image-distinct patches robustly, so the number of
+    DISTINCT neighbour grains (``grains.csv`` ``n_neighbors``) stands in for
+    F — an estimator that approximates F from below.
+
 L_V (triple-junction line length per volume)
     flat/power: EXACT — cell-face edges are deduplicated on a quantized
-    wrapped-coordinate key and an edge counts when ≥ 3 distinct grains
-    meet there.  curved/import: voxel-edge estimator (a grid edge counts
+    wrapped-coordinate key (the two wrapped end points AND the wrapped
+    midpoint: on a small torus two different edges can join the same two
+    wrapped nodes on opposite sides of the box) and an edge counts when ≥ 3
+    distinct grains meet there.  Twin tessellations carry the physical
+    length of the triple lines of their crystal domains
+    (``triple_line_length_A``, set by the commensurate twin builder); it is
+    used when present (the piece-level cell-face edges would add ghost lines
+    wherever a periodic box face cuts one crystal into pieces).
+    curved/import: voxel-edge estimator (a grid edge counts
     when its 4 surrounding voxels carry ≥ 3 distinct labels), which
     overestimates oblique lines exactly like the face-count area
     estimator.  Junction lines of ≥ 4 grains count as triple lines
@@ -78,9 +115,12 @@ from grainsmith.tessellation.base import Tessellation
 __all__ = [
     "compute_statistics",
     "equivalent_diameters",
+    "grain_face_counts_flat",
     "grain_surface_areas_flat",
     "grain_surface_areas_voxel",
     "lognormal_fit",
+    "percolating_grains_flat",
+    "percolating_grains_voxel",
     "sphericity",
     "triple_line_length_flat",
     "triple_line_length_voxel",
@@ -191,6 +231,146 @@ def grain_surface_areas_voxel(vg, periodic: list[bool]) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
+# Percolating grains (touching their own periodic image) and face counts
+# ---------------------------------------------------------------------------
+
+
+def percolating_grains_flat(tess) -> np.ndarray:
+    """(N,) bool: the grain touches its own periodic image — its cell has a
+    positive-area face whose neighbour is the grain itself (``neighbor_id ==
+    grain_id``; box-wall faces, ``-1``, are free surfaces, not contacts).
+    No area tolerance beyond ``area > 0`` exists for cell faces (a collapsed
+    Qhull ridge cannot pass the G4 Euler check), so none is introduced."""
+    return np.array(
+        [any(f.neighbor_id == cell.grain_id and f.area > 0.0
+             for f in cell.faces) for cell in tess.cells], dtype=bool)
+
+
+def grain_face_counts_flat(tess) -> np.ndarray:
+    """(N,) int: F per grain — the positive-area grain–grain faces of the
+    cell.  A neighbour met through two periodic images counts twice (one cell
+    face per image); self-image faces and box-wall faces do not count."""
+    return np.array(
+        [sum(1 for f in cell.faces
+             if f.neighbor_id >= 0 and f.neighbor_id != cell.grain_id
+             and f.area > 0.0) for cell in tess.cells], dtype=np.int64)
+
+
+_BBOX_CHUNK_VOXELS: int = 1 << 24
+"""Voxels per slab of the one-pass bounding-box scan (a 64 MB int32 temporary)."""
+
+
+def _label_bounding_boxes(lab: np.ndarray, n_lab: int) -> tuple[np.ndarray, np.ndarray]:
+    """Non-wrapped bounding boxes of every label: ``lo, hi`` (n_lab, 3) int
+    with ``hi`` exclusive; an absent label has ``lo = hi = 0``.  One C pass
+    (``scipy.ndimage.find_objects``) over slabs of axis 0, so the shifted
+    copy it needs is a slab, not the whole grid."""
+    from scipy.ndimage import find_objects
+
+    lo = np.full((n_lab, 3), np.iinfo(np.int64).max, dtype=np.int64)
+    hi = np.zeros((n_lab, 3), dtype=np.int64)
+    step = max(1, _BBOX_CHUNK_VOXELS // max(1, lab[0].size))
+    for z0 in range(0, lab.shape[0], step):
+        slab = lab[z0:z0 + step]
+        for g, box in enumerate(find_objects(slab + 1, max_label=n_lab)):
+            if box is None:
+                continue
+            for ax in range(3):
+                off = z0 if ax == 0 else 0
+                lo[g, ax] = min(lo[g, ax], box[ax].start + off)
+                hi[g, ax] = max(hi[g, ax], box[ax].stop + off)
+    lo[hi[:, 0] == 0] = 0                       # absent labels
+    return lo, hi
+
+
+def percolating_grains_voxel(vg, periodic: list[bool]) -> np.ndarray:
+    """(n_grains,) bool: the grain touches its own periodic image, by an
+    exact winding-number search on the 6-neighbour voxel graph.
+
+    A grain reaches a voxel through two different integer winding vectors
+    (the number of times the path crosses each periodic wall, signed) iff it
+    contains a closed path with non-zero winding in π1(T³) = Z³ — it meets
+    its own image in the universal cover.  Only wall-crossings on the
+    PERIODIC axes carry a winding (a free axis has no image).
+
+    One grain at a time, inside its non-wrapped bounding box:
+    (1) only grains that show their label on both faces of some periodic
+    axis can percolate (a wrap pair, face 0 ↔ face n−1); (2) the 6-connected
+    components of the grain's mask inside its bounding box
+    (``scipy.ndimage.label``) are the pieces the grain has WITHOUT the wrap;
+    (3) the wrap pairs, read off the first and last plane of the box along
+    each periodic axis (the box spans the whole axis exactly where a wrap
+    pair exists), are the edges of a small component graph, edge ``a → b``
+    along axis ``ax`` carrying the shift ``+e_ax`` (b lies one box length
+    further); (4) a depth-first walk assigns winding vectors, a component
+    reached with a different winding — or a component wrapping onto itself —
+    marks the grain.  Peak extra memory: the mask (1 byte) and the component
+    labels (4 bytes) of the largest bounding box — a grain cut by the walls
+    can span the box on the cut axes — never the whole grid's graph."""
+    from scipy.ndimage import label
+
+    lab = np.asarray(vg.labels)
+    n_lab = max(int(vg.n_grains), int(lab.max()) + 1 if lab.size else 0)
+    out = np.zeros(n_lab, dtype=bool)
+    if lab.size == 0:
+        return out[:vg.n_grains]
+
+    cand_axes: dict[int, list[int]] = {}         # label -> periodic axes with a wrap pair
+    for ax in range(3):
+        if not periodic[ax]:
+            continue
+        lo_face = np.take(lab, 0, axis=ax)
+        same = lo_face == np.take(lab, lab.shape[ax] - 1, axis=ax)
+        for g in np.unique(lo_face[same]).tolist():
+            cand_axes.setdefault(g, []).append(ax)
+    if not cand_axes:
+        return out[:vg.n_grains]
+
+    lo, hi = _label_bounding_boxes(lab, n_lab)
+    for g, axes in cand_axes.items():
+        box = tuple(slice(int(lo[g, a]), int(hi[g, a])) for a in range(3))
+        comp, n_comp = label(lab[box] == g)      # 6-connectivity (default structure)
+        adj: dict[int, list[tuple[int, int, int]]] = {}
+        for ax in axes:
+            first = np.take(comp, 0, axis=ax)
+            last = np.take(comp, comp.shape[ax] - 1, axis=ax)
+            both = (first > 0) & (last > 0)
+            pairs = np.unique(last[both].astype(np.int64) * (n_comp + 1) + first[both])
+            for code in pairs.tolist():
+                a_i, b_i = divmod(code, n_comp + 1)
+                adj.setdefault(a_i, []).append((b_i, ax, +1))
+                adj.setdefault(b_i, []).append((a_i, ax, -1))
+        del comp
+        out[g] = _winding_conflict(adj)
+    return out[:vg.n_grains]
+
+
+def _winding_conflict(adj: dict[int, list[tuple[int, int, int]]]) -> bool:
+    """True iff the component graph *adj* (node → [(neighbour, axis, ±1)],
+    each undirected edge listed from both ends) has a cycle with a non-zero
+    total shift: assign winding vectors by a depth-first walk and look for a
+    node reached with two different ones (a self-loop is such a cycle)."""
+    winding: dict[int, tuple[int, ...]] = {}
+    for root in adj:
+        if root in winding:
+            continue
+        winding[root] = (0, 0, 0)
+        stack = [root]
+        while stack:
+            a_i = stack.pop()
+            w = winding[a_i]
+            for b_i, ax, sgn in adj[a_i]:
+                wb = w[:ax] + (w[ax] + sgn,) + w[ax + 1:]
+                known = winding.get(b_i)
+                if known is None:
+                    winding[b_i] = wb
+                    stack.append(b_i)
+                elif known != wb:
+                    return True
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Triple-junction line length
 # ---------------------------------------------------------------------------
 
@@ -201,8 +381,16 @@ def triple_line_length_flat(tess, box_lengths: np.ndarray,
     tessellation: cell-face edges where ≥ 3 distinct grains meet.
 
     Edges are deduplicated on a quantized key of their wrapped endpoint
-    coordinates (quantum EULER_TOL × max L — the G4 vertex tolerance);
-    every cell touching an edge contributes its full grain triple {i, j, k}
+    coordinates (quantum EULER_TOL × max L — the G4 vertex tolerance) AND
+    their wrapped midpoint: on a small torus two different edges can join
+    the same two wrapped nodes on opposite sides of the box (e.g. [0, L/2]
+    and [L/2, L ≡ 0]) and the endpoint pair alone merged them (half of L_V
+    was lost for a periodic 2×2×2 arrangement).  Edges with the same
+    endpoint key are the same edge when their midpoints agree within the
+    same tolerance under the minimum image — copies of one physical edge,
+    seen from different cells in different periodic frames, agree to ~1e-12 Å,
+    distinct edges differ by a macroscopic fraction of the box.
+    Every cell touching an edge contributes its full grain triple {i, j, k}
     through its two faces at the edge, so each unique edge accumulates the
     complete set of distinct grains.  Wall faces (free surfaces) define no
     grain-boundary edges; an edge where two GB faces meet a wall has only
@@ -222,7 +410,15 @@ def triple_line_length_flat(tess, box_lengths: np.ndarray,
             out.append(q)
         return (out[0], out[1], out[2])
 
-    edges: dict[tuple, tuple[float, set[int]]] = {}
+    per_axis = np.array(periodic, dtype=bool)
+
+    def same_midpoint(m1: np.ndarray, m2: np.ndarray) -> bool:
+        d = m2 - m1
+        d = np.where(per_axis, d - np.round(d / L) * L, d)
+        return bool(np.max(np.abs(d)) <= tol)
+
+    # endpoint key -> [[midpoint, length, grains], ...] (one entry per distinct edge)
+    edges: dict[tuple, list[list]] = {}
     for cell in tess.cells:
         gid = cell.grain_id
         for face in cell.faces:
@@ -238,14 +434,18 @@ def triple_line_length_flat(tess, box_lengths: np.ndarray,
                     continue
                 ka, kb = key(v_a), key(v_b)
                 ekey = (ka, kb) if ka <= kb else (kb, ka)
-                rec = edges.get(ekey)
-                if rec is None:
-                    rec = (length, set())
-                    edges[ekey] = rec
-                rec[1].add(gid)
-                rec[1].add(int(face.neighbor_id))
-    return float(sum(length for length, grains in edges.values()
-                     if len(grains) >= 3))
+                mid = 0.5 * (v_a + v_b)
+                group = edges.setdefault(ekey, [])
+                for rec in group:
+                    if same_midpoint(rec[0], mid):
+                        break
+                else:
+                    rec = [mid, length, set()]
+                    group.append(rec)
+                rec[2].add(gid)
+                rec[2].add(int(face.neighbor_id))
+    return float(sum(length for group in edges.values()
+                     for _, length, grains in group if len(grains) >= 3))
 
 
 def triple_line_length_voxel(vg, periodic: list[bool]) -> float:
@@ -306,9 +506,13 @@ def _size_section(d: np.ndarray, n_unresolved: int = 0) -> dict[str, object]:
 
 
 def _spread_section(psi: np.ndarray, estimator: str,
-                    n_unresolved: int = 0) -> dict[str, object]:
+                    n_unresolved: int = 0,
+                    n_percolating: int = 0) -> dict[str, object]:
     """Sphericity section from the RESOLVED values *psi*; see
-    ``_size_section`` for *n_unresolved*."""
+    ``_size_section`` for *n_unresolved*.  *n_percolating* grains (touching
+    their own periodic image, Ψ undefined) were left out as well and are
+    reported as an ``n_percolating`` row when non-zero; with every grain
+    excluded the scalars are NaN (no warning)."""
     n = len(psi)
     sec = {
         "estimator": estimator,
@@ -319,6 +523,8 @@ def _spread_section(psi: np.ndarray, estimator: str,
     }
     if n_unresolved:
         sec["n_unresolved"] = int(n_unresolved)
+    if n_percolating:
+        sec["n_percolating"] = int(n_percolating)
     return sec
 
 
@@ -405,28 +611,48 @@ def compute_statistics(
             + float(np.linalg.norm(np.cross(a, c)))
         )])
         estimator = "exact"
+        # the box is its own periodic image on every periodic axis
+        perc = np.array([any(periodic)], dtype=bool)
     elif isinstance(tess, FlatTessellation):
         surf = grain_surface_areas_flat(tess)
         estimator = "exact"
+        perc = percolating_grains_flat(tess)
     else:
         assert voxel_grid is not None, \
             "curved/imported backends need the analysis voxel grid"
         surf = grain_surface_areas_voxel(voxel_grid, periodic)
         estimator = "voxel"
+        perc = percolating_grains_voxel(voxel_grid, periodic)
     psi = sphericity(volumes, surf)
-    res_psi = ~((volumes <= 0.0) | (surf <= 0.0))
+    # A percolating grain has no sphericity (K-3): NaN, excluded, counted in
+    # n_percolating.  A grain without volume cannot percolate (it owns no
+    # voxel): it stays n_unresolved, and no grain is counted in both rows.
+    perc = perc & ~(volumes <= 0.0)
+    unres = ~perc & ((volumes <= 0.0) | (surf <= 0.0))
+    res_psi = ~(perc | unres)
+    psi = np.where(perc, np.nan, psi)
     stats["sphericity"] = _spread_section(
-        psi[res_psi], estimator, int(np.count_nonzero(~res_psi)))
+        psi[res_psi], estimator, int(np.count_nonzero(unres)),
+        int(np.count_nonzero(perc)))
     if multiphase:
         assert phase_names is not None
         for p, name in enumerate(phase_names):
             sel = phase_of == p
             stats[f"sphericity:{name}"] = _spread_section(
                 psi[sel & res_psi], estimator,
-                int(np.count_nonzero(sel & ~res_psi)))
+                int(np.count_nonzero(sel & unres)),
+                int(np.count_nonzero(sel & perc)))
 
-    # --- topology: faces (= adjacent neighbors) per grain ---
-    faces = np.array([r.n_neighbors for r in grain_reports], dtype=np.int64)
+    # --- topology: faces per grain ---
+    # flat/power: F = positive-area grain-grain faces, exact from the cells
+    # (a neighbour through two periodic images counts twice; self-image and
+    # wall faces do not count).  curved/import/single: the distinct-neighbour
+    # count of grains.csv (n_neighbors) — an estimator, F from below.
+    if isinstance(tess, FlatTessellation):
+        faces = grain_face_counts_flat(tess)
+    else:
+        faces = np.array([r.n_neighbors for r in grain_reports],
+                         dtype=np.int64)
     topo: dict[str, object] = {
         "faces_per_grain_mean": float(np.mean(faces)) if len(faces)
                                 else float("nan"),
@@ -458,7 +684,13 @@ def compute_statistics(
     stats["boundaries"] = bsec
 
     # --- triple junctions ---
-    if isinstance(tess, SingleCrystalTessellation):
+    tj_phys = getattr(tess, "triple_line_length_A", None)
+    if tj_phys is not None:
+        # twin pieces: the physical length of the triple lines of the crystal
+        # domains (the piece-level cell-face edges would count ghost lines at
+        # periodic box faces and double count differently cut views)
+        tj_len, tj_est = float(tj_phys), "exact"
+    elif isinstance(tess, SingleCrystalTessellation):
         tj_len, tj_est = 0.0, "exact"
     elif isinstance(tess, FlatTessellation):
         tj_len, tj_est = triple_line_length_flat(tess, L, periodic), "exact"
