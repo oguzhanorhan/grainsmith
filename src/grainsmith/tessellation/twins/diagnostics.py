@@ -20,7 +20,9 @@ Contents
   arccos(7/9) = 38.9424 deg, all angles via atan2).
 * ``triple_lines`` / ``junction_stats`` -- exact triple lines, J0..J3 (number of CSL-special
   boundaries meeting at a line) and the CSL product-rule check (Sigma_a Sigma_b = m^2
-  Sigma_c).
+  Sigma_c).  A line where four or more grains meet (two boundary planes crossing) is one physical
+  line (counted in ``n_lines``, reported as ``n_multi`` when present) and no triple junction: it is
+  not binned in J0..J3 and not tested against the product rule.
 * ``audit``            -- independent gate re-measurement (registry, thickness, identity,
   closure) used by gates G27-G30.
 """
@@ -216,9 +218,234 @@ def _merge_segments(segs, tol=1e-4):
     return len(roots), tot
 
 
+_SHIFTS27 = np.array([(i, j, k) for i in (0, -1, 1) for j in (0, -1, 1) for k in (0, -1, 1)],
+                     dtype=np.float64)   # (0, 0, 0) first
+
+
+def _pt_seg_dist(P, S0, S1):
+    """Distance of points ``P`` to the segments ``S0 S1`` (broadcast over leading axes)."""
+    v = S1 - S0
+    t = np.clip(((P - S0) * v).sum(-1) / np.maximum((v * v).sum(-1), 1e-300), 0.0, 1.0)
+    return np.linalg.norm(P - (S0 + t[..., None] * v), axis=-1)
+
+
+def _loop_period(u: np.ndarray, L: np.ndarray, max_multiple: int = 24) -> float | None:
+    """Length of the closed line with unit direction ``u`` on the torus ``R^3 / L Z^3``: the smallest ``P``
+    with ``P u`` a vector of ``L Z^3`` (``P = |k * L|``, ``k`` the primitive integer vector parallel to
+    ``u / L``).  ``None`` if the direction does not close within ``max_multiple`` box vectors (an open line)."""
+    r = np.asarray(u, dtype=np.float64) / np.asarray(L, dtype=np.float64)
+    q = r / np.abs(r).max()
+    for m in range(1, max_multiple + 1):
+        k = m * q
+        if np.abs(k - np.rint(k)).max() < 1e-6 * m:
+            return float(np.linalg.norm(np.rint(k) * L))
+    return None
+
+
+def _circle_measure(iv: list, period: float) -> float:
+    """Length of the union of the intervals ``(lo, hi)`` of a covering line on the loop ``R / period Z``."""
+    parts = []
+    for lo, hi in iv:
+        if hi - lo >= period:
+            return period
+        a = lo - np.floor(lo / period) * period
+        b = a + (hi - lo)
+        parts.extend([(a, b)] if b <= period else [(a, period), (0.0, b - period)])
+    parts.sort()
+    tot, (lo, hi) = 0.0, parts[0]
+    for a, b in parts[1:]:
+        if a > hi:
+            tot += hi - lo
+            lo, hi = a, b
+        else:
+            hi = max(hi, b)
+    return float(min(tot + hi - lo, period))
+
+
+def _torus_components(segs, L, tol: float = 1e-4, tags=None) -> list[tuple[list[int], float]]:
+    """Lines formed by ``segs`` on the torus ``R^3 / L Z^3``: ``[(member segment indices, length), ...]``.
+
+    Collinear segments that overlap or touch -- in the same frame or through a box translation -- are one
+    line; the views of one physical line from its different grains overlap exactly and count once.  A line
+    that leaves the box through a face and re-enters through the opposite one is one line.  The length of a
+    line is the length of the union of its segments ON THE LINE: the segments of a component are placed in
+    one frame through a spanning tree and their union is taken there; a closed line (a direction that closes
+    on the box, :func:`_loop_period`) is a loop ``R / P Z``, so views that overlap around the loop are folded
+    onto it and the length never exceeds the period.
+
+    ``tags`` (one hashable tuple of grain ids per segment) separates lines that merely touch end to end:
+    segments with different tags are linked only if they share two grains (the four views of one line where
+    four grains meet carry four different triples) AND overlap with positive length; segments with equal
+    tags are linked as above."""
+    n = len(segs)
+    A0 = np.array([s[0] for s in segs], dtype=np.float64)
+    A1 = np.array([s[1] for s in segs], dtype=np.float64)
+    sh = np.floor(0.5 * (A0 + A1) / L)                      # canonical image: midpoint in [0, L)^3
+    A0, A1 = A0 - sh * L, A1 - sh * L
+    u = A1 - A0
+    seg_len = np.linalg.norm(u, axis=1)
+    u /= seg_len[:, None]
+    cand_of = None
+    if tags is not None:
+        tid_of: dict = {}
+        tid = np.array([tid_of.setdefault(t, len(tid_of)) for t in tags])
+        members: dict[int, list] = {}
+        for i, t in enumerate(tid):
+            members.setdefault(int(t), []).append(i)
+        by_pair: dict = {}
+        for t, k in tid_of.items():
+            ids = sorted(set(t))
+            for x in range(len(ids)):
+                for y in range(x + 1, len(ids)):
+                    by_pair.setdefault((ids[x], ids[y]), set()).add(k)
+        cand_of = {}
+        for t, k in tid_of.items():
+            ids = sorted(set(t))
+            ks = {k}
+            for x in range(len(ids)):
+                for y in range(x + 1, len(ids)):
+                    ks |= by_pair[(ids[x], ids[y])]
+            cand_of[k] = np.array(sorted(i for kk in ks for i in members[kk]), dtype=int)
+    link: dict[int, list] = {i: [] for i in range(n)}
+    for i in range(n):
+        if cand_of is None:
+            par = np.nonzero(np.linalg.norm(np.cross(u[i], u), axis=1) < 1e-6)[0]
+        else:
+            c = cand_of[int(tid[i])]
+            c = c[c > i]
+            par = c[np.linalg.norm(np.cross(u[i], u[c]), axis=1) < 1e-6]
+        par = par[par > i]
+        if not len(par):
+            continue
+        B0 = A0[par][None] + _SHIFTS27[:, None, :] * L          # (27, m, 3): segments j shifted by t
+        B1 = A1[par][None] + _SHIFTS27[:, None, :] * L
+        d = np.minimum.reduce([_pt_seg_dist(A0[i], B0, B1), _pt_seg_dist(A1[i], B0, B1),
+                               _pt_seg_dist(B0, A0[i], A1[i]), _pt_seg_dist(B1, A0[i], A1[i])])
+        hit = d < tol
+        for jj, j in enumerate(par):
+            ts = np.nonzero(hit[:, jj])[0]
+            if tags is not None and tags[i] != tags[int(j)]:    # different grain triples: overlap, not contact
+                x0, x1 = ((B0[ts, jj] - A0[i]) @ u[i]), ((B1[ts, jj] - A0[i]) @ u[i])
+                over = np.minimum(seg_len[i], np.maximum(x0, x1)) - np.maximum(0.0, np.minimum(x0, x1))
+                ts = ts[over > tol]
+            if len(ts):                                     # shift 0 first: overlapping views stay in place
+                link[i].append((int(j), _SHIFTS27[ts[0]]))
+                link[int(j)].append((i, -_SHIFTS27[ts[0]]))
+    seen = np.zeros(n, dtype=bool)
+    out = []
+    for root in range(n):
+        if seen[root]:
+            continue
+        seen[root] = True
+        place = {root: np.zeros(3)}
+        queue = [root]
+        for i in queue:
+            for j, t in link[i]:
+                if not seen[j]:
+                    seen[j] = True
+                    place[j] = place[i] + t                  # segment j sits at A_j + (place_j) L in the root frame
+                    queue.append(j)
+        o = A0[root]
+        iv = sorted((min(((A0[i] + place[i] * L - o) @ u[root]), ((A1[i] + place[i] * L - o) @ u[root])),
+                     max(((A0[i] + place[i] * L - o) @ u[root]), ((A1[i] + place[i] * L - o) @ u[root])))
+                    for i in queue)
+        tot, (lo, hi) = 0.0, iv[0]
+        for a, b in iv[1:]:
+            if a > hi + tol:
+                tot += hi - lo
+                lo, hi = a, b
+            else:
+                hi = max(hi, b)
+        total = float(tot + hi - lo)
+        period = _loop_period(u[root], L)
+        if period is not None and max(b for _a, b in iv) - iv[0][0] > period:
+            total = _circle_measure(iv, period)             # the line closes on itself: fold onto the loop
+        out.append((queue, total))
+    return out
+
+
+def _merge_segments_torus(segs, L, tol: float = 1e-4) -> list[float]:
+    """Lengths of the lines formed by ``segs`` on the torus ``R^3 / L Z^3`` (:func:`_torus_components`)."""
+    return [length for _members, length in _torus_components(segs, L, tol)]
+
+
+def _triple_lines_of_domains(eng: TwinEngine, ghost: set) -> dict:
+    """Lines of the CRYSTAL DOMAINS of an engine whose pieces are joined by perfect contacts.
+
+    Pieces of one domain (a periodic box face cuts a crystal into several pieces) are one grain: the
+    perfect contacts between them are no boundary, a line that only separates two pieces of one domain
+    is no line, and a physical line is counted once however many pieces see it (the views of its
+    grains are merged on the torus).  A domain that is a single piece keeps the identity of the
+    piece-level construction, ``(piece, image)``.
+
+    Where four or more grains meet along one line (two boundary planes crossing) the views of its grains
+    carry different grain triples; they are one physical line, with the true set of incident domains
+    (``domains``) and the pairs of domains that really share a boundary there (``adjacent``: a 4-cycle for
+    a crossing of two planes), not one line per triple.  ``degree`` is the number of incident domains."""
+    label, _off = eng.crystal_domains()
+    size: dict[int, int] = {}
+    for lb in label.values():
+        size[lb] = size.get(lb, 0) + 1
+    L = eng.L
+    zero = (0, 0, 0)
+    ent: dict[int, list] = {pid: [] for pid in eng.pieces}
+    for cid in sorted(eng.contacts):
+        if cid in ghost:
+            continue
+        c = eng.contacts[cid]
+        k = _shift_key(c.s, L)
+        la, lb = label[c.a], label[c.b]
+        ent[c.a].append((c.poly, (lb, k if size[lb] == 1 else zero), cid))
+        ent[c.b].append((c.poly - c.s, (la, tuple(-v for v in k) if size[la] == 1 else zero), cid))
+    ids_v: list = []
+    segs: list = []
+    n_views = 0
+    for pid, e in ent.items():
+        for (_p, ka, kb, p0, p1) in _views_of_piece(pid, e):
+            n_views += 1
+            ids_v.append((label[pid], ka[0], kb[0]))
+            segs.append((p0, p1))
+    keys = [tuple(sorted(i)) for i in ids_v]
+    first_ids: dict = {}
+    for k, i in zip(keys, ids_v, strict=True):
+        first_ids.setdefault(k, i)
+    comps = _torus_components(segs, L, tags=keys) if segs else []
+    comps.sort(key=lambda c: (keys[min(c[0])], min(c[0])))
+    rows, lens, deg, doms, adj = [], [], [], [], []
+    for members, length in comps:
+        dset = sorted({d for i in members for d in keys[i]})
+        pairs = sorted({tuple(sorted(p)) for i in members
+                        for p in ((ids_v[i][0], ids_v[i][1]), (ids_v[i][0], ids_v[i][2]))})
+        if len(dset) <= 3:                                  # a triple line (HEAD identity of its row)
+            rows.append(first_ids[keys[min(members)]])
+            deg.append(3)
+        else:
+            rows.append(tuple(dset[:3]))
+            deg.append(len(dset))
+        lens.append(length)
+        doms.append(tuple(dset))
+        adj.append(pairs)
+    arr = np.array(rows, dtype=int).reshape(-1, 3)
+    m = len(arr)
+    return dict(ids=arr, nlines_view=np.ones(m, dtype=int), weight=np.ones(m), length=np.array(lens),
+                length_view=np.array(lens), n_views=n_views, n_lines=float(m),
+                degree=np.array(deg, dtype=int), domains=doms, adjacent=adj, by_domain=True)
+
+
 def triple_lines(eng: TwinEngine) -> dict:
-    """All triple lines of the polyhedral microstructure.  A line is seen once from each of
-    its three grains, so each merged view carries weight 1/3."""
+    """All lines of the polyhedral microstructure where grains meet.
+
+    Without perfect contacts the pieces are the grains: a line is seen once from each of its three
+    grains, so each merged view carries weight 1/3 and ``length`` is the view length over three.  When
+    pieces are joined by perfect contacts (the commensurate construction cuts one crystal at the periodic
+    box faces, a split can join two pieces of one orientation) the lines of the crystal DOMAINS are
+    returned instead, each counted once (:func:`_triple_lines_of_domains`, ``by_domain`` True).  Both
+    branches return the same keys: ``ids`` (m, 3), ``weight``, ``length`` (physical length of every row, A),
+    ``length_view``, ``nlines_view``, ``n_views``, ``n_lines``, ``degree`` (incident domains: 3 for a triple
+    line), ``domains``, ``adjacent`` and ``by_domain``."""
+    ghost = eng.perfect_contacts()
+    if ghost:
+        return _triple_lines_of_domains(eng, ghost)
     ent = _piece_surface_entries(eng)
     views = []
     for pid, e in ent.items():
@@ -233,8 +460,13 @@ def triple_lines(eng: TwinEngine) -> dict:
         rows.append((pid, k[0][0], k[1][0], nlines, length))
     arr = np.array(rows, dtype=float) if rows else np.zeros((0, 5))
     n_views = int(arr[:, 3].sum()) if len(arr) else 0
-    return dict(ids=arr[:, :3].astype(int), nlines_view=arr[:, 3].astype(int),
-                length_view=arr[:, 4], n_views=n_views, n_lines=n_views / 3.0)
+    ids = arr[:, :3].astype(int)
+    return dict(ids=ids, nlines_view=arr[:, 3].astype(int),
+                weight=arr[:, 3].astype(int) / 3.0,
+                length=arr[:, 4] / 3.0, length_view=arr[:, 4], n_views=n_views, n_lines=n_views / 3.0,
+                degree=np.full(len(ids), 3, dtype=int), domains=[tuple(sorted(set(r))) for r in ids.tolist()],
+                adjacent=[sorted({tuple(sorted(p)) for p in ((a, b), (a, c), (b, c))}) for a, b, c in ids.tolist()],
+                by_domain=False)
 
 
 def junction_stats(eng: TwinEngine, tl: dict) -> dict:
@@ -242,26 +474,29 @@ def junction_stats(eng: TwinEngine, tl: dict) -> dict:
     the CSL product rule for lines whose three boundaries are all strict CSL."""
     c = xtal.classifier()
     ids = tl["ids"]
-    w = tl["nlines_view"] / 3.0
+    w = tl["weight"]
     if len(ids) == 0:
         return dict(n_lines=0.0, J0=0.0, J1=0.0, J2=0.0, J3=0.0, strict_testable=0.0,
                     strict_violating=0.0, brandon_testable=0.0, brandon_violating=0.0)
+    deg = np.asarray(tl.get("degree", np.full(len(ids), 3)))
+    tri = np.nonzero(deg <= 3)[0]               # triple lines; lines of >= 4 grains are no triple junctions
     prs: dict = {}
     pairs = set()
-    for P, n1, n2 in ids:
+    for P, n1, n2 in ids[tri]:
         pairs.update([(min(P, n1), max(P, n1)), (min(P, n2), max(P, n2)),
                       (min(n1, n2), max(n1, n2))])
     pairs = sorted(pairs)
-    Ra = np.array([eng.pieces[a].R for a, _ in pairs])
-    Rb = np.array([eng.pieces[b].R for _, b in pairs])
-    cb, dis = c.classify(Ra, Rb, exact=False)
-    cs, _ = c.classify(Ra, Rb, exact=True)
-    for (a, b), x, y, d_ in zip(pairs, cb, cs, dis, strict=True):
-        prs[(a, b)] = (int(x), int(y), float(d_))
+    if pairs:
+        Ra = np.array([eng.pieces[a].R for a, _ in pairs])
+        Rb = np.array([eng.pieces[b].R for _, b in pairs])
+        cb, dis = c.classify(Ra, Rb, exact=False)
+        cs, _ = c.classify(Ra, Rb, exact=True)
+        for (a, b), x, y, d_ in zip(pairs, cb, cs, dis, strict=True):
+            prs[(a, b)] = (int(x), int(y), float(d_))
     J = np.zeros(4)
     st = sv = bt = bv = 0.0
     types_s: dict = {}
-    for (P, n1, n2), wt in zip(ids, w, strict=True):
+    for (P, n1, n2), wt in zip(ids[tri], w[tri], strict=True):
         trip = [(min(P, n1), max(P, n1)), (min(P, n2), max(P, n2)), (min(n1, n2), max(n1, n2))]
         cbx = [prs[t][0] for t in trip]
         csx = [prs[t][1] for t in trip]
@@ -278,9 +513,12 @@ def junction_stats(eng: TwinEngine, tl: dict) -> dict:
             types_s[key] = types_s.get(key, 0.0) + wt
             if not xtal.product_rule_ok(tuple(int(x) for x in ss)):
                 sv += wt
-    return dict(n_lines=float(w.sum()), J0=J[0], J1=J[1], J2=J[2], J3=J[3],
-                strict_testable=st, strict_violating=sv, brandon_testable=bt,
-                brandon_violating=bv, types_strict=types_s)
+    out = dict(n_lines=float(w.sum()), J0=J[0], J1=J[1], J2=J[2], J3=J[3],
+               strict_testable=st, strict_violating=sv, brandon_testable=bt,
+               brandon_violating=bv, types_strict=types_s)
+    if len(tri) < len(ids):
+        out["n_multi"] = float(w[deg > 3].sum())    # lines where >= 4 grains meet: counted, not binned in J0..J3
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +542,21 @@ def audit(eng: TwinEngine) -> dict:
     n_coh = n_reg_fail = 0
     min_layers = float("inf")
     coh_area = below_area = 0.0
+    # Thickness of a slab is a property of its CRYSTAL DOMAIN: pieces joined by perfect contacts (a periodic
+    # box face) are one crystal, so a corner fragment 0.5 layer thick is a part of a periodic domain, not a
+    # thin slab.  Without perfect contacts every piece is its own domain (the per-piece extent, unchanged).
+    label, off = eng.crystal_domains()
+    members: dict[int, list[int]] = {}
+    for pid in sorted(eng.pieces):
+        members.setdefault(label[pid], []).append(pid)
+    width: dict = {}
+
+    def domain_layers(pid, n):
+        key = (label[pid], tuple(np.round(n, 9)))
+        if key not in width:
+            width[key] = eng.domain_extent(members[label[pid]], off, n) / d
+        return width[key]
+
     for c in eng.contacts.values():
         if not (c.s3 and xtal.plane_dev_from_111_deg(eng.pieces[c.a].R, c.n) <= xtal.COHERENT_TOL_DEG
                 and xtal.plane_dev_from_111_deg(eng.pieces[c.b].R, c.n) <= xtal.COHERENT_TOL_DEG):
@@ -317,16 +570,12 @@ def audit(eng: TwinEngine) -> dict:
             ok &= abs(e - np.round(e)) * d <= 1e-6
         if not ok or mirror_side(fcc, pa.R, pa.c, pb.R, pb.c + c.s, c.n, q) == 0:
             n_reg_fail += 1
-        lo_a, hi_a = pa.extent(c.n)
-        lo_b, hi_b = pb.extent(c.n)
-        side = min((hi_a - lo_a) / d, (hi_b - lo_b) / d)
+        side = min(domain_layers(c.a, c.n), domain_layers(c.b, c.n))
         min_layers = min(min_layers, side)
         coh_area += c.area
         if side < eng.P.m_min - 1e-6:
             below_area += c.area
-    seps = []
-    for pid in eng.pieces:
-        seps.extend(eng.piece_separations(eng._plane_records(pid, None, set(), [])))
+    seps = eng.domain_separations()
     classes = {"perfect": 0, "inherited": 0, "new_misfit": 0}
     area = {"perfect": 0.0, "inherited": 0.0, "new_misfit": 0.0}
     xs = xtal.pair_flags

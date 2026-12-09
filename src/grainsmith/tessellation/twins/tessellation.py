@@ -14,8 +14,10 @@ conventions differ from a Voronoi tessellation and are intentional:
 * ``seeds[i]`` is the LATTICE ORIGIN ``c`` of piece i (atom = c + R @ lattice): the atom
   fill uses ``seeds`` as the lattice origin, and twin pieces have origins displaced by
   ``2 (m+u) d111 n`` from the TRD seed.  It is not necessarily inside the piece.
-* ``margin``/``grain_of`` reduce points to the piece's compact frame with the minimum-image
-  convention about the piece's VERTEX CENTROID (not the lattice origin).
+* ``margin`` first reduces a point to the periodic image nearest the piece's VERTEX CENTROID (not the
+  lattice origin) and, where that image does not contain it, searches the 26 neighbouring images (a
+  slanted piece reaches farther than L/2 from its centroid); ``grain_of`` searches the 27 images of the
+  wrapped point in the TRD home frame.
 """
 from __future__ import annotations
 
@@ -81,6 +83,12 @@ class TwinFlatTessellation(FlatTessellation):
             self._cells.append(FlatCell(grain_id=i, vertices=v, faces=faces[i],
                                         volume=float(p.vol)))
         self.twin_result = result
+        self.triple_line_length_A: float | None = None
+        """Total length (A) of the triple lines of the CRYSTAL DOMAINS, set by the commensurate builder
+        (``diagnostics.triple_lines``).  ``None`` where the piece-level cell faces are exact (random TRDs):
+        a statistic that counts the edges of ``cells`` finds ghost lines wherever a periodic box face cuts
+        one crystal into pieces (the faces between them are no boundary) and double counts lines whose
+        views are cut differently by the pieces, so it should use this value when it is not ``None``."""
 
     # -- Tessellation interface ------------------------------------------
     def owns(self, X: np.ndarray, i: int) -> np.ndarray:
@@ -125,14 +133,43 @@ class TwinFlatTessellation(FlatTessellation):
         return out
 
     def margin(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Signed plane distance to the boundary of piece ``i``: ``min_f (b_f - n_f . x)`` over the
+        faces of the polytope, positive inside, ``<= 0`` outside.
+
+        The piece lives in its TRD's home frame, so the point must be taken to the periodic image
+        in which that polytope is.  The first guess is the image nearest the piece's vertex
+        centroid; that is right whenever the piece reaches less than L/2 from its centroid along
+        every periodic axis.  A piece cut from a slanted {111} family reaches farther (up to ~L), so a
+        point inside it can be thrown to the wrong image and get a margin of order -L.  Every point
+        whose first-guess margin is not positive is therefore re-evaluated in the 26 neighbouring
+        images and takes the best (largest) margin: inside the polytope in exactly one image the
+        margin is the positive plane distance there; inside no image it is the least negative
+        one, i.e. the distance to the nearest image of the piece, continuous across the boundary.
+        Points the first guess already puts inside are returned bit for bit as before."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         center = self._centroid[i]
         dx = X - center
+        wraps = np.zeros_like(dx)
         for ax in range(3):
             if self._periodic[ax]:
-                dx[:, ax] -= np.round(dx[:, ax] / self._L[ax]) * self._L[ax]
-        Xl = center + dx
-        margins = np.full(len(X), np.inf, dtype=np.float64)
+                wraps[:, ax] = np.round(dx[:, ax] / self._L[ax])
+                dx[:, ax] -= wraps[:, ax] * self._L[ax]
+        margins = self._plane_margin(center + dx, i)
+        todo = np.nonzero(margins <= 0.0)[0]
+        if len(todo):
+            best = margins[todo]
+            Xt, wt = X[todo], wraps[todo]
+            for s in _SHIFTS[1:]:
+                if any(s[ax] != 0.0 and not self._periodic[ax] for ax in range(3)):
+                    continue
+                # the image of the point at (nearest-centroid image) + s L, built from X itself
+                best = np.maximum(best, self._plane_margin(Xt - (wt - s) * self._L, i))
+            margins[todo] = best
+        return margins
+
+    def _plane_margin(self, Xl: np.ndarray, i: int) -> np.ndarray:
+        """``min_f (b_f - n_f . x)`` over the non-wall faces of piece ``i`` in the frame of ``Xl``."""
+        margins = np.full(len(Xl), np.inf, dtype=np.float64)
         for face in self._cells[i].faces:
             if face.neighbor_id == WALL_NEIGHBOR_ID:
                 continue

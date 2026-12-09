@@ -65,6 +65,50 @@ from grainsmith.tessellation.twins.polytope import (
 REASONS = ("thickness", "volume", "degenerate", "not_closer", "no_piece", "identity",
            "registry", "stack", "sliver")
 
+OVERLAP_MIN_A2: float = 1.0e-6
+"""A^2; two coherent faces of a crystal domain bound one lamella only if their projections along the plane
+normal share more than this area (edge contact and round-off are no overlap)."""
+
+_DOMAIN_SHIFTS = np.array([(i, j, k) for i in range(-2, 3) for j in range(-2, 3) for k in range(-2, 3)],
+                          dtype=np.float64)
+"""Box translations (in box vectors) under which the faces of a placed crystal domain are compared: the pieces
+of a domain sit in a spanning-tree frame, so the partner of a face may overlap it only through a box vector."""
+
+
+def _plane_basis(n: np.ndarray) -> np.ndarray:
+    """(2, 3) orthonormal basis of the plane normal to the unit vector ``n``."""
+    a = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = np.cross(n, a)
+    e1 /= np.linalg.norm(e1)
+    return np.array([e1, np.cross(n, e1)])
+
+
+def _convex_overlap_area(P: np.ndarray, Q: np.ndarray) -> float:
+    """Area of the intersection of two convex polygons, vertex arrays ``(m, 2)`` of either orientation
+    (Sutherland-Hodgman clipping of ``P`` by the edges of ``Q``)."""
+    def signed(A):
+        return 0.5 * float(np.sum(A[:, 0] * np.roll(A[:, 1], -1) - np.roll(A[:, 0], -1) * A[:, 1]))
+    if len(P) < 3 or len(Q) < 3:
+        return 0.0
+    if signed(Q) < 0.0:
+        Q = Q[::-1]
+    out = P
+    for i in range(len(Q)):
+        if len(out) == 0:
+            return 0.0
+        a, e = Q[i], Q[(i + 1) % len(Q)] - Q[i]
+        side = e[0] * (out[:, 1] - a[1]) - e[1] * (out[:, 0] - a[0])       # >= 0: inside (Q counter-clockwise)
+        keep = []
+        for k in range(len(out)):
+            p, q = out[k], out[(k + 1) % len(out)]
+            sp, sq = side[k], side[(k + 1) % len(out)]
+            if sp >= 0.0:
+                keep.append(p)
+            if (sp >= 0.0) != (sq >= 0.0):
+                keep.append(p + (sp / (sp - sq)) * (q - p))
+        out = np.array(keep).reshape(-1, 2)
+    return abs(signed(out)) if len(out) >= 3 else 0.0
+
 
 @dataclass
 class FaceN(Face):
@@ -98,6 +142,7 @@ class Contact:
     coh: bool = False              # coherent twin: strict Sigma3 + {111} both + 3-D registry
     reg_fail: bool = False         # strict Sigma3 on {111} but NOT in registry (gate failure)
     delta: int = 0                 # mirror-layer side (+1/-1 along n), 0 if not coherent
+    perfect: bool | None = None    # same orientation and lattice-continuous (identity_class 'perfect'); None = not evaluated yet
 
 
 @dataclass
@@ -298,6 +343,8 @@ class TwinEngine:
         Ra = np.array([self._look(extra, a).R for a, _ in ks])
         Rb = np.array([self._look(extra, b).R for _, b in ks])
         _, _, ident = xtal.pair_flags(Ra, Rb)
+        for c in added:
+            c.perfect = False
         if ident.any():
             if self.P.identity_gate == "reject":
                 return "identity"
@@ -307,17 +354,19 @@ class TwinEngine:
                 cl = self.identity_class(self._look(extra, c.a), self._look(extra, c.b), c)
                 if cl not in ("perfect", "inherited"):
                     return "identity"
+                c.perfect = cl == "perfect"
         if any(c.reg_fail for c in added):
             return "registry"
         if not self._stack_ok(added, extra, removed):
             return "stack"
         return ""
 
-    def _plane_records(self, pid: int, extra: dict | None, removed: set,
-                       added: list[Contact]):
-        """Coherent planes bounding piece ``pid``: (n_out, t, delta_out) with the plane at
-        ``n_out . x = t`` and the mirror layer at ``t + delta_out d111/2`` along n_out."""
-        recs = []
+    def _plane_faces(self, pid: int, extra: dict | None, removed: set,
+                     added: list[Contact]):
+        """Coherent faces of piece ``pid``: (n_out, t, delta_out, polygon) with the plane at
+        ``n_out . x = t``, the mirror layer at ``t + delta_out d111/2`` along n_out and the face polygon in
+        the frame of the piece."""
+        faces = []
         cons = [self.contacts[cid] for cid in self.pc.get(pid, ()) if cid not in removed]
         cons += [c for c in added if pid in (c.a, c.b)]
         for c in cons:
@@ -325,10 +374,16 @@ class TwinEngine:
                 continue
             q = float(np.mean(c.poly @ c.n))
             if c.a == pid:
-                recs.append((c.n, q, c.delta))
+                faces.append((c.n, q, c.delta, c.poly))
             if c.b == pid:
-                recs.append((-c.n, -(q - float(c.n @ c.s)), -c.delta))
-        return recs
+                faces.append((-c.n, -(q - float(c.n @ c.s)), -c.delta, c.poly - c.s))
+        return faces
+
+    def _plane_records(self, pid: int, extra: dict | None, removed: set,
+                       added: list[Contact]):
+        """Coherent planes bounding piece ``pid``: (n_out, t, delta_out) with the plane at
+        ``n_out . x = t`` and the mirror layer at ``t + delta_out d111/2`` along n_out."""
+        return [(n, t, dl) for n, t, dl, _poly in self._plane_faces(pid, extra, removed, added)]
 
     def piece_separations(self, recs) -> list[int]:
         """Mirror-layer separations s of every antiparallel pair of coherent planes."""
@@ -343,14 +398,191 @@ class TwinEngine:
                     out.append(int(round(s)))
         return out
 
+    # -- crystal domains (pieces joined by perfect continuations) ---------
+    def perfect_contacts(self) -> set[int]:
+        """Ids of the contacts between pieces of the SAME orientation whose lattices continue each other
+        exactly (``identity_class == 'perfect'``): the two pieces are one crystal, the contact is no
+        boundary (a periodic box face or a cut that a twin family leaves in a matrix band)."""
+        keys: dict = {}
+        for c in self.contacts.values():
+            keys.setdefault((c.a, c.b), len(keys))
+        if not keys:
+            return set()
+        ks = list(keys)
+        Ra = np.array([self.pieces[a].R for a, _ in ks])
+        Rb = np.array([self.pieces[b].R for _, b in ks])
+        ident = xtal.pair_flags(Ra, Rb)[2]
+        return {cid for cid, c in self.contacts.items()
+                if ident[keys[(c.a, c.b)]]
+                and self.identity_class(self.pieces[c.a], self.pieces[c.b], c) == "perfect"}
+
+    def crystal_domains(self) -> tuple[dict[int, int], dict[int, np.ndarray]]:
+        """Connected components of the pieces under perfect contacts: ``label[pid]`` (the lowest piece id
+        of the domain) and ``off[pid]`` (integer box-vector multiples): a point ``y`` of piece ``pid`` sits
+        at ``y + off[pid] * L`` in the unwrapped frame of its domain.  The frame is a spanning-tree
+        placement: every piece is placed once, adjacent pieces abut, so the placed pieces are a connected
+        part of the domain in the covering space (a periodic band is one slab, not a chain of bands).
+        Without perfect contacts every piece is its own domain with ``off = 0``."""
+        adj: dict[int, list] = {pid: [] for pid in self.pieces}
+        for cid in sorted(self.perfect_contacts()):
+            c = self.contacts[cid]
+            k = np.rint(c.s / self.L).astype(np.int64)         # x_a = y_b + s: b's frame is a's + s
+            adj[c.a].append((c.b, k))
+            adj[c.b].append((c.a, -k))
+        label: dict[int, int] = {}
+        off: dict[int, np.ndarray] = {}
+        for root in sorted(self.pieces):
+            if root in label:
+                continue
+            label[root], off[root] = root, np.zeros(3, dtype=np.int64)
+            queue = [root]
+            for u in queue:
+                for v, k in adj[u]:
+                    if v not in label:
+                        label[v], off[v] = root, off[u] + k
+                        queue.append(v)
+        return label, off
+
+    def domain_extent(self, members: list[int], off: dict[int, np.ndarray], n: np.ndarray) -> float:
+        """Extent (A) along ``n`` of the placed pieces of one crystal domain."""
+        lo = hi = None
+        for pid in members:
+            a, b = self.pieces[pid].extent(n)
+            sh = float(n @ (off[pid] * self.L))
+            lo = a + sh if lo is None else min(lo, a + sh)
+            hi = b + sh if hi is None else max(hi, b + sh)
+        return float(hi - lo)
+
+    def _domain_pair_separations(self, faces, max_gap: float | None = None) -> list[int]:
+        """Mirror-layer separations of the lamellae of ONE crystal domain from its coherent faces
+        ``(n_out, t, delta_out, polygon)`` in the domain frame.
+
+        A face and an antiparallel face bound a lamella only if the lamella is there: the two faces have to
+        overlap, in projection along the plane normal, with positive area (the pieces of a stepped, non-convex
+        domain have faces side by side that are no slab).  Every face is paired with the NEAREST antiparallel
+        face that it overlaps, the partner being searched among the faces of the domain and their box images
+        (the pieces sit in a spanning-tree frame).  Faces of one plane that several pieces carry are one
+        record.  ``max_gap`` (layers) drops partners farther than that: a pair beyond it cannot be a violation
+        of a separation limit, which is all the construction gate asks."""
+        d = self.fcc.d111
+        recs: list = []
+        for n_out, t, dl, poly in faces:
+            for r in recs:
+                if np.abs(n_out - r[0]).max() < 1e-9 and abs(t - r[1]) < 1e-6 and dl == r[2]:
+                    r[3].append(poly)
+                    break
+            else:
+                recs.append([n_out, t, dl, [poly]])
+        if len(recs) < 2:
+            return []
+        N = np.array([r[0] for r in recs])
+        T = np.array([r[1] for r in recs])
+        SH = _DOMAIN_SHIFTS * self.L                                    # (125, 3) box translations
+        NSH = N @ SH.T                                                  # t of record j moved by v: t_j + n_j . v
+        pairs: dict = {}
+        for i, (n1, t1, d1, polys1) in enumerate(recs):
+            cand = []
+            for j in range(len(recs)):
+                if j == i or n1 @ N[j] >= -1 + 1e-9:                    # antiparallel planes only
+                    continue
+                gap = (t1 + T[j] + NSH[j]) / d
+                ok = gap > 1e-6 if max_gap is None else (gap > 1e-6) & (gap <= max_gap)
+                cand.extend((float(gap[k]), j, int(k)) for k in np.nonzero(ok)[0])
+            cand.sort()
+            if not cand:
+                continue
+            B = _plane_basis(n1)
+            P1 = [p @ B.T for p in polys1]
+            for gap, j, k in cand:
+                shift2 = SH[k] @ B.T
+                area = sum(_convex_overlap_area(a, b + shift2)
+                           for a in P1 for b in (p @ B.T for p in recs[j][3]))
+                if area > OVERLAP_MIN_A2:
+                    # one lamella is found from both of its faces, and through every box image of the
+                    # partner that carries the same plane: key = the two planes and their distance
+                    pairs[(min(i, j), max(i, j), round(gap, 6))] = int(round(gap + 0.5 * (d1 + recs[j][2])))
+                    break
+        return [pairs[key] for key in sorted(pairs)]
+
+    def domain_separations(self) -> list[int]:
+        """Mirror-layer separations of the CRYSTAL DOMAINS (not of the pieces): a domain that a box face
+        cuts into several pieces is measured once, between the coherent planes that bound it.  A piece
+        that is its own domain gives exactly :meth:`piece_separations`; a merged domain collects the
+        coherent faces of all its pieces in the domain frame and pairs every face with the nearest
+        antiparallel face that overlaps it in projection (:meth:`_domain_pair_separations`)."""
+        label, off = self.crystal_domains()
+        groups: dict[int, list[int]] = {}
+        for pid in sorted(self.pieces):
+            groups.setdefault(label[pid], []).append(pid)
+        out: list[int] = []
+        for members in groups.values():
+            if len(members) == 1:
+                out.extend(self.piece_separations(self._plane_records(members[0], None, set(), [])))
+                continue
+            faces = []
+            for pid in members:
+                shift = off[pid] * self.L
+                faces.extend((n_out, q + float(n_out @ shift), dl, poly + shift)
+                             for n_out, q, dl, poly in self._plane_faces(pid, None, set(), []))
+            out.extend(self._domain_pair_separations(faces))
+        return out
+
+    def _contact_perfect(self, c: Contact, extra: dict | None = None) -> bool:
+        """``identity_class == 'perfect'`` of a contact (same orientation, lattice-continuous), evaluated once."""
+        if c.perfect is None:
+            pa, pb = self._look(extra, c.a), self._look(extra, c.b)
+            c.perfect = bool(xtal.pair_flags(pa.R[None], pb.R[None])[2][0]
+                             and self.identity_class(pa, pb, c) == "perfect")
+        return c.perfect
+
     def _stack_ok(self, added: list[Contact], extra: dict, removed: list[int]) -> bool:
-        """Mirror-layer separation s >= s_min for every piece touched by a new coherent
-        contact that is bounded by two parallel coherent planes."""
+        """Mirror-layer separation s >= s_min of what the split leaves behind.  (1) every piece touched by a
+        new coherent contact that is bounded by two parallel coherent planes (the piece-level rule); (2) every
+        crystal DOMAIN that the split touches and that holds several pieces, i.e. pieces joined by perfect
+        contacts, measured exactly as the final audit (gate G29) measures it
+        (:meth:`_domain_pair_separations`): a split that leaves a thin crystal slab between two twin planes
+        through a perfect contact (two matrix pieces of one crystal) is refused here, not after the build."""
         touched = sorted({p for c in added if c.coh for p in (c.a, c.b)})
         rem = set(removed)
         for pid in touched:
             recs = self._plane_records(pid, extra, rem, added)
             if any(s < self.P.s_min for s in self.piece_separations(recs)):
+                return False
+        return self._domains_stack_ok(added, extra, rem)
+
+    def _domains_stack_ok(self, added: list[Contact], extra: dict, rem: set) -> bool:
+        """Domain-level separation check of the plan (see :meth:`_stack_ok`).  A domain is a set of pieces
+        joined by perfect contacts; only the domains with a piece at an added contact change, and a piece
+        without a perfect contact is a domain of its own (covered by the piece-level rule)."""
+        def contacts_of(pid):
+            cs = [self.contacts[cid] for cid in self.pc.get(pid, ()) if cid not in rem]
+            return cs + [c for c in added if pid in (c.a, c.b)]
+
+        done: set = set()
+        for root in sorted({p for c in added for p in (c.a, c.b)}):
+            if root in done:
+                continue
+            off = {root: np.zeros(3, dtype=np.int64)}
+            queue = [root]
+            for u in queue:
+                for c in contacts_of(u):
+                    if not self._contact_perfect(c, extra):
+                        continue
+                    k = np.rint(c.s / self.L).astype(np.int64)         # x_a = y_b + s
+                    v, dk = (c.b, k) if c.a == u else (c.a, -k)
+                    if v not in off:
+                        off[v] = off[u] + dk
+                        queue.append(v)
+            done.update(off)
+            if len(off) == 1:
+                continue
+            faces = []
+            for pid, o in off.items():
+                shift = o * self.L
+                faces.extend((n_out, q + float(n_out @ shift), dl, poly + shift)
+                             for n_out, q, dl, poly in self._plane_faces(pid, extra, rem, added))
+            if any(s < self.P.s_min
+                   for s in self._domain_pair_separations(faces, max_gap=self.P.s_min + 1.0)):
                 return False
         return True
 

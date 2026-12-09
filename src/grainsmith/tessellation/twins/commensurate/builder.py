@@ -117,8 +117,9 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
         if layers is None:
             rd = plan.film["random"]
             layers = cplan.draw_layers(rng, rd["n_domains"], rd["total_layers"],
-                                       params.thickness_median, params.thickness_sigma, params.s_min)
-        cplan.film_layers_check(list(layers), params.s_min)
+                                       params.thickness_median, params.thickness_sigma, params.s_min,
+                                       m_min=params.m_min)
+        cplan.film_layers_check(list(layers), params.s_min, params.m_min)
         planes = [int(v) for v in np.cumsum(layers)[:-1]]
         chain = fam.ChainFamily(np.array([0.0, 0.0, 1.0]), float(plan.film["anchor"]), planes, d,
                                 total=int(plan.film["n_layers"]))
@@ -138,6 +139,21 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
         report["film_alternating_sum_mod3"] = cplan.alternating_sum(list(layers)) % 3
     elif cm_cfg.families:
         for i, f in enumerate(cm_cfg.families):
+            where = (f"twins.commensurate.families[{i}] (variant {f.variant}, grain {f.grain}, period "
+                     f"{f.period_layers}, thickness {f.thickness_layers}, offset {f.offset_layers})")
+            # defence for callers that bypass the G1 rules (Rule 40a) -- the config path never gets here
+            if f.thickness_layers % 3 != 0:
+                raise ConfigError(
+                    f"{where}: thickness_layers is not a multiple of 3 (mod-3 rule, Rule 40a). The two "
+                    "domains on the sides of the lamella differ by 2 s d111 along the plane normal, a "
+                    "lattice vector only if 3 | s; any other thickness is rebuilt on the other mirror-layer "
+                    "parity and is NOT the lamella that was requested.")
+            if not fam.thickness_admissible(f.thickness_layers, f.period_layers, params.s_min, params.m_min):
+                raise ConfigError(
+                    f"{where}: the lamella ({f.thickness_layers} layers) or the matrix slab "
+                    f"({f.period_layers - f.thickness_layers if f.period_layers else 'none'} layers) is thinner "
+                    f"than max(s_min, m_min) = {max(params.s_min, params.m_min)} layers (twins.m_min = "
+                    f"{params.m_min}: the minimum domain thickness checked by gate G29; Rule 40a).")
             slab = slabs[f.grain]
             k = fam.VARIANT_NAMES.index(f.variant)
             n = slab.R @ xtal.VARIANTS[k]
@@ -227,5 +243,6 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
     report["lamella_mirror_sep"] = [int(x) for x in res.mirror_sep[res.mirror_sep >= 0]]
     res.report = report
     res.tess = TwinFlatTessellation(parent, res, eng)
+    res.tess.triple_line_length_A = float(np.sum(tl["length"]))
     res.commensurate_plan = plan
     return res

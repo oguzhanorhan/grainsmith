@@ -60,4 +60,9 @@ def build_exact(parent, quats: np.ndarray, params: TwinParams,
     report["lamella_mirror_sep"] = [int(x) for x in res.mirror_sep[res.mirror_sep >= 0]]
     res.report = report
     res.tess = TwinFlatTessellation(parent, res, eng)
+    if tl["by_domain"]:
+        # pieces joined by perfect contacts are one crystal: the cell-face edges of the pieces see ghost lines
+        # (and cut a line differently in each piece), so the statistics read the physical length of the
+        # crystal-domain lines.  Without perfect contacts the piece-level cell faces are exact: stays None.
+        res.tess.triple_line_length_A = float(np.sum(tl["length"]))
     return res

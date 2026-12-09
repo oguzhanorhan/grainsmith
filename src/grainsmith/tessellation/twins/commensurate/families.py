@@ -185,11 +185,15 @@ def apply_family(eng: TwinEngine, pids, fam, family_id: int) -> list[int]:
             cuts.append(cut)
             qs_ok.append(q)
             rest = pf
-        if not qs_ok:
-            continue
         geoms.append(rest)
         bounds = [lo] + qs_ok + [hi]
         specs = fam.specs(X, n, bounds)
+        # A piece that no plane cuts (a small corner fragment left by an earlier family) can still lie
+        # wholly inside a TWIN band of this family: it then takes the band's (R, c) lattice.  Left in the
+        # matrix lattice it would meet the band through an incoherent facet (YY-3).  Wholly inside a
+        # matrix band it is unchanged.
+        if not qs_ok and specs[0][3] == "near":
+            continue
         pcs = []
         d = eng.fcc.d111
         for i, (faces, (R, c, g, role)) in enumerate(zip(geoms, specs, strict=True)):
@@ -282,10 +286,9 @@ def audit(eng: TwinEngine) -> dict:
     # lie on either side of its cut (both give a perfect twin), so the TRUE separation is read
     # from the contacts, not from the cut spacing: e.g. a stack whose alternating thickness sum
     # is 1 (mod 3) closes periodically only with a separation shifted by one layer at the wrap.
-    nbad = 0
-    for pid in eng.pieces:
-        recs = eng._plane_records(pid, None, set(), [])
-        nbad += sum(1 for s in eng.piece_separations(recs) if s < eng.P.s_min)
+    # The separation is a property of a CRYSTAL DOMAIN: pieces joined by perfect contacts (a periodic box face)
+    # are one crystal, so a lamella that a box face cuts is measured between its bounding planes (YO-7).
+    nbad = sum(1 for s in eng.domain_separations() if s < eng.P.s_min)
     if nbad:
         bad["stack_below_smin"] = float(nbad)
     return dict(ok=not bad, bad=bad, coherent_area=coh)
@@ -357,9 +360,20 @@ def period_options(P_image, s_min: int, m_min: int) -> list[int]:
     return [q for q in range(pmin, P_image + 1) if P_image % q == 0]
 
 
+def thickness_admissible(h: int, P: int, s_min: int, m_min: int) -> bool:
+    """True iff a lamella of ``h`` layers in a family of period ``P`` has both its twin slab (``h``) and
+    its matrix slab (``P - h``; none for ``P = 0``) at least ``max(s_min, m_min)`` layers thick: ``s_min``
+    is the stacking-fault rule, ``m_min`` the creation thickness that gate G29 reads
+    (:meth:`PeriodicFamily.min_layers`)."""
+    lo = max(int(s_min), int(m_min))
+    return h >= lo and (P == 0 or P - h >= lo)
+
+
 def thickness_options(P: int, s_min: int, m_min: int, unbounded: int = 40) -> list[int]:
     """Lamella thicknesses ``h`` (mirror-layer separation): multiples of 3 with
-    ``h >= s_min`` and (for ``P > 0``) ``P - h >= s_min``."""
+    ``h >= max(s_min, m_min)`` and (for ``P > 0``) ``P - h >= max(s_min, m_min)`` (``s_min``: stacking
+    fault, not a twin; ``m_min``: the creation thickness gate G29 reads; same floor as
+    :func:`thickness_admissible`)."""
     lo = max(3, s_min, m_min)
     hi = (unbounded if P == 0 else P - max(s_min, m_min))
     return [h for h in range(lo, hi + 1) if h % 3 == 0]
@@ -426,8 +440,9 @@ def grow_random_families(eng: TwinEngine, vecs, generation: int, rng: np.random.
                             period_layers=Pp, thickness_layers=h, offset_layers=plo,
                             normal=[float(x) for x in n]))
         else:
-            for kk in a["bad"]:
-                bump(kk)
+            # ONE rejection per trial: a proposal that violates several rules is filed under the joined
+            # names, so sum(rej.values()) is the number of rejected proposals (never > trials).
+            bump("+".join(sorted(a["bad"])))
             _restore(eng, snap)
     return acc, rej
 

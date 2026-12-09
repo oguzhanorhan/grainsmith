@@ -83,7 +83,10 @@ def stacking_periodic(layers) -> bool:
     return alternating_sum(layers) % 3 == 0
 
 
-def film_layers_check(layers, s_min: int) -> None:
+def film_layers_check(layers, s_min: int, m_min: int | None = None) -> None:
+    """Refuse a film stack the construction cannot realise.  Every domain is at least ``s_min`` layers
+    (Rule 38a) and, when ``m_min`` is given and larger, at least ``m_min`` layers (the gate G29 refuses a
+    smaller domain at creation; refusing it here keeps the failure at G1)."""
     if len(layers) < 1:
         raise ConfigError("twins.commensurate.layers must contain at least one domain thickness.")
     for i, t in enumerate(layers):
@@ -92,6 +95,21 @@ def film_layers_check(layers, s_min: int) -> None:
                 f"twins.commensurate.layers[{i}] = {t!r}: every domain thickness (twin-plane "
                 f"separation, in {{111}} layers) must be an integer >= s_min = {s_min} "
                 "(s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin; Rule 38a).")
+    if m_min is not None and len(layers) > 1:
+        # G29 reads the PERIOD-AWARE domain thickness: with an odd number of domains the first and the last
+        # one are one crystal through the periodic boundary (cf. ChainFamily.min_layers)
+        dom = list(layers)
+        if len(dom) % 2 == 1:
+            dom = [dom[0] + dom[-1]] + dom[1:-1]
+        j = min(range(len(dom)), key=dom.__getitem__)
+        if dom[j] < m_min:
+            what = (f"the first and last domains (one crystal through the periodic boundary) are together "
+                    f"{dom[j]} layers thick" if len(layers) % 2 == 1 and j == 0
+                    else f"domain {j + 1} is {dom[j]} layers thick")
+            raise ConfigError(
+                f"twins.commensurate.layers = {list(layers)}: {what}, below twins.m_min = {m_min} (the "
+                "minimum domain thickness of the construction, gate G29). Raise the thickness or lower "
+                "twins.m_min (Rule 38a).")
     if not stacking_periodic(layers):
         asum = alternating_sum(layers)
         raise ConfigError(
@@ -104,30 +122,65 @@ def film_layers_check(layers, s_min: int) -> None:
             "is divisible by 3, e.g. [6, 6, 6], [4, 5, 4] or [3, 9, 3].")
 
 
+def random_film_feasible(n_domains: int, total: int, s_min: int, m_min: int | None = None) -> tuple[bool, str]:
+    """Can ANY stack of ``n_domains`` domains and ``total`` layers be drawn by :func:`draw_layers`?
+    ``(ok, reason)``: ``reason`` says which necessary condition fails (empty if ``ok``).
+
+    A drawn stack has every domain >= ``floor = max(s_min, m_min)`` layers and satisfies the mod-3 rule
+    (:func:`stacking_periodic`), so (proved; checked against an exhaustive search in the tests):
+
+    * ``n_domains = 1``: the stack is the one domain ``[total]``: ``total >= s_min`` and ``3 | total``;
+    * ``n_domains >= 2``: ``total >= n_domains * floor``, and with ``R = total - n_domains * floor`` free layers
+      the even-numbered domains (``n_domains // 2`` of them) have to sum to ``E = -total (mod 3)`` (from
+      ``sum(odd) - sum(even) = total - 2 E = 0 (mod 3)``); ``E = (n_domains // 2) floor + x`` with ``0 <= x <= R``
+      free, so the stack exists iff ``(-total - (n_domains // 2) floor) mod 3 <= R``."""
+    n, total = int(n_domains), int(total)
+    floor = int(s_min) if m_min is None else max(int(s_min), int(m_min))
+    if n < 1:
+        return False, "n_domains must be >= 1"
+    if n == 1:
+        if total < s_min:
+            return False, f"a single domain of {total} layers is thinner than s_min = {s_min}"
+        if total % 3:
+            return False, (f"a single domain of {total} layers (no twin plane) is periodic along z only if its "
+                           f"thickness is a multiple of 3 (mod-3 stacking rule; residue {total % 3})")
+        return True, ""
+    if total < n * floor:
+        return False, (f"{n} domains of at least max(s_min, m_min) = {floor} layers need total_layers >= "
+                       f"{n * floor}, got {total}")
+    r = (-total - (n // 2) * floor) % 3
+    if r > total - n * floor:
+        return False, (f"no stack of {n} domains of >= {floor} layers and total {total} layers satisfies the "
+                       "mod-3 stacking rule (sum(odd) - sum(even) = 0 mod 3)")
+    return True, ""
+
+
 def draw_layers(rng: np.random.Generator, n_domains: int, total: int, median: float,
-                sigma: float, s_min: int, max_tries: int = 100000) -> list[int]:
+                sigma: float, s_min: int, max_tries: int = 100000, m_min: int | None = None) -> list[int]:
     """Seeded random stack of ``n_domains`` domains with total thickness ``total`` layers.
 
-    ``n_domains - 1`` thicknesses follow the H+ law ``max(s_min, round(median exp(sigma Z)))``
-    (``Z ~ N(0,1)``, drawn from the ``twins`` stream); the last domain takes the remainder.  A
-    draw is accepted iff the remainder is ``>= s_min`` and the stack satisfies the mod-3
-    rule; otherwise it is redrawn (rejection sampling, bounded by ``max_tries``)."""
+    ``n_domains - 1`` thicknesses follow the H+ law ``max(floor, round(median exp(sigma Z)))``
+    (``Z ~ N(0,1)``, drawn from the ``twins`` stream; ``floor = max(s_min, m_min)``); the last domain
+    takes the remainder.  A draw is accepted iff the remainder is ``>= floor`` and the stack satisfies the
+    mod-3 rule; otherwise it is redrawn (rejection sampling, bounded by ``max_tries``).  With
+    ``m_min <= s_min`` (the default) the stream is the one of the ``s_min``-only rule."""
+    floor = s_min if m_min is None else max(s_min, int(m_min))
     if n_domains == 1:
         lay = [int(total)]
-        film_layers_check(lay, s_min)
+        film_layers_check(lay, s_min, m_min)
         return lay
     for _ in range(max_tries):
         z = rng.standard_normal(n_domains - 1)
-        t = [max(s_min, int(round(median * math.exp(sigma * float(zz))))) for zz in z]
+        t = [max(floor, int(round(median * math.exp(sigma * float(zz))))) for zz in z]
         last = total - sum(t)
-        if last < s_min:
+        if last < floor:
             continue
         lay = t + [int(last)]
         if stacking_periodic(lay):
             return lay
     raise ConfigError(
         f"twins.commensurate: no stack of {n_domains} domains with total {total} layers, median "
-        f"{median:g} layers and sigma {sigma:g} satisfying s >= {s_min} and the mod-3 stacking rule "
+        f"{median:g} layers and sigma {sigma:g} satisfying s >= {floor} and the mod-3 stacking rule "
         f"was found in {max_tries} draws; increase total_layers or lower n_domains / median_layers.")
 
 
@@ -143,14 +196,14 @@ def _orientation_info(slabs: list[SlabSpec], axes: str) -> list[dict]:
     return out
 
 
-def plan_film(cfg, a: float, s_min: int) -> CommensuratePlan:
+def plan_film(cfg, a: float, s_min: int, m_min: int | None = None) -> CommensuratePlan:
     d = a / math.sqrt(3.0)
     if cfg.lateral_cells is None or len(cfg.lateral_cells) != 2:
         raise ConfigError("twins.commensurate (film): 'lateral_cells: [nx, ny]' is required (Rule 36b).")
     nx, ny = (int(v) for v in cfg.lateral_cells)
     if cfg.layers is not None:
         layers = [int(t) for t in cfg.layers]
-        film_layers_check(layers, s_min)
+        film_layers_check(layers, s_min, m_min)
         total, film = sum(layers), dict(layers=layers, random=None)
     else:
         if cfg.n_domains is None or cfg.total_layers is None:
@@ -158,6 +211,15 @@ def plan_film(cfg, a: float, s_min: int) -> CommensuratePlan:
                 "twins.commensurate (film): give either 'layers: [t_1, ..., t_J]' or the random "
                 "stack 'n_domains' + 'total_layers' (+ twins.thickness for the thickness law) (Rule 36b).")
         total = int(cfg.total_layers)
+        ok, why = random_film_feasible(int(cfg.n_domains), total, s_min, m_min)
+        if not ok:
+            near = [t for t in range(max(total - 6, 1), total + 13)
+                    if t != total and random_film_feasible(int(cfg.n_domains), t, s_min, m_min)[0]]
+            raise ConfigError(
+                f"twins.commensurate (film): the random stack n_domains = {int(cfg.n_domains)}, total_layers = "
+                f"{total} cannot be drawn: {why}. Change total_layers"
+                + (f" (e.g. {near[:3]})" if near else "")
+                + ", lower n_domains, or lower twins.m_min / twins.s_min (Rules 38a/38b).")
         film = dict(layers=None, random=dict(n_domains=int(cfg.n_domains), total_layers=total))
     L = np.array([nx * a / math.sqrt(2.0), ny * a * math.sqrt(6.0) / 2.0, total * d])
     Rf = np.array([np.array(v, float) / np.linalg.norm(v) for v in ((1, -1, 0), (1, 1, -2), (1, 1, 1))])
@@ -269,12 +331,15 @@ def plan_bicrystal(cfg, a: float, s_min: int) -> CommensuratePlan:
     return plan
 
 
-def make_plan(cfg, a: float, s_min: int) -> CommensuratePlan:
-    """Plan of ``twins.commensurate`` (kind-specific; raises ConfigError on infeasible input)."""
+def make_plan(cfg, a: float, s_min: int, m_min: int | None = None) -> CommensuratePlan:
+    """Plan of ``twins.commensurate`` (kind-specific; raises ConfigError on infeasible input).
+
+    ``m_min`` (``twins.m_min``) is optional: when given, a film stack with a domain thinner than
+    ``m_min`` is refused here (G1) instead of at the hard gate G29 after the build."""
     if cfg.kind == "single_crystal":
         plan = plan_single_crystal(cfg, a, s_min)
     elif cfg.kind == "film":
-        plan = plan_film(cfg, a, s_min)
+        plan = plan_film(cfg, a, s_min, m_min)
     elif cfg.kind == "bicrystal":
         plan = plan_bicrystal(cfg, a, s_min)
     else:  # pragma: no cover - schema restricts kind

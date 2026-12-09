@@ -262,7 +262,12 @@ def _thin_and_junction_lines(r: dict, twins_cfg) -> list[str]:
         "## Triple lines",
         "",
         f"{r['junction_n_lines']:.0f} lines: J0 = {r['junction_J0']:.0f}, J1 = {r['junction_J1']:.0f}, "
-        f"J2 = {r['junction_J2']:.0f}, J3 = {r['junction_J3']:.0f} (Brandon-special boundaries "
+        f"J2 = {r['junction_J2']:.0f}, J3 = {r['junction_J3']:.0f}"
+        # junction_stats bins triple lines only; the lines where >= 4 grains meet are counted in
+        # junction_n_lines and reported as junction_n_multi (key present only when > 0)
+        + (f" (+ {r['junction_n_multi']:.0f} line(s) where >= 4 grains meet, not binned)"
+           if r.get("junction_n_multi") else "")
+        + f" (Brandon-special boundaries "
         f"per line, Sigma <= 29); CSL product rule: strict {r['junction_strict_violating']:.0f} of "
         f"{r['junction_strict_testable']:.0f} testable lines violate, Brandon "
         f"{r['junction_brandon_violating']:.0f} of {r['junction_brandon_testable']:.0f}.",
