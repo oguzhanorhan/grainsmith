@@ -401,9 +401,9 @@ a misspelt key is an error, not a silent no-op. Beyond single-field validation,
 <code>config/resolve.py</code> applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. <em>exactly one of
 <code>crystal</code> or <code>phases</code></em>; <em><code>vacuum</code> needs a non-periodic axis</em>; <em><code>csl</code> requires a
 cubic point group</em>; SDOT feasibility — smallest target volume above the
-floor). **<strong>Rule 30 (<code>crystal.phase_kind</code>, P1-cell guard; sub-rules 30a–30g for amorphous phases)</strong> applies to
-every crystal block (<code>crystal</code> and each <code>phases[].crystal</code>). <em>Rule 30:</em> a cell whose
-<strong>spglib-detected</strong> space group is P1 (not the CIF header's group — a P1-header export such as
+floor). <strong><em>*Rule 30 (<code>crystal.phase_kind</code>, P1-cell guard; sub-rules 30a–30g for amorphous phases)</em><em> applies to
+every crystal block (<code>crystal</code> and each <code>phases[].crystal</code>). </em>Rule 30:* a cell whose
+</strong>spglib-detected<strong> space group is P1 (not the CIF header's group — a P1-header export such as
 the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
 <code>AMORPHOUS_P1_ATOMS_MIN</code> = 64 atoms (<code>constants.py</code>, with its rationale) is refused unless
 <code>phase_kind: amorphous</code> (a glass) or <code>phase_kind: crystalline</code> (a genuine low-symmetry P1
@@ -424,19 +424,19 @@ site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 median thickness should (warning); 35 <code>f9_target</code> needs <code>p_multi &gt; 0</code> and
 <code>max_generation ≥ 2</code>, <code>f3 + f9 ≤ 1</code>, and a warning if <code>f3_target</code> exceeds the estimated
 capacity.
-<code>twins.mode: commensurate</code> is checked by Rules 31, 32a–c, 33 and 36–40: <strong>36</strong> applicability
+<code>twins.mode: commensurate</code> is checked by Rules 31, 32a–c, 33 and 36–40: </strong>36<strong> applicability
 (36a block ⇔ mode, 36b only the keys of the chosen <code>kind</code>, 36c the stochastic H+ controls
 <code>f3_target</code>/<code>f9_target</code>/<code>p_multi</code>/<code>max_generation</code>/<code>tolerance</code>/<code>twinned_fraction</code>/<code>wedge_rule</code>/… must be unset,
 <code>twins.thickness</code> only for a random film stack, 36d <code>orientation</code>, <code>grains</code> (except the optional
 <code>number</code>), <code>boundaries</code> (except <code>overlap_removal</code>) are derived and must be at their defaults, 36e
-<code>identity_gate: lattice_inherit</code>); <strong>37</strong> derived box (37a a given <code>box.lengths</code> / <code>grains.number</code> must equal
-the derived value, so <code>resolved_config.yaml</code> re-loads; 37b every box length ≥ 3 d_nn); <strong>38</strong> film stacking
-(38a every separation integer ≥ <code>s_min</code>, 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); <strong>39</strong> bicrystal (39a plane /
-Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); <strong>40</strong> periodic twin families (40a
+<code>identity_gate: lattice_inherit</code>); </strong>37<strong> derived box (37a a given <code>box.lengths</code> / <code>grains.number</code> must equal
+the derived value, so <code>resolved_config.yaml</code> re-loads; 37b every box length ≥ 3 d_nn); </strong>38<strong> film stacking
+(38a every separation integer ≥ <code>s_min</code>, 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); </strong>39<strong> bicrystal (39a plane /
+Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); </strong>40<strong> periodic twin families (40a
 period divides the image period, thickness a multiple of 3, <code>s_min</code>, offset range; 40b <code>families</code> and
 <code>random_families</code> are exclusive and do not apply to films).
-<strong>Trips when.</strong> Unknown key, wrong type, out-of-range value, or a violated
-cross-field rule. <strong>What to do.</strong> Read the message — it names the field/rule and
+</strong>Trips when.<strong> Unknown key, wrong type, out-of-range value, or a violated
+cross-field rule. </strong>What to do.** Read the message — it names the field/rule and
 the offending value. Cross-reference <code>docs/config_reference.md</code> for the field's
 type, default and constraints.</p>
 <h2 id="g2--space-group-round-trip-hard">G2 — Space-group round-trip (hard)</h2>
