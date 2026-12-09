@@ -64,6 +64,21 @@ SHIFTS = np.array([(a, b, c) for a in (0, -1, 1) for b in (0, -1, 1) for c in (0
                   dtype=np.float64)                  # t = 0 first
 
 
+def reach_shifts(reach) -> np.ndarray:
+    """Periodic image shifts ``(S, 3)`` with ``|s_ax| <= reach[ax]``: first the 27 of
+    :data:`SHIFTS` in their fixed order (so a search that ends inside the first shell is
+    bit-identical to the plain 27-shift loop), then the farther images shell by shell (max-norm,
+    then lexicographic).  ``reach == (1, 1, 1)`` returns :data:`SHIFTS` itself."""
+    reach = np.maximum(np.asarray(reach, dtype=np.int64), 1)
+    if (reach == 1).all():
+        return SHIFTS
+    axes = [np.arange(-r, r + 1) for r in reach]
+    grid = np.array(np.meshgrid(*axes, indexing="ij")).reshape(3, -1).T
+    far = grid[np.abs(grid).max(axis=1) > 1]
+    order = np.lexsort((far[:, 2], far[:, 1], far[:, 0], np.abs(far).max(axis=1)))
+    return np.vstack([SHIFTS, far[order].astype(np.float64)])
+
+
 def _chunked(fn, X, chunk=150000):
     X = np.asarray(X)
     if len(X) <= chunk:
@@ -72,7 +87,12 @@ def _chunked(fn, X, chunk=150000):
 
 
 def owns_c(tess, X, i):
-    return _chunked(lambda Y: tess.owns(Y, i), X)
+    """Image-exact ownership of TRD *i* at unwrapped points: ``owns_home_frame`` when the
+    backend has one (``perturbed_distance``: G5 repair answers per WRAPPED voxel, so raw
+    ``owns`` is True for every periodic image of a repaired voxel), plain ``owns`` otherwise
+    (same dispatch as ``TwinSampledTessellation._parent_owns``)."""
+    fn = getattr(tess, "owns_home_frame", None) or tess.owns
+    return _chunked(lambda Y: fn(Y, i), X)
 
 
 def margin_c(tess, X, i):
@@ -862,6 +882,7 @@ class TwinSampledTessellation(Tessellation):
         self._adj = [(int(a), int(b)) for a, b in self._adj]
         self._voxel = None
         self._voxel_is_explicit = False
+        self._shift_cache: dict[int, np.ndarray] = {}
         self.twin_result = result
         self.memory_limit_bytes = parent.memory_limit_bytes
         self.memory_limit_source = parent.memory_limit_source
@@ -897,6 +918,25 @@ class TwinSampledTessellation(Tessellation):
         fn = getattr(self._parent, "owns_home_frame", None)
         return fn(X, t) if fn is not None else self._parent.owns(X, t)
 
+    def _image_shifts(self, t: int) -> np.ndarray:
+        """Periodic image shifts ``(S, 3)`` that can contain the home cell of TRD *t*: every
+        integer ``s`` with ``|s_ax| <= ceil(R_t / L_ax)`` (at least the 27 of :data:`SHIFTS`),
+        ``R_t = parent.bounding_radius(t)``.
+
+        A wrapped point ``W`` lies in ``[0, L)`` and the seed of *t* too, so the image ``W + s L``
+        of ``W`` that the TRD owns satisfies ``|W + s L - seed| <= R_t`` (the home cell lies in the
+        bounding sphere of its seed), i.e. ``|s_ax| L_ax < L_ax + R_t``.  A parent whose cells stay
+        within one box length of their seeds (flat, power, weighted, perturbed, warp in practice)
+        needs exactly the 27 images this module always used; a high-aspect-ratio
+        :class:`AnisotropicTessellation` (cells several box lengths long) needs the farther shells,
+        which are only visited for a row that the first 27 did not resolve."""
+        sh = self._shift_cache.get(t)
+        if sh is None:
+            reach = np.ceil(float(self._parent.bounding_radius(t)) / self._L - 1e-12)
+            sh = reach_shifts(reach)
+            self._shift_cache[t] = sh
+        return sh
+
     def grain_of(self, X):
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         W = X.copy()
@@ -911,7 +951,7 @@ class TwinSampledTessellation(Tessellation):
             if len(pieces) == 1:
                 continue
             todo = sel
-            for s in SHIFTS:
+            for s in self._image_shifts(int(t)):
                 if not len(todo):
                     break
                 Y = W[todo] + s * self._L
@@ -924,14 +964,75 @@ class TwinSampledTessellation(Tessellation):
                 todo = todo[~inside]
         return out
 
+    def _home_image(self, X, t):
+        """``(Y, found)``: for every row the periodic image ``Y = X + s L`` in which the cut planes of
+        TRD *t* are to be evaluated, and whether that image lies in the TRD's home cell.
+
+        The cut-plane half-spaces of a piece are defined in the TRD's home frame, so any
+        distance to them needs the point in that frame.
+
+        * a point the TRD already owns (every atom of the fill/overlap stages, which are in the
+          unwrapped home frame) is returned unchanged, ``found`` True;
+        * a wrapped point whose torus cell belongs to *t* is searched over the images of
+          :meth:`_image_shifts` (a provable reach, exactly like :meth:`grain_of`), ``found`` True;
+        * a point outside the TRD in every image (``found`` False) is taken to the minimum image about
+          the TRD's seed, so that the half-space terms of :meth:`margin` are still those of the home
+          frame next to the cell and the margin does not jump where the point crosses the TRD
+          boundary.  That image is the one adjacent to the cell whenever the cell stays within half
+          a box length of its seed (the compact cells of the flat / power / weighted / perturbed /
+          warp parents: measured continuous at every boundary crossing tried); a cell that reaches
+          farther (high-aspect-ratio anisotropic parents) can have another image of the cell nearer
+          to such a point, which only affects the VALUE next to the boundary -- the sign never
+          depends on the image (outside the TRD the parent margin is negative)."""
+        owned = self._parent_owns(X, t)
+        if owned.all():
+            return X, owned
+        Y = X.copy()
+        found = owned.copy()
+        todo = np.nonzero(~owned)[0]
+        W = X[todo] % self._L
+        W[W >= self._L] = 0.0
+        inside = self._parent.grain_of(W) == t
+        res, Wr = todo[inside], W[inside]
+        for s in self._image_shifts(t):
+            if not len(res):
+                break
+            Ys = Wr + s * self._L
+            ok = self._parent_owns(Ys, t)
+            Y[res[ok]] = Ys[ok]
+            found[res[ok]] = True
+            res, Wr = res[~ok], Wr[~ok]
+        out = np.nonzero(~found)[0]
+        if len(out):
+            seed = self._parent.seeds[t]
+            Y[out] = X[out] - np.round((X[out] - seed) / self._L) * self._L
+        return Y, found
+
     def margin(self, X, i):
-        """Lower bound of the signed distance to the piece boundary: min(parent margin,
-        distance to each cut plane of the piece) -- exact for a point whose nearest
-        boundary point lies on the minimising surface, never an over-estimate."""
+        """Signed distance estimate to the piece boundary: ``min(parent margin, slack of each
+        cut-plane half-space)``, positive inside, <= 0 outside.
+
+        The cut planes live in the TRD's home frame, so the point is first taken to its home image
+        (:meth:`_home_image`): wrapped and unwrapped queries of the same torus point agree, and a
+        point already in the home frame (every atom during fill/overlap) is evaluated exactly as
+        given.  A point outside the TRD in every image is evaluated in the minimum image about the
+        TRD's seed, with the SAME ``min`` over the plane slacks: the function is therefore continuous
+        where a point crosses the TRD boundary (dropping the plane terms outside the TRD made the
+        margin of a piece jump by the plane distance, tens of A, and corrupted the level-set
+        curvature and ``gb_mesh`` of every boundary next to a twin lamella).
+
+        The plane terms are exact Euclidean distances to the infinite planes, so inside a
+        piece the result is a lower bound of the distance to the piece boundary *whenever the
+        parent's margin is one* (exact for Voronoi/power parents; for curved parents it is the
+        parent's own, not certified, margin -- cf. ``gb_shell_lower_bound``).  What always
+        holds is the sign: ``margin >= 0`` inside the piece and ``<= 0`` outside (outside the TRD
+        the parent margin is negative whatever image the planes are read in)."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
-        m = self._parent.margin(X, int(self._trd[i]))
+        t = int(self._trd[i])
+        Y, _found = self._home_image(X, t)
+        m = self._parent.margin(Y, t)
         for nv, off, _strict in self._hs[i]:
-            m = np.minimum(m, off - X @ nv)
+            m = np.minimum(m, off - Y @ nv)
         return m
 
     def adjacency(self):

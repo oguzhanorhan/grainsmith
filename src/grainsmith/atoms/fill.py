@@ -252,6 +252,7 @@ def fill_grain(
         Enumerate lattice translations T in ∏ [-n_max, n_max] (chunked §13)
         For each basis atom f: X_lab = R(q_i) @ A @ (T + f) + c_i
         Keep if tess.owns(X_lab, grain_id)            # compact home cell
+                (``owns_home_frame`` when the tessellation has one)
                 and box-clipped on non-periodic axes.
         Species: fixed per site, or sampled from the site occupancy dict
         (vectorized, one rng draw batch per basis site, deterministic order).
@@ -316,6 +317,14 @@ def fill_grain(
     all_pos: list[np.ndarray] = []
     all_site: list[np.ndarray] = []
 
+    # Image-exact ownership where the backend offers it: a perturbed_distance
+    # tessellation with G5-repaired voxels answers ``owns`` per WRAPPED voxel
+    # (every periodic image of a repaired voxel is "owned"), which would place the
+    # same torus site once per image inside the grain's lattice range;
+    # ``owns_home_frame`` keeps only the voxel's home image.  Every other backend is
+    # image-exact already and is queried through ``owns`` (duck-typed stubs too).
+    owns_fn = getattr(tess, "owns_home_frame", None) or tess.owns
+
     # Process in chunks to bound memory (§13: ≤ FILL_CHUNK candidate rows)
     chunk_t = max(1, FILL_CHUNK // max(n_basis, 1))
     site_pattern = np.arange(n_basis, dtype=np.int64)
@@ -328,7 +337,7 @@ def fill_grain(
         X_cryst = (A @ F_flat.T).T
         X_lab = (R_rot @ X_cryst.T).T + c_i                    # unwrapped
 
-        keep = tess.owns(X_lab, grain_id)
+        keep = owns_fn(X_lab, grain_id)
         for ax in range(3):
             if not periodic[ax]:
                 keep &= (X_lab[:, ax] >= 0.0) & (X_lab[:, ax] <= L[ax])

@@ -836,6 +836,18 @@ def box_count_dimension(mask: np.ndarray, eps_min_px: int = 3,
 # ---------------------------------------------------------------------------
 
 
+def _no_candidate_error(n_missing: int, n_rows: int) -> TessellationError:
+    """The error every query path raises for a row without any candidate seed: for a finite point the
+    nearest replica is always inside its own search radius, so such a row means non-finite
+    coordinates.  NumPy (:meth:`PerturbedDistanceTessellation._segment_argmin`) and numba
+    (``grain_of`` / ``owns`` after the kernel's batch) paths share it, so a degenerate row can
+    never be answered by one path (a silent ``False`` / ``-1`` / ``inf``) and refused by the other."""
+    return TessellationError(
+        f"perturbed_distance: {n_missing} of {n_rows} query point(s) have no candidate seed "
+        "within the search radius (non-finite coordinates?)."
+    )
+
+
 class PerturbedDistanceTessellation(Tessellation):
     """Level-set / perturbed-distance tessellation (§6.6 extension, M6).
 
@@ -1169,12 +1181,7 @@ class PerturbedDistanceTessellation(Tessellation):
         h = self._override_h
         shape = self._override_shape
         assert h is not None and shape is not None
-        Xw = np.array(X, dtype=np.float64, copy=True)
-        for ax in range(3):
-            if self._periodic[ax]:
-                Xw[:, ax] = np.mod(Xw[:, ax], self._L[ax])
-            else:
-                Xw[:, ax] = np.clip(Xw[:, ax], 0.0, self._L[ax])
+        Xw = self._fold_periodic(X)[1]
         vidx = [
             np.clip(np.floor(Xw[:, ax] / h[ax]).astype(np.int64), 0, shape[ax] - 1)
             for ax in range(3)
@@ -1193,6 +1200,63 @@ class PerturbedDistanceTessellation(Tessellation):
     # ------------------------------------------------------------------
     # Candidate-restricted core (shared by grain_of / owns / margin)
     # ------------------------------------------------------------------
+
+    def _wrap_periodic(self, X: np.ndarray) -> np.ndarray:
+        """Fold the PERIODIC axes of *X* into ``[0, L)`` before any replica-tree
+        query (free axes are left alone).
+
+        ``grain_of`` / ``margin`` are functions on the torus: the field η is
+        periodic and the distances are minimum-image.  The candidate search,
+        however, queries the 27-replica ``cKDTree`` — whose seeds only cover
+        ``[-L, 2L)`` — with a radius derived from a minimum-image distance, so an
+        UNWRAPPED point (e.g. the ``p0 + t·u`` samples of ``crofton_sv``) found no
+        candidate at all and the row came back uninitialised.  Wrapping first makes
+        the answer image-invariant.  Points already inside ``[0, L)`` on every
+        periodic axis are returned untouched (same array, bit-identical result).
+        ``x >= L`` after the modulo (``-1e-17 % L`` rounds up to ``L``) maps to 0,
+        exactly as :meth:`_home_tree_query` does."""
+        L = self._L
+        out: np.ndarray | None = None
+        for ax in range(3):
+            if not self._periodic[ax]:
+                continue
+            col = X[:, ax]
+            bad = (col < 0.0) | (col >= L[ax])
+            if not bad.any():
+                continue
+            if out is None:
+                out = np.array(X, dtype=np.float64, copy=True)
+            w = np.mod(col[bad], L[ax])
+            w[w >= L[ax]] = 0.0
+            out[bad, ax] = w
+        return X if out is None else out
+
+    def _fold_periodic(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """``(q, r)`` for the G5 repair-table lookups: the periodic image index ``q`` and the
+        coordinate ``r`` inside the box, per axis.
+
+        Periodic axes: ``r`` in ``[0, L)`` and ``X = r + q L``.  ``np.divmod`` (like ``np.mod``)
+        returns ``r == L`` for a tiny negative coordinate (``-1e-17 % 50 == 50.0``); that value is
+        the NEXT image's 0, so it maps to ``r = 0`` with ``q += 1`` -- the convention of
+        :meth:`_wrap_periodic` (``x >= L -> 0``) and :meth:`_home_tree_query`, so that the analytic
+        search and the repair-table voxel are read at the same wrapped point.  Without it the table
+        was read in the TOP voxel (``floor(L/h)`` clipped) while the analytic value was evaluated at
+        0: the periodic images of one torus point disagreed about the voxel and about ``q``,
+        ``grain_of`` lost its image invariance and the home-frame ownership of such a point had no
+        owning image at all (a zero-cover hole).
+        Free axes: no image (``q = 0``), ``r = clip(X, 0, L)`` -- the voxel a point outside
+        ``[0, L]`` is attributed to (as :meth:`_apply_override_owns` always did).
+        In-range points give ``r == X`` bit for bit."""
+        L = self._L
+        q, r = np.divmod(X, L)
+        over = r >= L
+        r[over] = 0.0
+        q[over] += 1.0
+        for ax in range(3):
+            if not self._periodic[ax]:
+                r[:, ax] = np.clip(X[:, ax], 0.0, L[ax])
+                q[:, ax] = 0.0
+        return q, r
 
     def _candidates_home(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Candidate (row, grain_id, perturbed_value) arrays restricted to
@@ -1221,7 +1285,7 @@ class PerturbedDistanceTessellation(Tessellation):
                         diff[..., ax] -= np.round(diff[..., ax] / L[ax]) * L[ax]
                 d1 = np.min(np.linalg.norm(diff, axis=2), axis=1)
             radius = d1 + search_pad
-            cand = self._tree.query_ball_point(Xc, r=radius)
+            cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
             lens = np.fromiter((len(c) for c in cand), dtype=np.int64, count=len(Xc))
             row = np.repeat(np.arange(start, start + len(Xc)), lens)
             col = np.concatenate(cand).astype(np.int64) if len(row) else np.empty(0, dtype=np.int64)
@@ -1255,7 +1319,9 @@ class PerturbedDistanceTessellation(Tessellation):
     def _offsets_and_col(cand: list) -> tuple[np.ndarray, np.ndarray]:
         """CSR-style ``(offsets, col_flat)`` pair from scipy's ragged
         ``query_ball_point`` output, in THE SAME per-point order it was
-        returned — load-bearing for the tie-break contract:
+        returned (every call passes ``return_sorted=True``, so that order is
+        the ascending replica index, explicitly rather than by scipy's
+        multi-point-query default) — load-bearing for the tie-break contract:
         ``col_flat[offsets[p]:offsets[p+1]]`` is point *p*'s candidate
         slice, visited by the numba kernels in exactly this order. Used
         by all three numba dispatch paths (K1/K2/K3) in place of the
@@ -1300,27 +1366,35 @@ class PerturbedDistanceTessellation(Tessellation):
                         diff[..., ax] -= np.round(diff[..., ax] / L[ax]) * L[ax]
                 d1 = np.min(np.linalg.norm(diff, axis=2), axis=1)
             radius = d1 + search_pad
-            cand = self._tree.query_ball_point(Xc, r=radius)
+            cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
             offsets, col_flat = self._offsets_and_col(cand)
             out[start:start + len(Xc)] = _grain_of_kernel_perturbed(
                 Xc, offsets, col_flat, self._rep_seeds, self._color_of_grain,
                 self._fields, Nx, Ny, Nz, Lx, Ly, Lz, per_x, per_y, per_z,
                 A, self._n)
+        if (out < 0).any():
+            # K3's -1 sentinel (empty candidate row): same explicit error as the
+            # NumPy path's _segment_argmin, never a silent grain id of -1.
+            raise _no_candidate_error(int((out < 0).sum()), n_pts)
         return out
 
     @staticmethod
     def _segment_argmin(row: np.ndarray, key: np.ndarray, payload: np.ndarray,
                         n_rows: int) -> np.ndarray:
         """Per-row argmin of *key*, returning the winning *payload* value
-        for each of *n_rows* rows (rows with no candidates are left at
-        the caller's own sentinel — never occurs here since a point's own
-        nearest replica is always within its own search radius)."""
+        for each of *n_rows* rows.  Every row must have at least one
+        candidate (a point's own nearest replica is always within its own
+        search radius for a finite, wrapped query); a row without any used
+        to be returned as uninitialised ``np.empty`` memory, so it now raises
+        :class:`TessellationError` instead."""
         order = np.lexsort((key, row))
         row_sorted = row[order]
         first = np.empty(len(order), dtype=bool)
         if len(order):
             first[0] = True
             first[1:] = row_sorted[1:] != row_sorted[:-1]
+        if int(np.count_nonzero(first)) != n_rows:
+            raise _no_candidate_error(n_rows - int(np.count_nonzero(first)), n_rows)
         out = np.empty(n_rows, dtype=payload.dtype)
         out[row_sorted[first]] = payload[order[first]]
         return out
@@ -1330,11 +1404,15 @@ class PerturbedDistanceTessellation(Tessellation):
     # ------------------------------------------------------------------
 
     def grain_of(self, X: np.ndarray) -> np.ndarray:
+        """Grain id of each point — a function on the torus: periodic axes are
+        folded into ``[0, L)`` first, so ``grain_of(X + k·L) == grain_of(X)``
+        (see :meth:`_wrap_periodic`)."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        Xq = self._wrap_periodic(X)
         if _USE_NUMBA and _grain_of_kernel_perturbed is not None:
-            out = self._grain_of_numba(X)
+            out = self._grain_of_numba(Xq)
         else:
-            row, gid, val = self._candidates_home(X)
+            row, gid, val = self._candidates_home(Xq)
             out = self._segment_argmin(row, val, gid, len(X)).astype(np.int32)
         if self._override_labels is not None:
             out = self._apply_override(X, out)
@@ -1362,7 +1440,12 @@ class PerturbedDistanceTessellation(Tessellation):
     def _owns_analytic(self, X: np.ndarray, i: int) -> np.ndarray:
         """Analytic (pre-repair) compact-home-cell ownership: the identity
         replica of grain *i* wins the perturbed-distance competition at the
-        UNWRAPPED point, so the result is exact in the query's own image."""
+        UNWRAPPED point, so the result is exact in the query's own image.
+
+        A row without any candidate seed (non-finite coordinates; a finite
+        point always has its nearest replica inside its own search radius) has
+        no owner at all and raises :class:`TessellationError` on the NumPy AND
+        the numba path alike -- never a silent ``False``."""
         n_pts = len(X)
         A = self._amplitude
         search_pad = 2.0 * A * ETA_CLIP + 1e-9
@@ -1377,8 +1460,13 @@ class PerturbedDistanceTessellation(Tessellation):
                 Xc = np.ascontiguousarray(X[start:start + _CHUNK])
                 d1, _ = self._tree.query(Xc, k=1)
                 radius = d1 + search_pad
-                cand = self._tree.query_ball_point(Xc, r=radius)
+                cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
                 offsets, col_flat = self._offsets_and_col(cand)
+                n_empty = int(np.count_nonzero(offsets[1:] == offsets[:-1]))
+                if n_empty:
+                    # the kernel would answer False for a row without candidates;
+                    # the NumPy path (_segment_argmin) raises -- so does this one
+                    raise _no_candidate_error(n_empty, len(Xc))
                 out[start:start + len(Xc)] = _owns_kernel_perturbed(
                     Xc, offsets, col_flat, self._rep_seeds,
                     self._color_of_grain, self._fields, Nx, Ny, Nz,
@@ -1392,7 +1480,7 @@ class PerturbedDistanceTessellation(Tessellation):
             Xc = X[start:start + _CHUNK]
             d1, _ = self._tree.query(Xc, k=1)
             radius = d1 + search_pad
-            cand = self._tree.query_ball_point(Xc, r=radius)
+            cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
             lens = np.fromiter((len(c) for c in cand), dtype=np.int64, count=len(Xc))
             row = np.repeat(np.arange(start, start + len(Xc)), lens)
             col = np.concatenate(cand).astype(np.int64) if len(row) else np.empty(0, dtype=np.int64)
@@ -1419,12 +1507,7 @@ class PerturbedDistanceTessellation(Tessellation):
         assert (self._override_h is not None
                 and self._override_shape is not None
                 and self._override_labels is not None)
-        Xw = np.array(X, dtype=np.float64, copy=True)
-        for ax in range(3):
-            if self._periodic[ax]:
-                Xw[:, ax] = np.mod(Xw[:, ax], self._L[ax])
-            else:
-                Xw[:, ax] = np.clip(Xw[:, ax], 0.0, self._L[ax])
+        Xw = self._fold_periodic(X)[1]
         h = self._override_h
         shape = self._override_shape
         vidx = [
@@ -1435,6 +1518,36 @@ class PerturbedDistanceTessellation(Tessellation):
         override_lab = self._override_labels[vidx[0], vidx[1], vidx[2]]
         out = out.copy()
         out[touched] = override_lab[touched] == i
+        return out
+
+    def _apply_override_margin(self, X: np.ndarray, i: int, out: np.ndarray) -> np.ndarray:
+        """margin() override consistent with the grain_of()/owns() override.
+
+        The analytic margin knows nothing of G5 repair.  In a repaired voxel the
+        owner is the repaired label, so the SIGN is forced to agree with it (the
+        ``margin >= 0 <=> grain_of == i`` contract the fill / overlap stages rely
+        on): owned by *i* -> ``max(analytic, 0)``; owned by another grain ->
+        ``min(analytic, 0)``.  The magnitude is never inflated -- inside a repaired
+        voxel the value is the analytic one clipped at 0, a conservative
+        "on the boundary" lower bound (the exact distance to the repaired boundary
+        is not available).  Points outside repaired voxels are returned unchanged."""
+        assert (self._override_h is not None
+                and self._override_shape is not None
+                and self._override_labels is not None)
+        Xw = self._fold_periodic(X)[1]
+        h = self._override_h
+        shape = self._override_shape
+        vidx = [
+            np.clip(np.floor(Xw[:, ax] / h[ax]).astype(np.int64), 0, shape[ax] - 1)
+            for ax in range(3)
+        ]
+        touched = self._touched_mask[vidx[0], vidx[1], vidx[2]]
+        if not touched.any():
+            return out
+        owner_is_i = self._override_labels[vidx[0], vidx[1], vidx[2]] == i
+        out = out.copy()
+        m = out[touched]
+        out[touched] = np.where(owner_is_i[touched], np.maximum(m, 0.0), np.minimum(m, 0.0))
         return out
 
     # ------------------------------------------------------------------
@@ -1532,7 +1645,10 @@ class PerturbedDistanceTessellation(Tessellation):
             return out
         h = np.asarray(self._override_h, dtype=np.float64)
         shape = self._override_shape
-        q, r = np.divmod(X, self._L)
+        # (image q, wrapped r): the SAME fold as the three override helpers and _wrap_periodic
+        # (a free axis has no image and uses the CLIPPED voxel; a periodic r that rounds up to L
+        # is the next image's 0).
+        q, r = self._fold_periodic(X)
         vidx = [np.clip(np.floor(r[:, ax] / h[ax]).astype(np.int64), 0, shape[ax] - 1)
                 for ax in range(3)]
         cand = out & self._touched_mask[vidx[0], vidx[1], vidx[2]]
@@ -1653,11 +1769,43 @@ class PerturbedDistanceTessellation(Tessellation):
         weighted.py's convention (Å-scaled, positive inside, zero on the
         boundary) — validated against dense brute force to float64
         roundoff, INCLUDING the case where grain i is the globally
-        nearest seed (see :meth:`_d1_excluding`)."""
+        nearest seed (see :meth:`_d1_excluding`).
+
+        A function on the torus (periodic axes are folded into ``[0, L)``).
+        Inside a voxel touched by G5 repair the repaired label decides the
+        owner, and the sign follows it (``margin >= 0`` iff ``grain_of ==
+        i``): the analytic value clipped at 0 from below when *i* owns the
+        voxel, from above otherwise (:meth:`_apply_override_margin`).
+        Everywhere else it is the analytic value, unchanged."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        out = self._margin_analytic(X, i)
+        if self._override_labels is not None and len(X):
+            out = self._apply_override_margin(X, i, out)
+        return out
+
+    @staticmethod
+    def _no_competitor_error() -> TessellationError:
+        """Shared by both paths of :meth:`_margin_analytic` (see :func:`_no_candidate_error`)."""
+        return TessellationError(
+            "perturbed_distance margin(): query point(s) with no competing "
+            "candidate seed within the search radius (non-finite "
+            "coordinates?)."
+        )
+
+    def _margin_analytic(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Pre-repair (analytic) margin — see :meth:`margin`.
+
+        A row without a competing candidate (its only candidates belong to
+        grain *i*, or none at all: non-finite coordinates) has no finite
+        margin; both the NumPy and the numba path raise
+        :class:`TessellationError` rather than return ``+inf``."""
         n_pts = len(X)
         if n_pts == 0:
             return np.empty(0, dtype=np.float64)
+        # torus-defined like grain_of (val_i below is a minimum-image distance and
+        # η is periodic): fold the periodic axes into [0, L) before the replica-tree
+        # queries, otherwise an unwrapped point sees a truncated competitor set.
+        X = self._wrap_periodic(X)
 
         A = self._amplitude
         search_pad = 2.0 * A * ETA_CLIP + 1e-9
@@ -1671,12 +1819,16 @@ class PerturbedDistanceTessellation(Tessellation):
                 Xc = np.ascontiguousarray(X[start:start + _CHUNK])
                 d1_excl = self._d1_excluding(Xc, i)
                 radius = d1_excl + search_pad
-                cand = self._tree.query_ball_point(Xc, r=radius)
+                cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
                 offsets, col_flat = self._offsets_and_col(cand)
                 out[start:start + len(Xc)] = _margin_kernel_perturbed(
                     Xc, offsets, col_flat, self._seeds, self._rep_seeds,
                     self._color_of_grain, self._fields, Nx, Ny, Nz,
                     Lx, Ly, Lz, per_x, per_y, per_z, A, self._n, i)
+            if not np.isfinite(out).all():
+                # K2 leaves best=+inf when a row has no competing candidate; the
+                # NumPy path raises for the same condition.
+                raise self._no_competitor_error()
             return out
 
         row_all: list[np.ndarray] = []
@@ -1686,7 +1838,7 @@ class PerturbedDistanceTessellation(Tessellation):
             Xc = X[start:start + _CHUNK]
             d1_excl = self._d1_excluding(Xc, i)
             radius = d1_excl + search_pad
-            cand = self._tree.query_ball_point(Xc, r=radius)
+            cand = self._tree.query_ball_point(Xc, r=radius, return_sorted=True)
             lens = np.fromiter((len(c) for c in cand), dtype=np.int64, count=len(Xc))
             row = np.repeat(np.arange(start, start + len(Xc)), lens)
             col = np.concatenate(cand).astype(np.int64) if len(row) else np.empty(0, dtype=np.int64)
@@ -1703,6 +1855,10 @@ class PerturbedDistanceTessellation(Tessellation):
         val_cat = np.concatenate(val_all) if val_all else np.empty(0, dtype=np.float64)
         val_other_masked = np.where(gid_cat == i, np.inf, val_cat)
         val_other = self._segment_argmin(row_cat, val_other_masked, val_other_masked, n_pts)
+        if not np.isfinite(val_other).all():
+            # a row whose only candidate(s) belong to grain i has no competitor: the numba
+            # path raises (K2 leaves best=+inf), so does this one -- not a margin of +inf
+            raise self._no_competitor_error()
 
         # val_i: direct single-grain evaluation (grain i is always its
         # own candidate within its own search radius by construction).

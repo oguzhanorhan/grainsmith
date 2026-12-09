@@ -518,30 +518,46 @@ def test_r4_k3_grain_of_empty_candidate_row_sentinel():
 
 
 class _CompareOwnsBothPaths:
-    """Drop-in for ``tess`` inside ``fill_grain``: on every ``owns()``
-    call (one per fill.py chunk), compute BOTH the numba and NumPy mask
-    on the SAME candidate chunk, tally any mismatch, and return the
-    numba mask (production behavior). Same pattern as
-    ``tests/test_owns_kernel.py``'s ``_CompareBothPaths``."""
+    """Drop-in for ``tess`` inside ``fill_grain``: on every ownership call (one per fill.py
+    chunk), compute BOTH the numba and NumPy mask on the SAME candidate chunk, tally any
+    mismatch, and return the numba mask (production behavior). Same pattern as
+    ``tests/test_owns_kernel.py``'s ``_CompareBothPaths``.
+
+    ``fill_grain`` asks the tessellation for ``owns_home_frame`` when it has one (image-exact
+    ownership inside G5-repaired voxels) and for ``owns`` otherwise, so BOTH names are
+    intercepted here: attribute access of ``owns_home_frame`` used to fall through
+    ``__getattr__`` to the inner tessellation, the comparison saw 0 candidates (and the 1M-atom
+    replay passed vacuously).  ``owns_home_frame`` is compared as a whole -- it calls the inner
+    ``owns`` itself, with ``_USE_NUMBA`` as set here -- and, once, so is the per-voxel home-image
+    table it builds from ``_owns_analytic`` probes (``_repaired_home_images``)."""
 
     def __init__(self, inner):
         self._inner = inner
         self.total_candidates = 0
         self.total_mismatches = 0
         self.mismatch_examples: list[str] = []
+        self._home_images_checked = False
 
     def __getattr__(self, name):
-        return getattr(self._inner, name)
+        attr = getattr(self._inner, name)       # AttributeError for a backend without the name
+        if name == "owns_home_frame":
+            return lambda X, i: self._compare(name, attr, X, i)
+        return attr
 
     def cell_vertices_rel(self, i):
         cvr = getattr(self._inner, "cell_vertices_rel", None)
         return cvr(i) if cvr is not None else None
 
     def owns(self, X, i):
+        return self._compare("owns", self._inner.owns, X, i)
+
+    def _compare(self, name, fn, X, i):
+        if name == "owns_home_frame" and not self._home_images_checked:
+            self._compare_home_image_tables()
         perturbed_mod._USE_NUMBA = False
-        numpy_mask = self._inner.owns(X, i)
+        numpy_mask = fn(X, i)
         perturbed_mod._USE_NUMBA = True
-        numba_mask = self._inner.owns(X, i)
+        numba_mask = fn(X, i)
         diff = numpy_mask != numba_mask
         n_diff = int(diff.sum())
         self.total_candidates += len(X)
@@ -549,8 +565,29 @@ class _CompareOwnsBothPaths:
             self.total_mismatches += n_diff
             idx = np.where(diff)[0][:3]
             self.mismatch_examples.append(
-                f"grain {i}: {n_diff} mismatches, e.g. X[{idx}]={X[idx]}")
+                f"{name}, grain {i}: {n_diff} mismatches, e.g. X[{idx}]={X[idx]}")
         return numba_mask
+
+    def _compare_home_image_tables(self):
+        """Build the home-image table of the repaired voxels with each path and compare."""
+        self._home_images_checked = True
+        inner = self._inner
+        if getattr(inner, "_override_labels", None) is None:
+            return
+        tables = []
+        for use_numba in (False, True):
+            perturbed_mod._USE_NUMBA = use_numba
+            inner._home_frame_cache = None
+            tables.append(inner._repaired_home_images())
+        (flat_np, img_np), (flat_nb, img_nb) = tables
+        if flat_np.shape != flat_nb.shape:
+            n_diff = max(len(flat_np), len(flat_nb))
+        else:
+            n_diff = int((flat_np != flat_nb).sum()) + int((img_np != img_nb).sum())
+        if n_diff:
+            self.total_mismatches += n_diff
+            self.mismatch_examples.append(
+                f"home-image table of the repaired voxels: {n_diff} entries differ")
 
 
 def _fcc_cu_crystal():
