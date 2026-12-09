@@ -79,6 +79,19 @@ does not apply to them.  The anisotropic backend's ``grain_of()`` /
 ``_home_refine_aniso`` only prunes images that provably cannot be nearer
 (a Euclidean lower bound), and the numpy reference evaluates them all.
 
+Exactness of the finite replica set (anisotropic)
+-----------------------------------------------------
+The {-1,0,1}^3 replicas are exact only while no replica beyond them can be
+nearer in the metric; a replica at Euclidean distance |r| is at metric
+distance >= |r| / s_max, so it matters only within ``s_max * d`` of a point
+whose best distance is ``d``.  ``AnisotropicTessellation`` certifies that per
+point (``_first_shell_suffices``) -- in boxes where the grains are resolved
+every point passes and nothing changes -- and re-decides the points that do not
+over every image the bound allows, in NumPy for BOTH dispatch paths: ``owns()``
+for accepted rows only (a rejection by the shared implementation is always a
+genuine replica beating the home image, hence final), ``_home_dists`` for the
+distance columns.  The numba kernels themselves are untouched.
+
 Exactness has been validated against the numpy reference -- random point
 batteries, engineered tie cases, and a full replay of the Fig. 2
 validation system's curved fill candidate grids -- see
@@ -723,6 +736,22 @@ class AnisotropicTessellation(_WeightedBase):
         flat_r = self._flat_radii()
         self._bound_radii = (s_max_i / s_min_global) * float(np.max(flat_r))
 
+        # Provable replica reach (see ``_first_shell_suffices``): the largest
+        # semi-axis scaling bounds how far, in Euclidean length, a replica
+        # that beats a given metric distance can lie (|r| <= s_max * d), and
+        # the seed extent bounds the offset between a point of the home cell
+        # and any seed along an axis.
+        self._s_max_global = float(np.max(s_max_i))
+        self._s_max_col = np.ascontiguousarray(s_max_i)     # per grain (N,)
+        lo = self._seeds.min(axis=0)
+        hi = self._seeds.max(axis=0)
+        # slack for floating-point wrapping (a wrapped coordinate may land
+        # 1 ulp outside [0, L))
+        self._img_span = np.maximum(self._L - lo, hi) + 1e-9 * self._L
+        self._img_hi2 = lo + 2.0 * self._L      # lowest t = +2 image, per axis
+        self._img_lo2 = hi - 2.0 * self._L      # highest t = -2 image, per axis
+        self._image_sets: dict[tuple[int, int, int], np.ndarray] = {}
+
         # Gate G5 (§6.6): connectivity + empty-cell guard.
         if connectivity_check:
             self.voxel_grid().check_connectivity(self._periodic)
@@ -779,18 +808,27 @@ class AnisotropicTessellation(_WeightedBase):
         home cell (``grain_of`` stays periodic-invariant, as the old
         minimum-image reduction was) and each grain contributes its
         images ``c_j + t*L`` (t in {-1,0,1}^3 on periodic axes), exactly
-        ``_rep_seeds``, which ``_wdist_replicas`` and ``owns`` use.
-        ``grain_of`` and ``owns`` are therefore one diagram by
-        construction, for every metric and box.  That this finite set
-        contains the global minimiser (it equals the set of the 27 images
-        around the Euclidean minimum image, and 125 and 343 images give
-        the same grain): checked on random points for aspect ratios up to
-        1:20 in cubic and non-cubic boxes from 10 to 360 A and down to
-        1 grain; tests/test_weighted.py pins the 125-image comparison.  It
-        fails only in a box thinner than one elongated grain (an edge of
-        20-30 A beside 300-600 A edges), where ``owns`` itself is not
-        exhaustive and defines the diagram.  Exact ties go to the lowest
-        grain id.
+        ``_rep_seeds``, which ``_wdist_replicas`` and ``owns`` use.  That
+        this finite set contains the global minimiser (it equals the set of
+        the 27 images around the Euclidean minimum image, and 125 and 343
+        images give the same grain) is CERTIFIED per point, not assumed:
+        a replica with some ``|t_ax| >= 2`` lies more than ``s_max * d``
+        away from the wrapped point unless the point sits within ``s_max * d``
+        of the box face, with ``d`` the distance it is compared with and
+        ``s_max`` the largest semi-axis scaling (the bound
+        ``|r| <= s_max * sqrt(r^T M r)``); see :meth:`_first_shell_suffices`.
+        For ``grain_of`` (``per_seed=False``) ``d`` is the best distance over
+        all grains and ``s_max`` the global one: only the global minimum has
+        to be exact.  For ``margin`` (``per_seed=True``) every column has to
+        be exact, so column ``j`` is certified with its OWN distance
+        ``d_j`` and its OWN ``s_max_j`` (:meth:`_complete_columns`).
+        Entries that fail the certificate (a box thinner than one elongated
+        grain, e.g. 20 A beside semi-axes of 10) are completed over every
+        image the bound allows (:meth:`_complete_images`), so ``grain_of`` /
+        ``margin`` are exact there too and agree with :meth:`owns`, which is
+        exact by the same argument.  Certified entries -- all but a few in
+        10^3 in boxes where the grains are resolved -- keep the bits of the
+        27-image evaluation.  Exact ties go to the lowest grain id.
 
         Cost: the Euclidean minimum image is evaluated first, exactly as
         before (same operations, so a distance for which it is already
@@ -799,7 +837,8 @@ class AnisotropicTessellation(_WeightedBase):
         allows them to be nearer (``_home_refine_aniso``).  With
         ``per_seed=True`` every column is exact (``margin``); with
         ``False`` only the winning grain's column is guaranteed exact
-        (``grain_of`` is an argmin).
+        (``grain_of`` is an argmin); the other columns are then upper bounds
+        that never undercut the winner.
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         d = self._metric_dists(X, self._seeds, np.arange(self._n), min_image=True)
@@ -813,6 +852,7 @@ class AnisotropicTessellation(_WeightedBase):
         if _USE_NUMBA and _home_refine_aniso is not None:
             _home_refine_aniso(Xw, self._rep_seeds, self._M_stack, self._lam_min,
                                d, per_seed, n)
+            self._complete_images(Xw, d, per_seed)
             return d
         # numpy reference: every image of every seed (27 per grain)
         n_blocks = len(self._rep_seeds) // n
@@ -823,7 +863,160 @@ class AnisotropicTessellation(_WeightedBase):
             dt = np.sqrt(q.min(axis=1))
             better = dt < d[:, j] * (1.0 - 1e-12)
             d[better, j] = dt[better]
+        self._complete_images(Xw, d, per_seed)
         return d
+
+    # ------------------------------------------------------------------
+    # Provable replica reach (YY-1 / O-5)
+    # ------------------------------------------------------------------
+    #
+    # Let d be a metric distance a point already has (to some replica).  A
+    # replica c + t*L at Euclidean distance |r| from the point has metric
+    # distance sqrt(r^T M r) >= |r| / s_max, so it can be at most d away only
+    # if |r| <= s_max * d.  Everything below is that one inequality.
+    #
+    # Which d and which s_max depends on what has to come out exact.
+    #  * argmin (``per_seed=False``, ``grain_of``; also ``owns``): only the
+    #    global minimum matters.  d = the best distance held, s_max = the
+    #    largest over all grains: a replica of ANY grain nearer than d lies
+    #    within s_max * d.  The other columns stay upper bounds and cannot
+    #    undercut the winner (a column's value is never below its exact
+    #    minimum, which is never below the global one).
+    #  * every column (``per_seed=True``, ``margin`` and the pair level set
+    #    ``margin_i - margin_j`` of gb_mesh / curvature / boundary normals):
+    #    column j is the minimum over the replicas of grain j ONLY, so it is
+    #    exact iff no replica of grain j outside the evaluated set is nearer
+    #    than the d_j held for it.  Such a replica has
+    #    sqrt(r^T M_j r) >= |r| / s_max_j, hence |r| <= s_max_j * d_j with
+    #    s_max_j = 1/sqrt(lam_min_j) of THAT grain.  The radius is per column
+    #    and grows with d_j: certifying the second-best distance with the
+    #    global s_max (the previous rule) covers the two nearest columns only,
+    #    the columns of rank >= 2 can have a nearer replica beyond it.
+
+    def _image_block(self, reach: tuple[int, int, int]) -> np.ndarray:
+        """(B, N, 3) replica positions ``c_j + t*L`` for every integer shift
+        ``t`` with ``|t_ax| <= reach[ax]`` on the periodic axes (``t_ax = 0`` on
+        free axes), the blocks in lexicographic order of ``t`` -- the order of
+        :func:`_periodic_translations` (so reach (1,1,1) IS ``_rep_seeds`` and
+        the first-minimum tie rule keeps its meaning).  Cached per reach."""
+        got = self._image_sets.get(reach)
+        if got is None:
+            opts = [list(range(-reach[ax], reach[ax] + 1)) if self._periodic[ax]
+                    else [0] for ax in range(3)]
+            t = np.array(list(iproduct(*opts)), dtype=np.float64)
+            got = self._seeds[None, :, :] + (t * self._L[None, :])[:, None, :]
+            self._image_sets[reach] = got
+        return got
+
+    def _first_shell_suffices(self, X: np.ndarray, rho: np.ndarray) -> np.ndarray:
+        """True where no replica outside the {-1,0,1}^3 block lies within
+        Euclidean distance ``rho`` of the point: the nearest replica with some
+        ``t_ax >= 2`` is at least ``min_j c_j + 2L - x`` away along that axis
+        (``t_ax <= -2``: ``x - (max_j c_j - 2L)``).  Non-finite ``rho`` (no
+        distance to certify) counts as sufficient.  ``rho`` is ``(C,)`` (one
+        radius per point) or ``(C, k)`` (k radii per point, e.g. one per grain
+        column); the result has the shape of ``rho``."""
+        ok = np.ones(rho.shape, dtype=bool)
+        for ax in range(3):
+            if self._periodic[ax]:
+                x = X[:, ax].reshape((-1,) + (1,) * (rho.ndim - 1))
+                ok &= ((x + rho < self._img_hi2[ax])
+                       & (x - rho > self._img_lo2[ax]))
+        return ok | ~np.isfinite(rho)
+
+    def _needed_reach(self, rho: np.ndarray) -> np.ndarray:
+        """(n, 3) int shift reach that contains every replica within ``rho`` of
+        a wrapped point: ``|t_ax| L <= |x - c|_ax + rho <= span + rho``."""
+        reach = np.zeros((len(rho), 3), dtype=np.int64)
+        for ax in range(3):
+            if self._periodic[ax]:
+                reach[:, ax] = np.maximum(
+                    1, np.floor((self._img_span[ax] + rho) / self._L[ax])
+                ).astype(np.int64)
+        return reach
+
+    def _complete_images(self, Xw: np.ndarray, d: np.ndarray, per_seed: bool) -> None:
+        """Lower, in place, the per-grain distances ``d`` of the entries whose
+        {-1,0,1}^3 images are not certified sufficient (``_home_dists`` text).
+        Certified entries -- the production regime -- are not touched.
+
+        ``per_seed=False`` (argmin): rows are certified with the best distance
+        and the global ``s_max``; an uncertified row is completed in all its
+        columns.  ``per_seed=True`` (every column exact): see
+        :meth:`_complete_columns`."""
+        if not any(self._periodic):
+            return
+        if per_seed:
+            self._complete_columns(Xw, d)
+            return
+        rho = self._s_max_global * d.min(axis=1) * (1.0 + 1e-9)
+        unc = np.flatnonzero(~self._first_shell_suffices(Xw, rho))
+        if unc.size == 0:
+            return
+        reach_rows = self._needed_reach(rho[unc])
+        uniq, inv = np.unique(reach_rows, axis=0, return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        for g, reach in enumerate(uniq):
+            rows = unc[inv == g]
+            for j in range(self._n):
+                self._lower_by_images(Xw, d, rows, j,
+                                      (int(reach[0]), int(reach[1]), int(reach[2])))
+
+    def _complete_columns(self, Xw: np.ndarray, d: np.ndarray) -> None:
+        """Make EVERY column of ``d`` exact (``per_seed=True``).
+
+        Proof.  Let ``d_j`` be the distance held for grain ``j`` at a wrapped
+        point (the minimum over the images evaluated so far, hence the metric
+        distance to a real replica of ``j``) and ``D_j <= d_j`` the exact
+        minimum over all periodic images.  A replica of ``j`` at displacement
+        ``r`` has ``sqrt(r^T M_j r) >= |r| sqrt(lam_min_j) = |r| / s_max_j``,
+        so if it is nearer than ``d_j`` then ``|r| < s_max_j * d_j = rho_j``.
+        (i) If no replica outside the {-1,0,1}^3 block lies within ``rho_j``
+        (:meth:`_first_shell_suffices`), every replica nearer than ``d_j``
+        is in that block, which ``d_j`` already covers: ``d_j = D_j`` and the
+        entry is left alone.
+        (ii) Otherwise every replica within ``rho_j`` lies in the image block
+        of reach ``_needed_reach(rho_j)``, and the entry ends at
+        ``min(d_j, minimum over that block)``; a replica outside the block
+        has metric distance > ``d_j``, so this is ``D_j``.  Only these
+        (point, grain) entries are evaluated.
+        The radius is that of the entry's own column; it does not depend on
+        how that column ranks among the N distances.
+        """
+        n = self._n
+        scale = self._s_max_col * (1.0 + 1e-9)
+        # columns per block: bounds the (C, block) float temporaries
+        blk = max(1, 4_000_000 // max(1, len(Xw)))
+        for j0 in range(0, n, blk):
+            j1 = min(n, j0 + blk)
+            rho = d[:, j0:j1] * scale[j0:j1]
+            rr, cc = np.nonzero(~self._first_shell_suffices(Xw, rho))
+            if rr.size == 0:
+                continue
+            key = np.column_stack([self._needed_reach(rho[rr, cc]), cc + j0])
+            uniq, inv = np.unique(key, axis=0, return_inverse=True)
+            inv = np.asarray(inv).reshape(-1)
+            order = np.argsort(inv, kind="stable")
+            cuts = np.cumsum(np.bincount(inv, minlength=len(uniq)))[:-1]
+            for k, sel in zip(uniq, np.split(order, cuts)):
+                self._lower_by_images(Xw, d, rr[sel], int(k[3]),
+                                      (int(k[0]), int(k[1]), int(k[2])))
+
+    def _lower_by_images(self, Xw: np.ndarray, d: np.ndarray, rows: np.ndarray,
+                         j: int, reach: tuple[int, int, int]) -> None:
+        """Lower ``d[rows, j]`` in place to the metric minimum over the images
+        of grain ``j`` with ``|t_ax| <= reach[ax]`` (only where nearer than the
+        held value by more than a relative 1e-12, like every other image
+        evaluation here)."""
+        reps = self._image_block(reach)[:, j, :]                  # (B, 3)
+        step = max(1, 2_000_000 // len(reps))
+        for s in range(0, len(rows), step):
+            r = rows[s:s + step]
+            dr = Xw[r][:, None, :] - reps[None, :, :]
+            q = np.einsum('cbi,ij,cbj->cb', dr, self._M[j], dr)
+            dt = np.sqrt(q.min(axis=1))
+            better = dt < d[r, j] * (1.0 - 1e-12)
+            d[r[better], j] = dt[better]
 
     def _wdist_home(self, X: np.ndarray) -> np.ndarray:
         return self._home_dists(X, per_seed=True)
@@ -850,6 +1043,111 @@ class AnisotropicTessellation(_WeightedBase):
             _owns_kernel_aniso(X, self._rep_seeds, self._rep_metric_id,
                               self._M_stack, home_idx, scan_order),
             dtype=bool)
+
+    def owns(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Compact home-cell ownership, exact for any unwrapped query.
+
+        The shared implementation (``_WeightedBase.owns``: argmin over the
+        {-1,0,1}^3 images around the ORIGIN, numba or numpy) can only REJECT
+        correctly in general: a replica of that set beating the home image is
+        a genuine replica, so ``False`` is final.  An acceptance is exact only
+        if no replica outside the set can be nearer, i.e. none lies within
+        ``s_max * d_home`` of the query (the query lies several box lengths
+        from the home cell when ``bounding_radius(i)`` is large, and under a
+        rotated, elongated metric the true competitor can sit outside the
+        block -- the same torus point was then owned by several (grain, image)
+        pairs, YY-1).  Accepted rows that are not certified by
+        :meth:`_first_shell_suffices` are re-decided by :meth:`_owns_exact`;
+        every other row keeps the shared implementation's answer bit-for-bit.
+        """
+        mask = super().owns(X, i)
+        if not any(self._periodic) or not mask.any():
+            return mask
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        acc = np.flatnonzero(mask)
+        dr = X[acc] - self._seeds[i][None, :]
+        d_home = np.sqrt(np.einsum('ni,ij,nj->n', dr, self._M[i], dr))
+        rho = self._s_max_global * d_home * (1.0 + 1e-9)
+        unc = ~self._first_shell_suffices(X[acc], rho)
+        if unc.any():
+            mask[acc[unc]] = self._owns_exact(X[acc[unc]], i, d_home[unc])
+        return mask
+
+    def _owns_exact(self, X: np.ndarray, i: int, d_home: np.ndarray) -> np.ndarray:
+        """Exact ownership of the unwrapped rows ``X`` by the home image of
+        grain ``i`` (``d_home`` = metric distance of each row to it): the row
+        is wrapped by the integer shift ``k`` into the home cell, where the
+        home image is ``(i, t = -k)``, and that image must be the first-minimum
+        over every image the bound allows.  The first-minimum tie rule is the
+        lowest replica index in the block-major order of :meth:`_image_block`,
+        i.e. the order ``_WeightedBase.owns`` uses."""
+        n = self._n
+        L = self._L
+        k = np.zeros((len(X), 3), dtype=np.int64)
+        P = X.copy()
+        for ax in range(3):
+            if self._periodic[ax]:
+                kk = np.floor(X[:, ax] / L[ax])
+                p = X[:, ax] - kk * L[ax]
+                over = p >= L[ax]                 # rounding at the upper edge
+                p[over] -= L[ax]
+                kk[over] += 1.0
+                P[:, ax] = p
+                k[:, ax] = kk.astype(np.int64)
+        out = np.zeros(len(X), dtype=bool)
+
+        # (a) cheap exact rejection against the first shell of the WRAPPED
+        # point: any genuine replica strictly nearer than the home image
+        # settles the row (and keeps the reach below bounded by the local
+        # scale instead of by how far the query lies from the home cell).
+        reps1 = self._image_block((int(self._periodic[0]), int(self._periodic[1]),
+                                   int(self._periodic[2])))
+        d_min = self._nearest_image_dist(P, reps1)
+        cand = np.flatnonzero(d_min >= d_home * (1.0 - 1e-12))
+        if cand.size == 0:
+            return out
+
+        # (b) rows still standing: argmin over every image within s_max * d_home
+        rho = self._s_max_global * d_home[cand] * (1.0 + 1e-9)
+        reach_rows = self._needed_reach(rho)
+        reach_rows = np.maximum(reach_rows, np.abs(k[cand]))   # home image in set
+        uniq, inv = np.unique(reach_rows, axis=0, return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        for g, reach in enumerate(uniq):
+            sel = cand[inv == g]
+            reps3 = self._image_block((int(reach[0]), int(reach[1]), int(reach[2])))
+            n_blocks = len(reps3)
+            block = np.zeros(len(sel), dtype=np.int64)
+            for ax in range(3):
+                size = 2 * int(reach[ax]) + 1 if self._periodic[ax] else 1
+                block = block * size + (-k[sel, ax] + int(reach[ax]))
+            home_idx = block * n + i
+            step = max(1, 4_000_000 // (n_blocks * n))
+            for s in range(0, len(sel), step):
+                rows = sel[s:s + step]
+                dist = np.empty((len(rows), n_blocks, n), dtype=np.float64)
+                for j in range(n):
+                    dr = P[rows][:, None, :] - reps3[None, :, j, :]
+                    dist[:, :, j] = np.sqrt(
+                        np.einsum('cbi,ij,cbj->cb', dr, self._M[j], dr))
+                win = np.argmin(dist.reshape(len(rows), -1), axis=1)
+                out[rows] = (win == home_idx[s:s + step])
+        return out
+
+    def _nearest_image_dist(self, P: np.ndarray, reps3: np.ndarray) -> np.ndarray:
+        """Metric distance of each row of ``P`` to the nearest of the replicas
+        ``reps3`` (B, N, 3), each in its own grain's metric."""
+        out = np.full(len(P), np.inf)
+        step = max(1, 2_000_000 // len(reps3))
+        for s in range(0, len(P), step):
+            blk = P[s:s + step]
+            best = out[s:s + step]
+            for j in range(self._n):
+                dr = blk[:, None, :] - reps3[None, :, j, :]
+                q = np.einsum('cbi,ij,cbj->cb', dr, self._M[j], dr)
+                best = np.minimum(best, np.sqrt(q.min(axis=1)))
+            out[s:s + step] = best
+        return out
 
     def gb_shell_lower_bound(
         self, pos: np.ndarray, grain: np.ndarray, cutoff: float,

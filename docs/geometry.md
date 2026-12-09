@@ -138,6 +138,11 @@ real microstructures — without changing grain topology or adjacency.
   crosses into a non-neighbouring cell), and the field gradient is bounded by
   `WARP_GRAD_MAX = 0.5` (`max‖∇u‖ < 0.5`). Requesting a larger `amplitude` than
   the cap raises at construction.
+- **Free surfaces.** On a non-periodic axis the wall-normal component of `u` is
+  tapered to zero at the free walls over `D = max(ℓ, 2·max‖u‖)` (C¹ smoothstep), so
+  a warped grain never leaves the box and the free surface is not moved; the
+  tangential components and every periodic axis are untouched (a fully periodic
+  run is unchanged). G6 is evaluated on the tapered field.
 
 ```yaml
 # examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
@@ -405,6 +410,10 @@ columnar or rolled textures.
 > (`examples/grain_geometry/cu_curved_sizes.yaml`). See
 > [physics.md §3](physics.md#3-tessellation) for why only the power/SDOT
 > backend targets volumes exactly.
+
+Ownership under the anisotropic metric is exact: `owns` and `grain_of` decide a point
+over every periodic image that can matter, also beyond the 27 nearest replicas,
+so no point is dropped or filled twice even for strongly elongated grains in a small box.
 
 ```yaml
 # examples/grain_geometry/fe_bcc_anisotropic.yaml — elongated grains
