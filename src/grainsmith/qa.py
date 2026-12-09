@@ -820,17 +820,17 @@ def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
 
     IMPORTANT — that intent is NOT what this gate's own calibration
     sweep measures (full numbers in ``constants.CURV_G21_GAUSS_BONNET_
-    TOL``): near-FLAT baselines (amplitude 0.01, six seeds) already
-    cluster at 0.977-1.041x this tolerance — AT one topological unit,
-    not "small" relative to it — and ordinary curved runs routinely
-    reach 5-14x. The residual does NOT shrink toward 0 as
+    TOL``; samples weighted by A_face/‖n̂‖₁): near-FLAT baselines
+    (amplitude 0.01, six seeds) reach 0.18-1.40x this tolerance — up to
+    one topological unit, not "small" relative to it — and ordinary
+    curved runs 0.66-1.91x. The residual does NOT shrink toward 0 as
     ``analysis.voxel_grid`` is refined over the range tested, and a
-    2-grain bicrystal with no triple junctions at all still measures
-    8-13x, so this is not merely a many-grain or many-triple-junction
-    artefact. A WARN here — the measured value exceeding one
-    topological unit (4π) — is therefore ROUTINE on ordinary curved
-    runs with the current estimator, including near-flat ones, not
-    proof that something is newly wrong. Treat it as a standing, coarse
+    2-grain bicrystal with no triple junctions at all still measures up
+    to 4.0-5.2x, so this is not merely a many-grain or
+    many-triple-junction artefact. A WARN here — the measured value
+    exceeding one topological unit (4π) — is therefore COMMON on curved
+    runs with the current estimator, occasionally even on near-flat
+    ones, not proof that something is newly wrong. Treat it as a standing, coarse
     caveat on the quantitative reliability of gb_curvature.csv's H/K
     columns for that run, worth a second look if it is unusually large
     or grows unexpectedly between otherwise-similar configurations —

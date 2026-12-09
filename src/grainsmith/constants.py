@@ -704,44 +704,41 @@ like grain's angle-defect Dirac mass at those excluded edges/vertices (a
 cube's 8 corners alone already sum to 4π) is meant to be the dominant
 share of the total budget, leaving a small face-interior-only remainder.
 
-CALIBRATION (this gate's own validation sweep — READ BEFORE trusting the
-"should be small" framing above): that expectation does NOT hold at the
-noise/leakage floor of the current estimator. Six near-FLAT
-perturbed_distance baselines (amplitude 0.01, effectively planar) landed
-their worst-grain ratio at 0.977-1.041× this tolerance — i.e. clustered
-AT, not below, one full topological unit, not in "low single digits"
-and not near 0. Ordinary curved configurations push well past that:
-worst-grain ratios of 5-14× have been measured directly from a 131-run
-benchmark campaign already on disk. A dedicated 2-grain periodic
-bicrystal with ONE smooth boundary and NO triple junctions (ruling out
-triple-junction sampling as the sole mechanism) measured 8-13× across
-voxel_grid = 32/64/128 — i.e. this is not a many-grain-topology
-artefact. Refining analysis.voxel_grid does not drive the residual
-toward 0: a 32→128 sweep on one fixed geometry gave ratios
-[1.53, 4.93, 2.57, 2.53, 2.11] (non-monotonic, no visible trend toward
-0, but also not literally "flat" — a factor-of-3 swing is present
-within the sweep). An attempt to separate an area effect from a
-resolution effect by holding TRUE physical voxel spacing fixed while
-growing the box (dx=0.625 A/voxel, 3 seeds/box size) did NOT show a
-clean, reproducible area trend either: mean ratios of 9.4/7.5/10.5 for
-L=30/40/60 A, with PER-SEED spread (roughly 5x-17x) large enough to
-swamp any systematic area dependence at this sample size — so "grows
-with area" should be read as unconfirmed, not established, pending a
-larger-N sweep. What IS reproducible: in a representative near-flat
-case, under 1% of the retained face-interior samples account for about
-half of the worst grain's total |Σ K dA| (heavy-tailed, not spread
-uniformly across samples) — consistent with a leakage mechanism
-concentrated near specific (likely edge-adjacent) voxels rather than
-generic, uniformly-distributed round-off. The precise mechanism is not
-yet isolated; the calibration above establishes only that it does not
-vanish, does not converge with resolution in the range tested, and is
-present even in the simplest possible curved geometry.
+CALIBRATION (re-measured after the staircase area weight — READ BEFORE
+trusting the "should be small" framing above): that expectation does NOT
+hold at the noise/leakage floor of the current estimator. The integral
+weights each voxel-face sample by A_face/‖n̂‖₁ (the raw face area
+over-counts a surface of unit normal n̂ by ‖n̂‖₁, about 1.5 on average: a
+closed analytic sphere integrated to 6π, not 4π); that lowered every
+re-measured worst-grain ratio by a factor 0.55-0.79 (typically 0.67).
+Before -> after, box 40 A, 4 grains (2 for the bicrystal),
+perturbed_distance, self_affine, hurst 0.9, l 5-13 A: six near-flat
+(amplitude 0.01) baselines 0.26-2.28x -> 0.18-1.40x this tolerance; six
+ordinary curved (amplitude 1.0) 0.96-2.90x -> 0.66-1.91x; a 2-grain
+periodic bicrystal with ONE smooth boundary and NO triple junctions
+over voxel_grid 32/64/128 (3 seeds each) 1.04-1.35 / 3.47-6.02 /
+2.59-7.85x -> 0.76-1.04 / 2.45-4.01 / 1.76-5.24x (so this is not a
+many-grain-topology artefact); a 32/48/64/96/128 sweep on one geometry
+[2.42, 1.54, 1.80, 1.56, 1.58]x -> [1.61, 1.02, 1.19, 1.07, 1.10]x
+(non-monotonic, no trend toward 0); fixed true voxel spacing
+dx = 0.625 A, L = 30/40/60 A (amplitude 0.9, 3 seeds each) means
+1.55/1.82/3.01x -> 1.06/1.16/1.97x, with a per-seed spread (0.54-3.11x
+after) too large to establish an area trend. The figures quoted before
+the area weight (0.977-1.041x near-flat, 5-14x from a 131-run benchmark
+campaign, 8-13x bicrystal) used the unweighted area on inputs that were
+not re-run. What was reproducible before the weight: in a representative
+near-flat case, under 1% of the retained face-interior samples carried
+about half of the worst grain's |Σ K dA| (heavy-tailed, consistent with
+leakage concentrated near specific, likely edge-adjacent, voxels). The
+residual does not vanish, does not converge with resolution in the range
+tested, and is present even in the simplest curved geometry; the
+mechanism is not isolated.
 
 Net effect: this bound is a coarse, order-of-magnitude CEILING, not a
 tight zero-residual check, and it sits close enough to the estimator's
-own baseline floor (~1x4pi on NEAR-FLAT configurations) that a WARN on
-an ordinary curved run is a ROUTINE, EXPECTED consequence of the current
-estimator's behavior — not evidence that something newly broke. Treat a
+own baseline floor (up to ~1x4pi on NEAR-FLAT configurations) that a
+WARN on an ordinary curved run is a common, EXPECTED consequence of the
+current estimator's behavior — not evidence that something newly broke. Treat a
 WARN as a standing, coarse reliability caveat on that run's
 gb_curvature.csv H/K columns, worth a second look only if it is
 unusually large or changes sharply between otherwise-similar

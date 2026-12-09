@@ -1568,8 +1568,10 @@ class AnalysisConfig(BaseModel):
         description=(
             "Compute local grain-boundary mean/Gaussian curvature (H in "
             "1/Å, K in 1/Å²) at the boundary sample points: appends six "
-            "area-weighted per-boundary columns to boundaries.csv and "
-            "writes the local samples to gb_curvature.csv (fixed name). "
+            "surface-area-weighted per-boundary columns to boundaries.csv "
+            "(each voxel-face sample weighted by A_face/‖n̂‖₁, the area of "
+            "the true surface it represents) and writes the local samples "
+            "to gb_curvature.csv (fixed name). "
             "Flat geometry writes exact zeros — planar boundaries have "
             "no curvature by construction.  Sign: H > 0 means grain_i "
             "is locally convex.  Not supported with geometry "

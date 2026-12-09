@@ -460,15 +460,22 @@ edges/vertices, as angle-defect Dirac mass (a cube's eight corners alone
 already sum to 4π), leaving a small face-interior remainder. **That
 intent is NOT what calibration measures.** This gate's own validation
 sweep (`constants.CURV_G21_GAUSS_BONNET_TOL` docstring has the full
-numbers) found near-FLAT baselines (amplitude 0.01, six seeds) already
-cluster their worst-grain ratio at 0.977–1.041× this tolerance — AT one
-topological unit, not comfortably below it — and ordinary curved runs
-routinely reach 5–14×. The residual does not shrink toward 0 as
-`analysis.voxel_grid` is refined over the range tested (a 32→128 sweep
-gave a non-monotonic sequence with no visible downward trend), and a
-two-grain periodic bicrystal with one smooth boundary and NO triple
-junctions still measured 8–13× — ruling out "it's only a many-grain/
-many-triple-junction effect" as the sole explanation. A preliminary
+numbers) weights every voxel-face sample by `A_face/‖n̂‖₁` (the raw
+staircase area over-counts a surface of unit normal n̂ by ‖n̂‖₁, about 1.5
+on average: an analytic sphere integrated to 6π instead of 4π). With that
+weight, near-FLAT baselines (amplitude 0.01, six seeds) put their
+worst-grain ratio at 0.18–1.40× this tolerance and ordinary curved runs
+(amplitude 1.0, six seeds) at 0.66–1.91×. The residual does not shrink
+toward 0 as `analysis.voxel_grid` is refined over the range tested (a
+32→128 sweep on one geometry gave 1.61, 1.02, 1.19, 1.07, 1.10× — no
+downward trend), and a two-grain periodic bicrystal with one smooth
+boundary and NO triple junctions still measured up to 4.0× (voxel_grid
+64) and 5.2× (voxel_grid 128) — ruling out "it's only a many-grain/
+many-triple-junction effect" as the sole explanation. (Figures quoted
+before the area weight — 0.977–1.041× near-flat, 5–14× curved, 8–13×
+bicrystal — used the unweighted staircase area on other inputs, among them
+a 131-run benchmark campaign, and were not re-run; the weight lowers every
+re-measured case by a factor 0.55–0.79.) A preliminary
 attempt to separate an area effect from a resolution effect (holding
 TRUE physical voxel spacing fixed while growing the box) did not show a
 clean, reproducible area trend either — the seed-to-seed spread was

@@ -95,8 +95,8 @@ warning); the label `"P_k"` is the `grain_twin` column of `grains.csv`.
 | `character`, `character_angle_deg` | tilt / twist / mixed and the defining angle |
 | `csl_sigma` | CSL Σ from the 21-class cubic table: the smallest Σ whose Brandon window about the exact CSL rotation contains the boundary (a/b variants of equal Σ by the smaller Δθ; e.g. `5`, `29a`, `29b`); blank if none/non-cubic |
 | `n_overlap_deleted` | atoms removed along this boundary |
-| `H_mean_invA`, `H_std_invA`, `H_abs_mean_invA` | area-weighted mean/std/mean-|H| local mean curvature (1/Å); `analysis.gb_curvature` only |
-| `K_mean_invA2`, `K_std_invA2` | area-weighted mean/std local Gaussian curvature (1/Å²); `analysis.gb_curvature` only |
+| `H_mean_invA`, `H_std_invA`, `H_abs_mean_invA` | surface-area-weighted mean/std/mean-|H| local mean curvature (1/Å; sign: `grain_i` convex is positive); `analysis.gb_curvature` only |
+| `K_mean_invA2`, `K_std_invA2` | surface-area-weighted mean/std local Gaussian curvature (1/Å²); `analysis.gb_curvature` only |
 | `curv_n_samples` | number of retained (non-degenerate) local curvature samples for this boundary; `analysis.gb_curvature` only |
 
 **One mean normal per pair.** `mean_normal_*` is the area-weighted vector mean of the normals of all
@@ -192,7 +192,7 @@ polygon with `H = K = 0` (flat geometry):
 |---|---|
 | `grain_i`, `grain_j` | the two grains the sample's boundary separates (i < j) |
 | `x/y/z` | sample point coordinates (Å) |
-| `area_A2` | the sample's area weight (Å²) |
+| `area_A2` | the sample's surface-area weight (Å²): the exact polygon area (flat), or the voxel-face area divided by ‖n̂‖₁ (curved), i.e. the true-surface area the sample represents — a staircase over-counts a surface of unit normal n̂ by ‖n̂‖₁ |
 | `H_invA` | local mean curvature (1/Å) |
 | `K_invA2` | local Gaussian curvature (1/Å²) |
 
@@ -202,17 +202,20 @@ convex (e.g. a sphere of grain `i` in a matrix `j` has `H = +1/R`); negate `H`
 for `grain_j`'s perspective. `K` is orientation-independent. **Per-grain
 histogram recipe:** select rows with `grain_i == g` or `grain_j == g`, and
 negate `H` where `g == grain_j` (`curvature_hist.plt`'s `grain` variable does
-exactly this). Flat geometries are exactly planar, so every row reports
-`H = K = 0`. Degenerate samples (near-zero level-set gradient) are dropped
+exactly this). The `summary.csv` `curvature` rows aggregate all samples with
+the same weights; there `H_mean_invA` orients every boundary outward from the
+smaller-volume grain of its pair (positive = the smaller grain is convex), so
+it does not depend on how the grains are numbered, while `boundaries.csv` and
+this file keep the `grain_i → grain_j` sign. Flat geometries are exactly
+planar, so every row reports `H = K = 0`. Degenerate samples (near-zero level-set gradient) are dropped
 before writing and tracked by gate **G16**. Per-grain, `Σ K·dA` over a
 grain's own retained rows is INTENDED to sit well below the grain's full
 closed-surface Gauss-Bonnet budget (face-interior sampling excludes the
 edge/vertex angle-defects meant to carry most of that budget for a
 polyhedral grain) — but in practice is NOT reliably ≈0, or even reliably
-small: gate **G21**'s own calibration found near-flat baselines already
-cluster around one topological unit (4π), and ordinary curved runs
-routinely reach several multiples of it (see `docs/gates.md` G21 for the
-full numbers) — a standing reliability caveat on this file's H/K columns
+small: gate **G21**'s own calibration found near-flat baselines reaching
+up to about one topological unit (4π), and curved runs up to several
+multiples of it (see `docs/gates.md` G21 for the full numbers) — a standing reliability caveat on this file's H/K columns
 for that run, not proof the model is wrong.
 
 **`doping.csv`** (`doping.dopants` non-empty) — one row per (grain, dopant)

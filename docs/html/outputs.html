@@ -479,11 +479,11 @@ warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of 
 </tr>
 <tr>
 <td><code>H_mean_invA</code>, <code>H_std_invA</code>, <code>H_abs_mean_invA</code></td>
-<td>area-weighted mean/std/mean-</td>
+<td>surface-area-weighted mean/std/mean-</td>
 </tr>
 <tr>
 <td><code>K_mean_invA2</code>, <code>K_std_invA2</code></td>
-<td>area-weighted mean/std local Gaussian curvature (1/Å²); <code>analysis.gb_curvature</code> only</td>
+<td>surface-area-weighted mean/std local Gaussian curvature (1/Å²); <code>analysis.gb_curvature</code> only</td>
 </tr>
 <tr>
 <td><code>curv_n_samples</code></td>
@@ -630,7 +630,7 @@ polygon with <code>H = K = 0</code> (flat geometry):</p>
 </tr>
 <tr>
 <td><code>area_A2</code></td>
-<td>the sample's area weight (Å²)</td>
+<td>the sample's surface-area weight (Å²): the exact polygon area (flat), or the voxel-face area divided by ‖n̂‖₁ (curved), i.e. the true-surface area the sample represents — a staircase over-counts a surface of unit normal n̂ by ‖n̂‖₁</td>
 </tr>
 <tr>
 <td><code>H_invA</code></td>
@@ -648,17 +648,20 @@ convex (e.g. a sphere of grain <code>i</code> in a matrix <code>j</code> has <co
 for <code>grain_j</code>'s perspective. <code>K</code> is orientation-independent. <strong>Per-grain
 histogram recipe:</strong> select rows with <code>grain_i == g</code> or <code>grain_j == g</code>, and
 negate <code>H</code> where <code>g == grain_j</code> (<code>curvature_hist.plt</code>'s <code>grain</code> variable does
-exactly this). Flat geometries are exactly planar, so every row reports
-<code>H = K = 0</code>. Degenerate samples (near-zero level-set gradient) are dropped
+exactly this). The <code>summary.csv</code> <code>curvature</code> rows aggregate all samples with
+the same weights; there <code>H_mean_invA</code> orients every boundary outward from the
+smaller-volume grain of its pair (positive = the smaller grain is convex), so
+it does not depend on how the grains are numbered, while <code>boundaries.csv</code> and
+this file keep the <code>grain_i → grain_j</code> sign. Flat geometries are exactly
+planar, so every row reports <code>H = K = 0</code>. Degenerate samples (near-zero level-set gradient) are dropped
 before writing and tracked by gate <strong>G16</strong>. Per-grain, <code>Σ K·dA</code> over a
 grain's own retained rows is INTENDED to sit well below the grain's full
 closed-surface Gauss-Bonnet budget (face-interior sampling excludes the
 edge/vertex angle-defects meant to carry most of that budget for a
 polyhedral grain) — but in practice is NOT reliably ≈0, or even reliably
-small: gate <strong>G21</strong>'s own calibration found near-flat baselines already
-cluster around one topological unit (4π), and ordinary curved runs
-routinely reach several multiples of it (see <code>docs/gates.md</code> G21 for the
-full numbers) — a standing reliability caveat on this file's H/K columns
+small: gate <strong>G21</strong>'s own calibration found near-flat baselines reaching
+up to about one topological unit (4π), and curved runs up to several
+multiples of it (see <code>docs/gates.md</code> G21 for the full numbers) — a standing reliability caveat on this file's H/K columns
 for that run, not proof the model is wrong.</p>
 <p><strong><code>doping.csv</code></strong> (<code>doping.dopants</code> non-empty) — one row per (grain, dopant)
 pair:</p>

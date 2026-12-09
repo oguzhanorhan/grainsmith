@@ -297,9 +297,9 @@ fit (grains too small relative to the section resolution).</p>
 <p><strong>G21 Gauss-Bonnet residual (WARN).</strong> The per-grain face-interior curvature
 residual exceeded one topological unit (4π). This is a standing, coarse
 fidelity caveat on the <code>gb_curvature.csv</code> H/K columns for the current
-estimator — it routinely fires on ordinary curved runs (and even near-flat
-ones), and does <strong>not</strong> shrink by refining <code>analysis.voxel_grid</code> over the
-tested range. It never touches the atomistic output itself (G3/G4/G7
+estimator — it often fires on ordinary curved runs (occasionally even on
+near-flat ones), and does <strong>not</strong> shrink by refining <code>analysis.voxel_grid</code>
+over the tested range. It never touches the atomistic output itself (G3/G4/G7
 already certify that independently); treat a WARN here as a reminder to
 read curvature numbers with that caveat in mind, not as an actionable
 defect by itself. See <code>docs/gates.md</code> G21 for the calibration numbers.</p>

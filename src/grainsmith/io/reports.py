@@ -162,16 +162,22 @@ def write_gb_curvature_csv(result: CurvatureResult, path: Path) -> None:
     """gb_curvature.csv — local GB curvature samples.
 
     Rows follow the tess.adjacency() pair order of *result* and the
-    deterministic sample order within each pair.
+    deterministic sample order within each pair.  ``area_A2`` is the
+    sample's surface-area weight, ``PairCurvature.integration_weights``:
+    the exact polygon area on the flat path, ``A_face/‖n̂‖₁`` on the voxel
+    path — the same weight the boundaries.csv H/K aggregates, the
+    summary.csv curvature rows and gate G21 use, so ``Σ K·area_A2`` over a
+    grain's rows reproduces its G21 value.
     """
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(GB_CURVATURE_COLUMNS)
         for (i, j), pc in result.pairs.items():
+            weights = pc.integration_weights
             for m in range(len(pc.H)):
                 w.writerow([i, j,
                             fmt(pc.points[m, 0]), fmt(pc.points[m, 1]),
-                            fmt(pc.points[m, 2]), fmt(pc.areas[m]),
+                            fmt(pc.points[m, 2]), fmt(weights[m]),
                             fmt(pc.H[m]), fmt(pc.K[m])])
 
 

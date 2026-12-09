@@ -252,8 +252,8 @@ These are stated up front to pre-empt surprises:
   out of the grain-size and sphericity statistics and counted in an
   `n_unresolved` row of those `statistics.csv` sections.
 - The GB-curvature estimator samples face interiors only, so the per-grain
-  Gauss–Bonnet residual (gate G21) routinely exceeds one topological unit
-  (4π) on curved runs, including near-flat ones. It is a warn-only fidelity
+  Gauss–Bonnet residual (gate G21) can exceed one topological unit (4π) on
+  curved runs, occasionally even on near-flat ones. It is a warn-only fidelity
   signal for that estimator, not a defect in the structure — G3/G4
   (volume/topology) and G7 (minimum distance) certify the structure
   independently.

@@ -2263,7 +2263,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>bool</td>
 <td><code>False</code></td>
 <td>—</td>
-<td>Compute local grain-boundary mean/Gaussian curvature (H in 1/Å, K in 1/Å²) at the boundary sample points: appends six area-weighted per-boundary columns to boundaries.csv and writes the local samples to gb_curvature.csv (fixed name). Flat geometry writes exact zeros — planar boundaries have no curvature by construction. Sign: H &gt; 0 means grain_i is locally convex. Not supported with geometry 'voxel_import' (piecewise-constant margins; rejected at config time).</td>
+<td>Compute local grain-boundary mean/Gaussian curvature (H in 1/Å, K in 1/Å²) at the boundary sample points: appends six surface-area-weighted per-boundary columns to boundaries.csv (each voxel-face sample weighted by A_face/‖n̂‖₁, the area of the true surface it represents) and writes the local samples to gb_curvature.csv (fixed name). Flat geometry writes exact zeros — planar boundaries have no curvature by construction. Sign: H &gt; 0 means grain_i is locally convex. Not supported with geometry 'voxel_import' (piecewise-constant margins; rejected at config time).</td>
 </tr>
 <tr>
 <td><code>per_atom_margin</code></td>
