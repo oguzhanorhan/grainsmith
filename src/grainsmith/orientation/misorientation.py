@@ -32,6 +32,8 @@ import numpy as np
 
 from grainsmith.constants import AXIS_CANON_TOL
 from grainsmith.orientation.quaternion import (
+    NEAR_IDENTITY_W,
+    UNIT_NORM_TOL,
     quat_inv,
     quat_mul,
     quat_mul_batch,
@@ -65,6 +67,16 @@ def disorientation_angles(
     matters because this is the annealing inner loop, where only angles
     enter the MDF histogram.  Axes are NOT defined by this reduction; use
     :func:`disorientation` when the axis is needed.
+
+    Angles below 1e-3 rad use the well-conditioned ``2·atan2(‖v‖, |w|)``
+    (``2·arccos(|w|)`` is rounding noise of up to ~3.4e-6° there, e.g. for
+    two orientations related by a symmetry operation); all other angles are
+    the original arccos expression, bit-identical to earlier releases.
+
+    The result is scale-invariant in the inputs: a relative rotation ``m``
+    whose norm differs from 1 by more than ``UNIT_NORM_TOL`` (unnormalised
+    q_i / q_j) is rescaled to unit length first — ``clip(|w|, 0, 1)`` below is
+    a rounding guard only.  Unit inputs are untouched (bit-identical).
     """
     q_i = np.asarray(q_i, dtype=np.float64).reshape(-1, 4)
     q_j = np.asarray(q_j, dtype=np.float64).reshape(-1, 4)
@@ -72,13 +84,33 @@ def disorientation_angles(
     # m = q_i^{-1} ⊗ q_j, vectorized (conjugate of unit quats = inverse)
     inv_i = q_i * np.array([1.0, -1.0, -1.0, -1.0])
     m = quat_mul_batch(inv_i, q_j)                          # (M, 4)
+    nm = np.linalg.norm(m, axis=1)
+    off = (np.abs(nm - 1.0) > UNIT_NORM_TOL) & (nm > 0.0) & np.isfinite(nm)
+    if np.any(off):
+        m[off] /= nm[off, None]
     cand = quat_mul_batch(m[:, None, :], sym[None, :, :])   # (M, Nsym, 4)
     w_max = np.max(np.abs(cand[..., 0]), axis=1)
-    return 2.0 * np.degrees(np.arccos(np.clip(w_max, 0.0, 1.0)))
+    ang = 2.0 * np.degrees(np.arccos(np.clip(w_max, 0.0, 1.0)))
+    # Near-identity rows (angle < 1e-3 rad): arccos(1 − ε) is rounding noise
+    # (identical lattices come out at up to ~3.4e-6° instead of ~1e-14°), so
+    # take the angle from the winning candidate's vector part via atan2.
+    # Every other row keeps the expression above — bit-identical.
+    near = w_max > NEAR_IDENTITY_W
+    if np.any(near):
+        c = cand[near]                                         # (K, Nsym, 4)
+        best = c[np.arange(len(c)), np.argmax(np.abs(c[..., 0]), axis=1)]
+        ang[near] = 2.0 * np.degrees(np.arctan2(
+            np.linalg.norm(best[:, 1:], axis=1), np.abs(best[:, 0])))
+    return ang
+
+
 NEAR_IDENTITY_DEG: float = 1.0e-4
-"""Disorientation angles below this (deg) are the identity: ~4 orders above the rounding
-noise of arccos near w = 1 (~3e-6 deg) and ~2 orders below the smallest physical
-misorientation grainsmith resolves (LAGB threshold is degrees)."""
+"""Disorientation angles below this (deg) are the identity: ~2 orders below the
+smallest physical misorientation grainsmith resolves (LAGB threshold is degrees).
+The threshold was set ~4 orders above the rounding noise of the old
+2·arccos(|w|) near w = 1 (~3e-6 deg); the near-identity angle is now computed
+by atan2 (NEAR_IDENTITY_W in quaternion.py), so it is a resolution limit, not a
+noise guard."""
 
 
 @dataclass
@@ -121,6 +153,9 @@ def disorientation(
     """
     sym = np.asarray(sym_quats, dtype=np.float64)
     m = quat_mul(quat_inv(q_i), q_j)
+    nm = float(np.linalg.norm(m))
+    if nm > 0.0 and np.isfinite(nm) and abs(nm - 1.0) > UNIT_NORM_TOL:
+        m = m / nm                       # scale-invariant for unnormalised q_i, q_j
     bases = np.stack([m, quat_inv(m)])                     # (2, 4)
 
     # left[base, a] = S_a ⊗ base
@@ -133,14 +168,16 @@ def disorientation(
     idx = np.unravel_index(int(np.argmin(angles)), angles.shape)
     best_q = cand[idx]
 
-    # The ANGLE is taken from the argmin candidate exactly as before, so it
-    # is bit-identical to every earlier release.
+    # The ANGLE is taken from the argmin candidate by quat_to_axis_angle:
+    # bit-identical to earlier releases for angles >= 1e-3 rad (arccos); below
+    # that it is the atan2 form (NEAR_IDENTITY_W in quaternion.py).
     axis, angle = quat_to_axis_angle(best_q)
     if angle < NEAR_IDENTITY_DEG:          # identity: no axis (z-hat by convention)
         # Two orientations that differ by a symmetry operation (identical lattices,
         # e.g. the twin of a twin of a twin about the same {111}) multiply to
-        # an identity quaternion only up to ~1e-16 in w, i.e. a rounded angle of
-        # ~1e-6 deg, not 0: without this threshold such a pair reached
+        # an identity quaternion only up to ~1e-16 in w, i.e. an angle of
+        # ~1e-14 deg (atan2; ~1e-6 deg of arccos noise in earlier releases),
+        # not exactly 0: without this threshold such a pair reached
         # _canonical_axis with zero-length candidate axes (NaN).
         return Disorientation(angle_deg=0.0, axis_crystal=np.array([0.0, 0.0, 1.0]))
 

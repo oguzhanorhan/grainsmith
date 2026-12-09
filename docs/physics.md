@@ -56,6 +56,21 @@ deviation to ≲ 1e-10°), but for non-cubic lattices the
 12-index rationalisation box is not invariant under the point group, so the choice of
 representative can change both (it is now fixed, hence reproducible).
 
+**Miller indices use the lattice metric.** Directions `[uvw]` (`axis_*`, `x_dir_uvw`) and
+their deviations (`axis_dev_deg`, `x_dir_dev_deg`) use the direct metric `G = AᵀA`
+(Cartesian direction `A·[uvw]`); plane normals `(hkl)` (`z_plane_hkl`, `plane_i/j_hkl`) and
+their deviations (`z_plane_dev_deg`, `plane_i/j_dev_deg`) use the reciprocal metric `G* = G⁻¹`
+(Cartesian normal `A⁻ᵀ·(hkl)`); every `*_dev_deg` is the Cartesian angle between the exact
+direction/normal and the integer one. For a cubic cell the metric is
+proportional to the identity and the index-space angle is the physical one (outputs unchanged);
+for every other lattice the two differ by degrees. For a non-cubic lattice the search is
+exhaustive over every primitive integer triple in `[-N, N]³` (± identified; 6337 candidates for
+`N = 12`, the default index bound) and returns the one with the smallest Cartesian angle (ties
+within `1e-8°` → smaller `‖·‖∞`); for `N > 12` the floor/ceil corners of `v·d` plus the rounded
+candidate are scanned (**not exhaustive**). A cubic cell keeps the index-space round scan over
+denominators `1…N` (**not exhaustive**). The angular deviation is always reported (never an
+exact claim).
+
 **CSL Σ** assignment uses a built-in **cubic** coincidence-site-lattice table; a
 boundary is labelled ΣN when its disorientation lies within the **Brandon**
 window Δθ ≤ 15°/√Σ of an exact CSL rotation [Brandon 1966]. This is a
@@ -121,7 +136,13 @@ non-Voronoi shapes come from.
 **ODF components.** `orientation.scheme: odf_components` builds a discrete ODF
 from weighted components: an Euler centre with isotropic spread (an SO(3) von
 Mises–Fisher small-angle surrogate with the exact Haar sin²(θ/2) correction), a
-fiber component, or one Haar-uniform random fraction. How a component's
+fiber component, or one Haar-uniform random fraction. A fiber
+(`orientation.scheme: fiber`, or a fiber component) aligns a crystal axis with a sample
+direction and spreads the misalignment as a Gaussian kernel on the sphere: with
+`σ = spread_deg`, the angle θ between the crystal axis and the sample direction has density
+per unit solid angle ∝ exp(−θ²/(2σ²)) — that is, θ has pdf ∝ sin θ · exp(−θ²/(2σ²)) on
+[0, π] — and the tilt azimuth and the rotation about the fiber axis are uniform, so there
+is no density singularity at the fiber axis. How a component's
 `weight` is *realised* is `orientation.component_weight_basis`: `"count"`
 draws each grain's component i.i.d. from `Categorical(weight)`, so `weight`
 is a GRAIN-COUNT fraction; `"volume"` (the default) instead partitions

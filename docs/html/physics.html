@@ -200,6 +200,20 @@ are equivalent for every representative (signed permutations of one triple, same
 deviation to ≲ 1e-10°), but for non-cubic lattices the
 12-index rationalisation box is not invariant under the point group, so the choice of
 representative can change both (it is now fixed, hence reproducible).</p>
+<p><strong>Miller indices use the lattice metric.</strong> Directions <code>[uvw]</code> (<code>axis_*</code>, <code>x_dir_uvw</code>) and
+their deviations (<code>axis_dev_deg</code>, <code>x_dir_dev_deg</code>) use the direct metric <code>G = AᵀA</code>
+(Cartesian direction <code>A·[uvw]</code>); plane normals <code>(hkl)</code> (<code>z_plane_hkl</code>, <code>plane_i/j_hkl</code>) and
+their deviations (<code>z_plane_dev_deg</code>, <code>plane_i/j_dev_deg</code>) use the reciprocal metric <code>G* = G⁻¹</code>
+(Cartesian normal <code>A⁻ᵀ·(hkl)</code>); every <code>*_dev_deg</code> is the Cartesian angle between the exact
+direction/normal and the integer one. For a cubic cell the metric is
+proportional to the identity and the index-space angle is the physical one (outputs unchanged);
+for every other lattice the two differ by degrees. For a non-cubic lattice the search is
+exhaustive over every primitive integer triple in <code>[-N, N]³</code> (± identified; 6337 candidates for
+<code>N = 12</code>, the default index bound) and returns the one with the smallest Cartesian angle (ties
+within <code>1e-8°</code> → smaller <code>‖·‖∞</code>); for <code>N &gt; 12</code> the floor/ceil corners of <code>v·d</code> plus the rounded
+candidate are scanned (<strong>not exhaustive</strong>). A cubic cell keeps the index-space round scan over
+denominators <code>1…N</code> (<strong>not exhaustive</strong>). The angular deviation is always reported (never an
+exact claim).</p>
 <p><strong>CSL Σ</strong> assignment uses a built-in <strong>cubic</strong> coincidence-site-lattice table; a
 boundary is labelled ΣN when its disorientation lies within the <strong>Brandon</strong>
 window Δθ ≤ 15°/√Σ of an exact CSL rotation [Brandon 1966]. This is a
@@ -254,7 +268,13 @@ non-Voronoi shapes come from.</p>
 <p><strong>ODF components.</strong> <code>orientation.scheme: odf_components</code> builds a discrete ODF
 from weighted components: an Euler centre with isotropic spread (an SO(3) von
 Mises–Fisher small-angle surrogate with the exact Haar sin²(θ/2) correction), a
-fiber component, or one Haar-uniform random fraction. How a component's
+fiber component, or one Haar-uniform random fraction. A fiber
+(<code>orientation.scheme: fiber</code>, or a fiber component) aligns a crystal axis with a sample
+direction and spreads the misalignment as a Gaussian kernel on the sphere: with
+<code>σ = spread_deg</code>, the angle θ between the crystal axis and the sample direction has density
+per unit solid angle ∝ exp(−θ²/(2σ²)) — that is, θ has pdf ∝ sin θ · exp(−θ²/(2σ²)) on
+[0, π] — and the tilt azimuth and the rotation about the fiber axis are uniform, so there
+is no density singularity at the fiber axis. How a component's
 <code>weight</code> is <em>realised</em> is <code>orientation.component_weight_basis</code>: <code>"count"</code>
 draws each grain's component i.i.d. from <code>Categorical(weight)</code>, so <code>weight</code>
 is a GRAIN-COUNT fraction; <code>"volume"</code> (the default) instead partitions
