@@ -82,7 +82,12 @@ class TwinFlatTessellation(FlatTessellation):
             dist_ab = float(np.linalg.norm(self._centroid[b] + c.s - self._centroid[a]))
             fa = FlatFace(neighbor_id=b, vertices=c.poly.copy(), area=c.area,
                           unit_normal=c.n.copy(), seed_distance=dist_ab)
-            fb = FlatFace(neighbor_id=a, vertices=c.poly - c.s[None, :],
+            # c.poly winds CCW about c.n; reverse cyclic order so fb winds CCW about -c.n,
+            # while keeping p0 first ([p0, p_{m-1}, ..., p1]) so _plane_margin (and therefore
+            # ownership and overlap removal) is bit-identical to the previous release.
+            P = c.poly - c.s[None, :]
+            fb = FlatFace(neighbor_id=a,
+                          vertices=np.ascontiguousarray(np.concatenate([P[:1], P[:0:-1]])),
                           area=c.area, unit_normal=-c.n, seed_distance=dist_ab)
             faces[a].append(fa)
             faces[b].append(fb)

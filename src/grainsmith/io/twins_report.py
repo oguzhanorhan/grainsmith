@@ -305,6 +305,16 @@ def _thin_and_junction_lines(r: dict, twins_cfg) -> list[str]:
     ]
 
 
+def _lamella_sep_clause(r: dict, s_min: int) -> str:
+    """Summary clause for lamella mirror-layer separations; hides the -1 sentinel when there are none."""
+    n_sep = r["n_lamella_separations"]
+    if n_sep == 0 or r["min_mirror_separation"] < 0:
+        return (f"{n_sep}; no separations (s_min = {s_min}); below s_min: "
+                f"**{r['n_separation_below_smin']}**")
+    return (f"{n_sep}; minimum s = **{r['min_mirror_separation']}** "
+            f"(s_min = {s_min}); below s_min: **{r['n_separation_below_smin']}**")
+
+
 def write_twins_report_md(res, twins_cfg, path: Path) -> None:
     """Human-readable twins report (what was built, the gates, the diagnostics)."""
     r = res.report
@@ -357,9 +367,7 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         "",
         f"* coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
         f"**{r['n_registry_failures']}**",
-        f"* lamella mirror-layer separations: {r['n_lamella_separations']}; minimum s = "
-        f"**{r['min_mirror_separation']}** (s_min = {twins_cfg.s_min}); below s_min: "
-        f"**{r['n_separation_below_smin']}**",
+        f"* lamella mirror-layer separations: {_lamella_sep_clause(r, twins_cfg.s_min)}",
         f"* cut-plane layers at creation: minimum {r['creation_min_extent_layers']:.3f} "
         f"(m_min = {twins_cfg.m_min}); pieces below m_min at creation: "
         f"**{r['n_creation_below_mmin']}**",
@@ -467,8 +475,7 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
         f"{r['box_volume_closure_rel']:.1e}, piece surface area {r['max_piece_area_closure_rel']:.1e}",
         f"* G28 coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
         f"**{r['n_registry_failures']}**",
-        f"* G29 lamella separations: {r['n_lamella_separations']}; minimum s = **{r['min_mirror_separation']}** "
-        f"(s_min = {twins_cfg.s_min}); below s_min: **{r['n_separation_below_smin']}**; smallest domain thickness "
+        f"* G29 lamella separations: {_lamella_sep_clause(r, twins_cfg.s_min)}; smallest domain thickness "
         f"at creation (period-aware) {r['creation_min_extent_layers']:.3f} layers (m_min = {twins_cfg.m_min}), "
         f"below m_min: **{r['n_creation_below_mmin']}**",
         f"* G30 same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "

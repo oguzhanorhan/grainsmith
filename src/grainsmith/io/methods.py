@@ -93,9 +93,13 @@ def _commensurate_geometry_text(config, twin_res, ab: _Abbrevs) -> str:
             f"{L[2]:.4f} Å along {info.get('axes', 'x, y, z')}, are exact vectors of the {ab.fcc()} lattice "
             f"(a = {r['a_A']:g} Å)")
     if cm.kind == "bicrystal":
+        bp = info.get("boundary_plane")
+        plane = (f"({bp[0]} {bp[1]} 0)[001]"
+                 if bp is not None and len(bp) >= 2 else "n/a")
+        sigma = info.get("sigma")
+        sigma_str = f"Σ{sigma}" if sigma is not None else "Σ n/a"
         head += (f" and of the coincidence-site lattice of the two grains (symmetric tilt boundary "
-                 f"({cm.resolved['boundary_plane'][0]} {cm.resolved['boundary_plane'][1]} 0)[001], "
-                 f"Σ{cm.resolved['sigma']}; two boundaries, one of them through the periodic wrap; "
+                 f"{plane}, {sigma_str}; two boundaries, one of them through the periodic wrap; "
                  f"grain 2 is grain 1 rotated by 180° about the boundary normal and rigidly translated "
                  f"by {r.get('translation_mode', 'n/a')} -> "
                  f"({', '.join(f'{x:.3f}' for x in r.get('translation_uvw', []))}) of its conventional cell)")
@@ -131,6 +135,11 @@ def _crystal_domains_text(tess) -> str:
             "count crystal domains.")
 
 
+def _no_lamella_separations(r: dict) -> bool:
+    """True when a twin report has no lamella separations (min_mirror_separation == -1 sentinel)."""
+    return r.get("n_lamella_separations") == 0 or int(r["min_mirror_separation"]) < 0
+
+
 def _commensurate_twins_text(config, twin_res, tess) -> str:
     """METHODS paragraph of the twin planes of a commensurate run."""
     tw = config.twins
@@ -152,10 +161,13 @@ def _commensurate_twins_text(config, twin_res, tess) -> str:
                 f"({'seeded random' if cm.random_families is not None else 'explicit'}): every piece of a "
                 "lattice class is cut by all periodic images of pairs of parallel {111} twin planes, "
                 "lamella thickness a multiple of 3 layers")
+    sep_text = ("there are no lamella mirror-layer separations"
+                if _no_lamella_separations(r)
+                else f"the minimum mirror-layer separation is {r['min_mirror_separation']}")
     return (what + f". Mirror-layer separations are at least s_min = {tw.s_min} layers (no stacking "
             f"faults). The finished model contains {r['n_pieces']} pieces; {r['n_registry_failures']} of "
             f"{r['n_coherent_contacts']} coherent contacts fail the re-measured three-dimensional "
-            f"registry test, the minimum mirror-layer separation is {r['min_mirror_separation']}, and "
+            f"registry test, {sep_text}, and "
             f"{r['identity_contacts']['perfect']} same-orientation contacts are perfect continuations "
             f"({r['identity_contacts']['inherited']} inherited, {r['identity_contacts']['new_misfit']} "
             "new-misfit). Gates G27–G32 report these quantities (G30 and G32 are hard in this mode); the "
@@ -761,6 +773,9 @@ def build_methods_md(
                f"lines, step {r['crofton_step_A']:g} Å; calibration factor "
                f"{r['crofton_kappa']:.3f})")
         fcc1 = ab.fcc()
+        sep_text = ("there were no lamella mirror-layer separations"
+                    if _no_lamella_separations(r)
+                    else f"the minimum mirror-layer separation was {r['min_mirror_separation']}")
         paras.append(
             f"Every grain of the tessellation was treated as a twin-related domain "
             f"(TRD) with its own {fcc1} lattice (a = {a_cu:g} Å, d111 = {r['d111_A']:.4f} Å). "
@@ -793,8 +808,7 @@ def build_methods_md(
             + f". The run produced {r['n_pieces']} pieces from {r['n_trd']} TRDs with a "
             f"coherent Σ3 area fraction of {r['f3_coherent']:.4f} (strict Σ9 "
             f"{r['strict_f9']:.4f}); {r['n_registry_failures']} of {r['n_coherent_contacts']} "
-            f"coherent contacts failed the re-measured registry test, the minimum mirror-"
-            f"layer separation was {r['min_mirror_separation']}, and the self-join "
+            f"coherent contacts failed the re-measured registry test, {sep_text}, and the self-join "
             f"diagnostic of the untwinned tessellation was '{r['selfjoin_level']}'. "
             f"Gates G27–G32 report these quantities; the same seed reproduces the model "
             f"bit-for-bit." + _twin_ids_text() + _crystal_domains_text(tess))
