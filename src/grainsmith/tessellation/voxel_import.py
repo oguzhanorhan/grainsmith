@@ -47,6 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
+from grainsmith.constants import SINGLE_WINDOW_TOL
 from grainsmith.errors import ConfigError, TessellationError
 from grainsmith.memory import build_memory_guard_message
 from grainsmith.tessellation.base import Tessellation
@@ -116,6 +117,11 @@ class VoxelTessellation(Tessellation):
         the grid shape comes from the file).
     periodic : per-axis periodicity flags.
     """
+
+    margin_is_smooth: bool = False
+    """The margin is the distance transform of a label staircase, not a smooth
+    signed distance: its level-set derivatives are not curvatures
+    (``analysis.curvature`` refuses such a tessellation)."""
 
     def __init__(
         self,
@@ -236,16 +242,40 @@ class VoxelTessellation(Tessellation):
         return self._labels[self._voxel_index(X)].astype(np.int32)
 
     def owns(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Compact home-cell ownership: the label match of the point's lift
+        inside the per-axis window of grain *i*.
+
+        The windows carry the ``SINGLE_WINDOW_TOL`` band of
+        :class:`~grainsmith.tessellation.single.SingleCrystalTessellation`
+        and :func:`~grainsmith.atoms.fill.fill_grain`.  A commensurate atom
+        plane can sit exactly on a window edge, where float64 rounding
+        decides which side of a strict test it lands on:
+
+        - periodic axis: the half-open fundamental window
+          ``[c − L/2 − tol·L, c + L/2 − tol·L)`` — still one lift per torus
+          point (the window has length L), but a plane on the edge is owned
+          by exactly one of its two lifts instead of by both or neither;
+        - free axis: the closed ``[−tol·L, (1 + tol)·L]`` — both wall planes
+          are kept (``fill_grain`` clamps the atoms of the band onto the
+          wall, gate G8 weights them as wall atoms), where a strict
+          ``0 ≤ x ≤ L`` dropped a plane whose coordinate rounded to −9e−16
+          or L + 9e−16.
+
+        Away from the edges (every point of a non-commensurate lattice) the
+        result is unchanged.
+        """
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         keep = np.ones(len(X), dtype=bool)
         c = self._seeds_arr[i]
         for ax in range(3):
-            d = X[:, ax] - c[ax]
+            tol = SINGLE_WINDOW_TOL * self._L[ax]
             if self._periodic[ax]:
+                d = X[:, ax] - c[ax]
                 half = 0.5 * self._L[ax]
-                keep &= (d >= -half) & (d < half)   # fundamental window
+                keep &= (d >= -half - tol) & (d < half - tol)
             else:
-                keep &= (X[:, ax] >= 0.0) & (X[:, ax] <= self._L[ax])
+                keep &= ((X[:, ax] >= -tol)
+                         & (X[:, ax] <= self._L[ax] + tol))
         if not np.any(keep):
             return keep
         keep[keep] = self._labels[self._voxel_index(X[keep])] == i

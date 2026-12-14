@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_MAX_SPECIES_LABEL_LEN = 2
+"""Atom species are stored in two-character arrays (``atoms/fill.py``, ``atoms/doping.py``)."""
+
 
 def _model_at(loc: tuple[Any, ...]) -> type[BaseModel] | None:
     """The nested config model at schema path *loc* (best effort).
@@ -274,6 +277,16 @@ def resolve_config(
     for label, crys in crystal_blocks:
         assert crys.wyckoff_sites is not None  # Rule 27 resolved this
         for k, site in enumerate(crys.wyckoff_sites):
+            # Atom species live in fixed-width two-character arrays (atoms/fill.py, atoms/doping.py): a longer
+            # label would be cut to two characters and merged with another species (its mass override and
+            # type map would silently be those of the shorter symbol).
+            for sp in (site.element if isinstance(site.element, dict) else {site.element: 1.0}):
+                if len(sp) > _MAX_SPECIES_LABEL_LEN:
+                    raise ConfigError(
+                        f"{label}.wyckoff_sites[{k}]: species label {sp!r} has {len(sp)} characters; atom "
+                        f"species are stored as chemical symbols of at most {_MAX_SPECIES_LABEL_LEN} "
+                        "characters (a longer label would be silently truncated and merged with another "
+                        "species). Use the element symbol.")
             if not isinstance(site.element, dict):
                 continue
             if any((not math.isfinite(x)) or x <= 0.0
@@ -732,7 +745,7 @@ def resolve_config(
                 "boundaries.voxel_import.euler_dataset requires a "
                 "DREAM.3D HDF5 file — .npy carries no orientation data."
             )
-        # K-9: the content digest of the label field (streamed; a re-loaded resolved config is checked)
+        # the content digest of the label field (streamed; a re-loaded resolved config is checked)
         _pin_input_digest(vi, vi.file, "boundaries.voxel_import")
         # Rule 18: generation-only grain controls are ignored — warn.
         if config.grains.lloyd_iterations > 0:
@@ -866,6 +879,12 @@ def resolve_config(
         preset_sg = {"fcc": 225, "bcc": 229, "hcp": 194}
         for k, d in enumerate(config.doping.dopants):
             where = f"doping.dopants[{k}] ({d.element})"
+            if len(d.element) > _MAX_SPECIES_LABEL_LEN:
+                raise ConfigError(
+                    f"{where}: species label {d.element!r} has {len(d.element)} characters; atom species "
+                    f"are stored as chemical symbols of at most {_MAX_SPECIES_LABEL_LEN} characters (a longer "
+                    "label would be silently truncated and merged with another species). Use the element "
+                    "symbol.")
             if (d.element not in ATOMIC_MASSES
                     and d.element not in masses_override):
                 raise ConfigError(
@@ -945,6 +964,12 @@ def _twins_rule31(config: RunConfig) -> None:
     assert crys.wyckoff_sites is not None                      # Rule 27
     lat = crys.lattice
     sites = crys.wyckoff_sites
+    if len(sites) == 1 and isinstance(sites[0].element, dict) and len(sites[0].element) > 1:
+        raise ConfigError(
+            "twins (Rule 31): the coherent-twin generator supports MONATOMIC FCC crystals only, but the 4a "
+            f"site carries a mixed occupancy {sites[0].element}: the species of every lattice site is drawn "
+            "independently, so a {111} twin plane is not a mirror plane of the decorated lattice. Give one "
+            "element (or an occupancy with a single element), or remove 'twins'.")
     ok = (crys.space_group.number == 225 and lat is not None and lat.a is not None
           and len(sites) == 1
           and all(abs(((x + 0.5) % 1.0) - 0.5) < 1e-9 for x in sites[0].coords)
@@ -1042,14 +1067,23 @@ def _resolve_twins(config: RunConfig) -> None:
     box_vol = _twins_box_volume(config)
     n = int(config.grains.number)
     d_eq = (6.0 * box_vol / (math.pi * n)) ** (1.0 / 3.0)
-    need = (3 if tw.mode == "lamella" else 2) * tw.m_min * d111
+    # Every piece is >= m_min layers; the twin slab of a lamella (two PARALLEL coherent planes) also has a
+    # mirror-layer separation >= s_min (engine.py).  A bsp operation has no parallel pair.
+    lamella = tw.mode == "lamella"
+    twin_layers = max(tw.s_min, tw.m_min) if lamella else tw.m_min
+    need = ((2 * tw.m_min + twin_layers) if lamella else 2 * tw.m_min) * d111
     if d_eq < need:
+        if twin_layers == tw.m_min:
+            stack = f"{3 if lamella else 2} pieces x m_min={tw.m_min} layers"
+            lower = "lower m_min (m_min >= 3 is mandatory)"
+        else:
+            stack = (f"m_min={tw.m_min} + s_min={tw.s_min} + m_min={tw.m_min} layers (matrix | twin "
+                     "slab | matrix)")
+            lower = "lower m_min or s_min (both >= 3 are mandatory)"
         raise ConfigError(
             f"twins (Rule 34a): the mean TRD (equivalent-sphere diameter {d_eq:.1f} A) is "
             f"smaller than the {need:.1f} A needed to host one {tw.mode} operation "
-            f"({3 if tw.mode == 'lamella' else 2} pieces x m_min={tw.m_min} layers x "
-            f"d111={d111:.3f} A). Enlarge the box, reduce grains.number or lower m_min "
-            "(m_min >= 3 is mandatory).")
+            f"({stack} x d111={d111:.3f} A). Enlarge the box, reduce grains.number or {lower}.")
     if tw.thickness is not None and tw.thickness.median_layers * d111 > d_eq:
         log.warning(
             "twins (Rule 34b): the median lamella thickness (%.1f layers = %.1f A) exceeds "
@@ -1080,7 +1114,7 @@ def _resolve_twins(config: RunConfig) -> None:
     _ma = type(tw.sample).model_fields["min_area_A2"].default
     if "min_area_A2" in tw.sample.model_fields_set and tw.sample.min_area_A2 != _ma:
         log.warning(
-            "twins.sample.min_area_A2=%g has no effect on gate decisions (B3 fix): the "
+            "twins.sample.min_area_A2=%g has no effect on gate decisions: the "
             "build-time gates now judge every contact of any area, exactly as the final "
             "audit does (default %g). The key is kept for configuration compatibility only.",
             tw.sample.min_area_A2, _ma)
@@ -1091,7 +1125,10 @@ def _resolve_twins(config: RunConfig) -> None:
         # REAL area.
         eta = float(tw.capacity_eta)
         L_eff = box_vol ** (1.0 / 3.0)
-        x = 2.78 * n ** (1.0 / 3.0) / L_eff * tw.m_min * d111
+        # lambda_min: the thinnest twin piece the engine can make -- the twin slab of a lamella has
+        # >= max(s_min, m_min) layers (Rule 34a), a bsp piece >= m_min
+        lam_layers = max(tw.s_min, tw.m_min) if tw.mode == "lamella" else tw.m_min
+        x = 2.78 * n ** (1.0 / 3.0) / L_eff * lam_layers * d111
         f3_max = 1.0 / (1.0 + x / eta)
         if tw.f3_target > f3_max:
             log.warning(
@@ -1185,7 +1222,7 @@ def _resolve_commensurate(config: RunConfig) -> None:
     from grainsmith.config.schema import TwinsConfig
 
     for key in ("f3_target", "f9_target", "tolerance", "max_generation", "p_multi",
-                "twinned_fraction", "min_piece_volume_A3"):
+                "twinned_fraction", "min_piece_volume_A3", "capacity_eta"):
         default = TwinsConfig.model_fields[key].default
         if getattr(tw, key) != default:
             raise ConfigError(
@@ -1269,7 +1306,8 @@ def _resolve_commensurate(config: RunConfig) -> None:
             raise ConfigError(
                 f"{where} (Rule 40a): period_layers = {f.period_layers} is not admissible. The plane "
                 f"images repeat every {Pn} layer(s) in this box, so the family period must divide "
-                f"{Pn} and leave room for two slabs of >= {lo_name} = {max(tw.s_min, tw.m_min)} layers: "
+                f"{Pn} and leave room for two slabs of >= {lo_name} = {max(tw.s_min, tw.m_min)} layers, "
+                f"the twin slab a multiple of 3 (so period >= {fam.period_floor(tw.s_min, tw.m_min)}): "
                 f"admissible periods = {opts}.")
         if f.thickness_layers % 3 != 0:
             raise ConfigError(
@@ -1555,7 +1593,7 @@ def _sha256_file(path: str | Path, field: str) -> str:
 
 
 def _pin_input_digest(owner, path: str, field: str) -> None:
-    """K-9: bind an input file to the resolved config by its content.
+    """Bind an input file to the resolved config by its content.
 
     *owner* is the ``CifConfig`` / ``VoxelImportConfig`` whose ``sha256`` is a DERIVED field (the pattern of
     ``box.resolved_h``).  Absent: the digest of the file as it is NOW is written back, so it lands in
@@ -1572,6 +1610,22 @@ def _pin_input_digest(owner, path: str, field: str) -> None:
             f"{owner.sha256}. The input changed since the configuration (or the resolved_config.yaml it "
             "was loaded from) was written, so a run would not reproduce it. Restore the original file, or "
             "remove 'sha256' to re-resolve against the file as it is now.")
+
+
+def verify_input_digest(path: str | Path, expected: str | None, field: str) -> None:
+    """Re-check, at the moment an input file has been READ, that it still has the SHA-256 recorded by the
+    configuration (``_pin_input_digest``).  ``expected is None`` (a configuration that never went through
+    ``resolve_config``) records nothing to compare with and returns.  A mismatch means the file changed
+    between resolution and reading, so the run would not reproduce its own ``provenance_sha256``: a clear
+    ``ConfigError`` naming the path and both digests."""
+    if expected is None:
+        return
+    actual = _sha256_file(path, f"{field}.sha256")
+    if actual != expected:
+        raise ConfigError(
+            f"{field}: the file {path} changed after the configuration was resolved: it now has SHA-256 "
+            f"{actual}, but the configuration records {expected}. A run on it would not reproduce the "
+            "recorded provenance_sha256. Restore the original file, or re-resolve the configuration.")
 
 
 def _resolve_path_with_base_dir(
@@ -1813,12 +1867,14 @@ def _resolve_crystal_cif(
         crystal_cfg.cif.file, base_dir, f"{label}.cif.file")
     if used_fallback:
         crystal_cfg.cif.file = resolved
-    # K-9: the digest of the file bytes is part of the resolved config (checked BEFORE the file is parsed, so a
+    # the digest of the file bytes is part of the resolved config (checked BEFORE the file is parsed, so a
     # changed CIF is reported as such rather than as whatever the parser makes of it)
     _pin_input_digest(crystal_cfg.cif, crystal_cfg.cif.file, f"{label}.cif")
 
+    # the digest pinned above is re-checked against the bytes the parser actually reads
     spec = read_cif_crystal(crystal_cfg.cif.file,
-                             symprec=crystal_cfg.cif.symprec)
+                             symprec=crystal_cfg.cif.symprec,
+                             expected_sha256=crystal_cfg.cif.sha256)
 
     log.info(
         "%s.cif: %s -> space group %d (%s)%s, %d atoms/cell, symprec=%g "

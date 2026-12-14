@@ -26,7 +26,7 @@ from pathlib import Path
 
 import numpy as np
 
-from grainsmith.io.common import Provenance, fmt
+from grainsmith.io.common import Provenance, atomic_writer, fmt
 from grainsmith.io.reports import _cell, _open_csv
 from grainsmith.orientation.quaternion import quat_to_bunge
 
@@ -89,6 +89,7 @@ def write_odf_mtex(
     volume_weights: np.ndarray,
     provenance: Provenance,
     atom_counts: np.ndarray | None = None,
+    import_name: str = "odf_mtex.txt",
 ) -> None:
     """odf_mtex.txt: per-grain ``phi1 Phi phi2 weight [atom_fraction]`` rows
     (degrees, Bunge) with an MTEX import one-liner in the ``%`` comment
@@ -110,6 +111,9 @@ def write_odf_mtex(
     systematically over-represented in ``atom_fraction`` (gate G26 reports
     the total-variation distance between the two).
 
+    ``import_name`` is the file name the MTEX one-liner loads: the name the
+    file is written under (``odf_mtex_<phase>.txt`` in a multiphase run).
+
     When ``atom_counts`` is ``None``, or its sum is zero, the file is
     exactly the four-column ``phi1 Phi phi2 weight`` form -- byte for byte
     what this function wrote before ``atom_fraction`` existed.
@@ -126,13 +130,13 @@ def write_odf_mtex(
         if total != 0.0:
             atom_fractions = counts / total
 
-    with path.open("w", encoding="utf-8", newline="\n") as fh:
+    with atomic_writer(path) as fh:
         fh.write(f"% {provenance.line()}\n")
         fh.write("% per-grain Bunge Euler angles (degrees) + "
                  "volume-fraction weights\n")
         if atom_fractions is None:
             fh.write("% MTEX import:\n")
-            fh.write("%   ori = loadOrientation_generic('odf_mtex.txt', "
+            fh.write(f"%   ori = loadOrientation_generic('{import_name}', "
                      "'CS', cs, 'ColumnNames', "
                      "{'phi1' 'Phi' 'phi2' 'weight'}, 'Bunge', 'degree');\n")
             fh.write("% phi1 Phi phi2 weight\n")
@@ -152,7 +156,7 @@ def write_odf_mtex(
                      "in atom_fraction. Gate G26 reports the "
                      "total-variation distance between the two.\n")
             fh.write("% MTEX import:\n")
-            fh.write("%   ori = loadOrientation_generic('odf_mtex.txt', "
+            fh.write(f"%   ori = loadOrientation_generic('{import_name}', "
                      "'CS', cs, 'ColumnNames', "
                      "{'phi1' 'Phi' 'phi2' 'weight' 'atom_fraction'}, "
                      "'Bunge', 'degree');\n")

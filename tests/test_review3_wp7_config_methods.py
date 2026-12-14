@@ -615,16 +615,20 @@ def test_b9a_rule_40a_period_message_names_m_min_when_it_is_the_floor(tmp_path):
     assert "s_min = 3 layers: admissible" not in msg
 
 
-def test_b9a_rule_40a_period_message_is_unchanged_when_m_min_does_not_exceed_s_min(tmp_path):
-    for twins, floor in (({}, 3), ({"m_min": 3}, 3), ({"s_min": 4, "m_min": 4}, 4), ({"s_min": 5, "m_min": 3}, 5)):
+def test_b9a_rule_40a_period_message_names_s_min_when_m_min_does_not_exceed_it(tmp_path):
+    """The twin slab is a multiple of 3, so the shortest period is 3 ceil(floor / 3) + floor: 6 for a floor of 3,
+    10 for 4, 11 for 5.  A 9-layer image period therefore holds a lamella only for a floor of 3 (4 + 5 layers
+    would fit two slabs of 4, but no multiple of 3 >= 4 leaves 4 matrix layers in 9)."""
+    for twins, floor, pmin in (({}, 3, 6), ({"m_min": 3}, 3, 6), ({"s_min": 4, "m_min": 4}, 4, 10),
+                               ({"s_min": 5, "m_min": 3}, 5, 11)):
         with pytest.raises(ConfigError) as ei:
             resolve_config(_comm_raw(tmp_path, dict(kind="single_crystal", cells=[9, 9, 9],
                                                     families=[dict(_FAM, period_layers=7)]), twins=twins))
         msg = str(ei.value)
         assert msg.endswith(
             "The plane images repeat every 9 layer(s) in this box, so the family period must divide 9 and "
-            f"leave room for two slabs of >= s_min = {floor} layers: admissible periods = "
-            f"{[9] if floor <= 4 else []}."), (twins, msg)
+            f"leave room for two slabs of >= s_min = {floor} layers, the twin slab a multiple of 3 "
+            f"(so period >= {pmin}): admissible periods = {[9] if floor <= 3 else []}."), (twins, msg)
 
 
 # ---- B9 (b): an impossible random film stack is refused at G1 (Rule 38), not after 100 000 draws -------------

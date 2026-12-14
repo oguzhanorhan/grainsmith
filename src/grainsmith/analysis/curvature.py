@@ -34,6 +34,28 @@ weights of a closed smooth surface then sum to its true area.
 ``PairCurvature.areas`` keeps the raw voxel-face area (what
 ``gb_curvature.csv`` reports).  Flat samples are exact polygons and carry no
 weights (``weights is None`` ⇒ ``areas`` are the weights).
+
+Known limitation — ridges of φ.  ``margin()`` is a minimum over the competing
+seeds and periodic images, so φ = margin_i − margin_j has C⁰ ridges where the
+minimising competitor changes.  A ridge meets the (i, j) boundary only at a
+triple line / cell edge, but it continues into both grains, so a stencil
+within ~√2 h of such an edge straddles it and differentiates across a kink.
+Measured on PLANAR faces (exact H = K = 0; a two-grain periodic diagram at 32,
+64, 128 voxels per edge): the stencils that stay on one branch give
+|K| < 2e-5 Å⁻² and ⟨|H|⟩ < 6e-4 Å⁻¹ (exact to roundoff), while the straddling
+ones — 30 %, 15 %, 8 % of the samples — carry all of ∮K dA = −3.3, −3.3,
+−7.0 × 4π, with max |K| ≈ 15/h² (K does not converge with h).  The cure is
+to differentiate the smooth level set of the two seeds / images that bound
+the face at the sample, which only the tessellation classes can supply; a
+test on the 19 stencil values alone cannot flag every straddling stencil (a
+kink through the stencil centre, or aligned with a grid axis, is consistent
+with a quadratic).  Until then the H, K of samples within one or two voxels
+of a cell edge, and the per-grain Gauss–Bonnet totals of gate G21, carry that
+error.
+
+An imported label field (``VoxelTessellation``) is refused: its margin is the
+distance transform of a staircase, whose stencil derivatives give K too large
+by ~1/h² (33×, 130×, 500× at 32, 64, 128 voxels for a sphere).
 """
 from __future__ import annotations
 
@@ -350,6 +372,14 @@ def _curvature_voxel(tess, box_lengths, periodic, vg,
         raise GrainsmithError(
             "gb_curvature on a curved run requires the analysis "
             "VoxelGrid built from its tessellation")
+    if not getattr(tess, "margin_is_smooth", True):
+        raise GrainsmithError(
+            "gb_curvature needs a differentiable boundary level set, but "
+            "this tessellation (an imported label field) measures its margin "
+            "as the distance transform of a voxel staircase: the stencil "
+            "derivatives of that field are not curvatures (K is too large by "
+            "~1/h^2).  Use an analytic backend (flat, weighted, anisotropic, "
+            "warp, perturbed_distance) for boundary curvature.")
     faces = vg.gb_face_samples(periodic)
     adjacency = tess.adjacency()
     if jobs > 1 and len(adjacency) > 1:

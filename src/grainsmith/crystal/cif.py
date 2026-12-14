@@ -43,16 +43,26 @@ per-site Wyckoff letters — the caller (config/resolve.py) surfaces these
 via logging and the pipeline threads them into summary.csv / METHODS.md
 exactly like the manual path's spglib dataset.
 
-Limitation — R-centered space groups (146, 148, 155, 160, 161, 166, 167):
-spglib's standardized cell for these is always the centered HEXAGONAL
-axes convention (a=b, alpha=beta=90 deg, gamma=120 deg), so a CIF
-describing the structure in PRIMITIVE RHOMBOHEDRAL axes (the common
-ICSD/COD/VESTA export convention) reads 1/3 the conventional-cell atom
-count and is rejected with a specific, actionable error (step 4 above,
-the n_atoms_conventional cross-check) rather than the generic
-tolerance-mismatch message. Re-export in hexagonal axes, or use the
-manual ``crystal.space_group`` (``setting: "R"``) / ``crystal.lattice``
-/ ``crystal.wyckoff_sites`` path, which supports both settings directly.
+Limitation — primitive cells.  The crystal is built from spglib's
+CONVENTIONAL standard cell, and grainsmith orientations (Euler angles, the
+``fixed`` / ``imported`` schemes, misorientations) refer to the crystal frame
+of that cell.  A CIF that lists a PRIMITIVE cell of a centered lattice (a
+Materials Project FCC Cu / BCC Fe export, the 60 deg / 109.47 deg
+rhombohedral setting of a cubic crystal, an I- or C-centered primitive cell,
+a one-atom P1 file) reads 1/k of the conventional atom count (k = 2 for
+A/B/C/I centering, 3 for R, 4 for F).  It is NOT re-standardised on the fly —
+the transformation to the conventional cell may include a rigid rotation, and
+silently applying it would rotate the crystal frame under the orientation
+scheme — and is rejected up front, at configuration-resolution time, with a
+:class:`ConfigError` that names the problem and asks for the conventional
+standard cell (no tolerance can change the atom count).  For R-centered
+space groups (146, 148, 155, 160, 161, 166, 167) spglib's conventional cell
+is the centered HEXAGONAL axes convention (a=b, alpha=beta=90 deg,
+gamma=120 deg), so a CIF in PRIMITIVE RHOMBOHEDRAL axes (the common
+ICSD/COD/VESTA export convention) gets its own message; re-export in
+hexagonal axes, or use the manual ``crystal.space_group`` (``setting: "R"``)
+/ ``crystal.lattice`` / ``crystal.wyckoff_sites`` path, which supports both
+settings directly.
 """
 from __future__ import annotations
 
@@ -69,6 +79,13 @@ if TYPE_CHECKING:
     from ase import Atoms
 
 log = logging.getLogger(__name__)
+
+
+class _PrimitiveCellError(ConfigError, CrystalError):
+    """The CIF lists a primitive cell where the conventional standard cell is
+    required.  A problem of the user's input (:class:`ConfigError`, which the
+    command line reports as a one-line diagnostic) that was raised as a
+    :class:`CrystalError` before, so it stays one for existing callers."""
 
 
 @dataclass(frozen=True)
@@ -139,9 +156,33 @@ def _check_full_occupancy(atoms) -> None:
         )
 
 
-def read_cif_crystal(file: str, symprec: float = 1e-4) -> CifCrystalSpec:
+def _cif_payload(raw: bytes, path: Path) -> bytes:
+    """The CIF text ASE would read from *path*: the bytes of the file, decompressed when the name says so
+    (``.gz`` / ``.bz2`` / ``.xz``, the compressions ``ase.io.read`` handles from the file name)."""
+    suffix = path.suffix.lower()
+    if suffix == ".gz":
+        import gzip
+        return gzip.decompress(raw)
+    if suffix == ".bz2":
+        import bz2
+        return bz2.decompress(raw)
+    if suffix == ".xz":
+        import lzma
+        return lzma.decompress(raw)
+    return raw
+
+
+def read_cif_crystal(file: str, symprec: float = 1e-4, *,
+                     expected_sha256: str | None = None) -> CifCrystalSpec:
     """Read *file* with ASE, detect symmetry with spglib, and return a
     :class:`CifCrystalSpec` built entirely from the file's own content.
+
+    *expected_sha256* (optional): the SHA-256 recorded for the file by the configuration
+    (``crystal.cif.sha256``).  When given, the file is read ONCE, the digest of exactly those bytes is
+    compared with it, and the structure is parsed from the same bytes in memory -- a CIF that changed after
+    its digest was taken (a long-running resolve, a file replaced under the run) is a ``ConfigError``
+    instead of a structure that no longer matches the recorded digest.  Without it the file is parsed by
+    ASE from the path as before.
 
     Raises
     ------
@@ -176,7 +217,22 @@ def read_cif_crystal(file: str, symprec: float = 1e-4) -> CifCrystalSpec:
         # ase.io.read is typed `Atoms | list[Atoms]` because it returns a
         # list when `index=` selects multiple images; called without
         # `index=` (as here) it always returns a single Atoms.
-        atoms = cast("Atoms", ase.io.read(str(path)))
+        if expected_sha256 is None:
+            atoms = cast("Atoms", ase.io.read(str(path)))
+        else:
+            import hashlib
+            import io
+
+            raw = path.read_bytes()
+            actual = hashlib.sha256(raw).hexdigest()
+            if actual != expected_sha256:
+                raise ConfigError(
+                    f"crystal.cif.file {path} changed while the configuration was being resolved: the bytes "
+                    f"read for parsing have SHA-256 {actual}, but the digest recorded for this run is "
+                    f"{expected_sha256}. Re-run with the file in a stable state.")
+            atoms = cast("Atoms", ase.io.read(io.BytesIO(_cif_payload(raw, path)), format="cif"))
+    except ConfigError:
+        raise
     except Exception as exc:
         raise ConfigError(f"Failed to read CIF file {path}: {exc}") from exc
 
@@ -225,20 +281,20 @@ def read_cif_crystal(file: str, symprec: float = 1e-4) -> CifCrystalSpec:
     n_atoms_conventional = len(std_types)
 
     if n_atoms_conventional != n_read:
-        # A ratio of exactly 3 for one of the seven R-centered space
-        # groups (146, 148, 155, 160, 161, 166, 167) is NOT a tolerance
-        # artifact: it is the expected primitive/conventional atom-count
-        # ratio when the CIF gives the PRIMITIVE rhombohedral cell (the
-        # common ICSD/COD/VESTA export convention for R-groups) while
-        # spglib's ``std_lattice`` is always the centered HEXAGONAL
-        # conventional cell (3x the primitive-cell volume/atom count).
-        # No amount of symprec tuning changes that ratio, so the generic
-        # "adjust crystal.cif.symprec" hint below would be actively
-        # misleading here — name the real cause instead.
+        # n_std = k * n_read with k >= 2 and a k-fold larger conventional
+        # volume is NOT a tolerance artifact: it is the primitive cell of a
+        # centered lattice (k = 2 for A/B/C/I, 3 for R, 4 for F).  No amount
+        # of symprec tuning changes that ratio, so a hint to "adjust
+        # symprec" would be actively misleading -- name the real cause.
+        multiplicity, rem = divmod(n_atoms_conventional, n_read)
+        vol_read = abs(float(np.linalg.det(np.asarray(lattice))))
+        vol_std = abs(float(np.linalg.det(std_lattice)))
+        is_primitive = (
+            rem == 0 and multiplicity >= 2 and vol_read > 0.0
+            and abs(vol_std / vol_read - multiplicity) <= 0.01 * multiplicity)
         _R_CENTERED_SG = {146, 148, 155, 160, 161, 166, 167}
-        if (number in _R_CENTERED_SG
-                and n_atoms_conventional == 3 * n_read):
-            raise CrystalError(
+        if is_primitive and number in _R_CENTERED_SG and multiplicity == 3:
+            raise _PrimitiveCellError(
                 f"CIF atom-count mismatch for {path}: {n_read} atoms "
                 f"were read but the standardized (hexagonal-axes) "
                 f"conventional cell for space group {number} "
@@ -254,13 +310,38 @@ def read_cif_crystal(file: str, symprec: float = 1e-4) -> CifCrystalSpec:
                 "crystal.lattice / crystal.wyckoff_sites path instead. "
                 "Adjusting crystal.cif.symprec cannot fix this."
             )
+        if is_primitive:
+            a_s, b_s, c_s, al_s, be_s, ga_s = (
+                float(x) for x in cell_to_cellpar(std_lattice))
+            raise _PrimitiveCellError(
+                f"crystal.cif ({path}): the file describes a PRIMITIVE cell "
+                f"({n_read} atom{'s' if n_read != 1 else ''}, "
+                f"V = {vol_read:.5g} A^3), but the detected space group "
+                f"{number} ({international}) has a conventional standard "
+                f"cell {multiplicity}x larger ({n_atoms_conventional} atoms, "
+                f"V = {vol_std:.5g} A^3; a = {a_s:.5g}, b = {b_s:.5g}, "
+                f"c = {c_s:.5g} A, alpha = {al_s:.5g}, beta = {be_s:.5g}, "
+                f"gamma = {ga_s:.5g} deg). grainsmith builds the crystal "
+                "from the conventional standard cell, and orientations "
+                "(Euler angles, fixed/imported schemes) refer to the "
+                "crystal frame of that cell, so a primitive cell is not "
+                "re-standardised for you (that could rotate the crystal "
+                "frame). Supply the conventional standard cell instead — "
+                "e.g. pymatgen "
+                "SpacegroupAnalyzer(structure).get_conventional_standard_"
+                "structure(), or spglib.standardize_cell(cell, "
+                "to_primitive=False) — or use the manual "
+                "crystal.space_group / crystal.lattice / "
+                "crystal.wyckoff_sites path. Adjusting crystal.cif.symprec "
+                "cannot fix this."
+            )
         raise CrystalError(
             f"CIF atom-count mismatch for {path}: {n_read} atoms were "
             f"read from the file but spglib's standardized conventional "
             f"cell has {n_atoms_conventional} atoms — the file may "
-            "describe a non-conventional (e.g. primitive) cell that "
-            "spglib is expanding/reducing; inspect the CIF and adjust "
-            "crystal.cif.symprec if this is a tolerance artifact."
+            "describe a non-primitive, non-conventional cell (e.g. a "
+            "supercell) that spglib is expanding/reducing; inspect the CIF "
+            "and adjust crystal.cif.symprec if this is a tolerance artifact."
         )
 
     # Resolve the setting string (mirrors grainsmith's own Hall-number

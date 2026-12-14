@@ -215,7 +215,7 @@ def _expected_cap_probs(edges_u, sigma_rad):
                       / (2.0 * sigma_rad ** 2))
     tot = integrate.quad(f, 0.0, 2.0, limit=400)[0]
     return np.array([integrate.quad(f, a, b, limit=200)[0] / tot
-                     for a, b in zip(edges_u[:-1], edges_u[1:])])
+                     for a, b in zip(edges_u[:-1], edges_u[1:], strict=True)])
 
 
 def _cap_gof_pvalue(u, sigma_deg, n_bins=24, reach_sigma=4.0):
@@ -385,7 +385,7 @@ def test_yo5_disorientation_angles_of_symmetry_related_orientations():
     ia = rng.integers(0, len(sym), 1000)
     ib = rng.integers(0, len(sym), 1000)
     q_j = np.array([quat_mul(quat_mul(q, sym[a]), sym[b])
-                    for q, a, b in zip(q_i, ia, ib)])
+                    for q, a, b in zip(q_i, ia, ib, strict=True)])
     ang = disorientation_angles(q_i, q_j, sym)
     assert np.max(ang) < 1e-10
 

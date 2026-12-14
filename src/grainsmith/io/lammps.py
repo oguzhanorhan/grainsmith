@@ -17,6 +17,8 @@ Conventions (§8.1):
 """
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +51,13 @@ def _resolve_masses(
     masses: dict[str, float] = {}
     for sp in type_map:
         if masses_override and sp in masses_override:
-            masses[sp] = float(masses_override[sp])
+            m = float(masses_override[sp])
+            # a zero / negative / non-finite mass is not a mass: LAMMPS would write it as given while the
+            # density of summary.csv (which falls back to the table for a falsy 0.0) used another value
+            if not math.isfinite(m) or m <= 0.0:
+                raise ConfigError(
+                    f"output.lammps.masses[{sp}] must be a finite positive mass in amu, got {m!r}")
+            masses[sp] = m
         elif sp in ATOMIC_MASSES:
             masses[sp] = ATOMIC_MASSES[sp]
         else:
@@ -256,7 +264,10 @@ def write_lammps(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with atomic_writer(path) as fh:
-        title = f" | {provenance.title}" if provenance.title else ""
+        # the first line is a single comment line: a line break inside the title would leave the rest of the
+        # title as a bare header line that LAMMPS cannot read (a title without a line break is written as is)
+        one_line = " ".join(re.split(r"\r\n|\r|\n", provenance.title.rstrip("\r\n")))
+        title = f" | {one_line}" if one_line else ""
         fh.write(f"# {provenance.line()}{title}\n")
         box_desc = ("restricted-triclinic box (box.cells: exact "
                     "lattice-multiple single crystal)" if triclinic
@@ -299,7 +310,8 @@ def parse_lammps(path: Path) -> dict:
     Returns dict with keys: ``natoms``, ``ntypes``, ``bounds`` (3,2),
     ``tilt`` ((3,) [xy, xz, yz] or None for an orthogonal box), ``masses``
     {type: amu}, ``ids``, ``types``, ``mol`` (None for atomic), ``pos``
-    (N,3), ``atom_style``.
+    (N,3), ``atom_style``, ``unrecognised`` (header lines that are neither a
+    comment nor a count / bounds / tilt line: LAMMPS cannot read them).
     """
     natoms = ntypes = None
     bounds = np.full((3, 2), np.nan)
@@ -310,6 +322,7 @@ def parse_lammps(path: Path) -> dict:
     types: list[int] = []
     mols: list[int] = []
     pos: list[list[float]] = []
+    unrecognised: list[str] = []
 
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     section = None
@@ -338,6 +351,8 @@ def parse_lammps(path: Path) -> dict:
             elif len(tok) == 6 and tok[3:6] == ["xy", "xz", "yz"]:
                 tilt = np.array([float(tok[0]), float(tok[1]),
                                  float(tok[2])], dtype=np.float64)
+            else:
+                unrecognised.append(line)
         elif section == "Masses":
             tok = line.split()
             masses[int(tok[0])] = float(tok[1])
@@ -363,6 +378,7 @@ def parse_lammps(path: Path) -> dict:
         "mol": np.array(mols, dtype=np.int64) if mols else None,
         "pos": np.array(pos, dtype=np.float64).reshape(-1, 3),
         "atom_style": atom_style,
+        "unrecognised": unrecognised,
     }
 
 
@@ -373,7 +389,7 @@ def parse_lammps_header(path: Path) -> dict:
     Unlike :func:`parse_lammps` this is O(header), not O(N): it is the cheap
     half of gate G10 in ``sampled``/``off`` mode. Returns a dict with
     keys ``natoms``, ``ntypes``, ``bounds`` (3,2), ``tilt`` ((3,) [xy, xz,
-    yz] or None), ``masses`` {type: amu}, ``atom_style``.
+    yz] or None), ``masses`` {type: amu}, ``atom_style``, ``unrecognised``.
     """
     natoms = ntypes = None
     bounds = np.full((3, 2), np.nan)
@@ -382,6 +398,7 @@ def parse_lammps_header(path: Path) -> dict:
     atom_style = None
     axis_of = {"xlo": 0, "ylo": 1, "zlo": 2}
     section = None
+    unrecognised: list[str] = []
     with Path(path).open(encoding="utf-8") as fh:
         first = True
         for raw in fh:
@@ -410,6 +427,8 @@ def parse_lammps_header(path: Path) -> dict:
             elif len(tok) == 6 and tok[3:6] == ["xy", "xz", "yz"]:
                 tilt = np.array([float(tok[0]), float(tok[1]),
                                  float(tok[2])], dtype=np.float64)
+            else:
+                unrecognised.append(line)
     return {
         "natoms": natoms,
         "ntypes": ntypes,
@@ -417,6 +436,7 @@ def parse_lammps_header(path: Path) -> dict:
         "tilt": tilt,
         "masses": masses,
         "atom_style": atom_style,
+        "unrecognised": unrecognised,
     }
 
 
@@ -501,6 +521,7 @@ def gate_g10_lammps(
     sample_k: int = 1000,
     cell_matrix: np.ndarray | None = None,
     mol_of_grain: np.ndarray | None = None,
+    masses: dict[str, float] | None = None,
 ) -> GateResult:
     """G10: verify the written LAMMPS data file against what the writer
     produced — counts, types, bounds, id contiguity, and the
@@ -511,6 +532,11 @@ def gate_g10_lammps(
 
     *mol_of_grain* (twin runs) replaces the contract by molecule id ==
     ``mol_of_grain[grain]`` (the twin code); ``None`` keeps ``grain + 1``.
+
+    *masses* is the per-species override the file was written with
+    (``output.lammps.masses``; ``None``: the table masses): the Masses section is compared with the masses
+    the writer derives from it, so a file written with an override must be checked with the same override.
+    Every atom row read back must be finite and inside the box (orthogonal bounds, or the triclinic cell).
 
     *cell_matrix* (``box.cells``), when given, additionally verifies
     the ``xy xz yz`` tilt-factor line matches the restricted-triclinic box
@@ -530,7 +556,7 @@ def gate_g10_lammps(
     if mode == "full":
         return _gate_g10_full(path, atoms, box_lengths, periodic, vacuum,
                               atom_style, cell_matrix=cell_matrix,
-                              mol_of_grain=mol_of_grain)
+                              mol_of_grain=mol_of_grain, masses=masses)
     if mode == "off":
         return GateResult(
             gate="G10",
@@ -544,7 +570,7 @@ def gate_g10_lammps(
             f"Unknown g10_readback mode {mode!r} (full|sampled|off)")
     return _gate_g10_sampled(path, atoms, box_lengths, periodic, vacuum,
                              atom_style, sample_k, cell_matrix=cell_matrix,
-                             mol_of_grain=mol_of_grain)
+                             mol_of_grain=mol_of_grain, masses=masses)
 
 
 def _check_triclinic_containment(pos: np.ndarray,
@@ -556,13 +582,63 @@ def _check_triclinic_containment(pos: np.ndarray,
     if len(pos) == 0:
         return []
     H = np.asarray(cell_matrix, dtype=np.float64)
+    problems: list[str] = []
+    # NaN fails every comparison below, so a non-finite coordinate used to read as "inside"
+    nonfinite = np.where(~np.isfinite(pos).all(axis=1))[0]
+    if len(nonfinite):
+        problems.append(f"{len(nonfinite)} atom(s) with non-finite coordinates (e.g. row {int(nonfinite[0])})")
     frac = (np.linalg.inv(H) @ pos.T).T
     tol = 1e-9
     bad = np.where((frac < -tol) | (frac >= 1.0 + tol))[0]
-    if len(bad) == 0:
+    if len(bad):
+        problems.append(f"{len(bad)} atom(s) outside the [0,1) fractional triclinic "
+                        f"cell (e.g. row {int(bad[0])}: frac={frac[bad[0]].tolist()})")
+    return problems
+
+
+_BOX_POS_TOL = 1e-6
+"""Å slack of the orthogonal-box containment check of G10 (a coordinate wrapped onto the upper face may be
+one rounding above it)."""
+
+
+def _check_orthogonal_containment(pos: np.ndarray, bounds: np.ndarray,
+                                  atom_index: np.ndarray | None = None) -> list[str]:
+    """Problems of the atom rows *pos* with respect to the orthogonal ``bounds`` (3, 2): non-finite
+    coordinates, and coordinates outside the box.  *atom_index* gives the 0-based atom number of every row
+    (default: the rows are atoms 0, 1, 2, ...), used only to name the first offender."""
+    if len(pos) == 0:
         return []
-    return [f"{len(bad)} atom(s) outside the [0,1) fractional triclinic "
-            f"cell (e.g. row {int(bad[0])}: frac={frac[bad[0]].tolist()})"]
+    idx = np.arange(len(pos)) if atom_index is None else np.asarray(atom_index)
+    problems: list[str] = []
+    nonfinite = np.where(~np.isfinite(pos).all(axis=1))[0]
+    if len(nonfinite):
+        problems.append(f"{len(nonfinite)} atom row(s) with non-finite coordinates "
+                        f"(first: atom {int(idx[nonfinite[0]]) + 1})")
+    # comparisons with NaN are False: the non-finite rows were reported above and are not counted twice
+    with np.errstate(invalid="ignore"):
+        outside = np.where(((pos < bounds[:, 0] - _BOX_POS_TOL) | (pos > bounds[:, 1] + _BOX_POS_TOL)).any(axis=1))[0]
+    if len(outside):
+        i = int(outside[0])
+        problems.append(f"{len(outside)} atom(s) outside the box bounds "
+                        f"(first: atom {int(idx[i]) + 1} at {pos[i].tolist()})")
+    return problems
+
+
+def _check_masses(header_masses: dict[int, float], atoms: AtomBlock,
+                  masses: dict[str, float] | None) -> list[str]:
+    """The Masses section against the masses the writer derives from the same override."""
+    type_map = species_type_map(atoms.species)
+    try:
+        expected = _resolve_masses(type_map, masses)
+    except ConfigError as exc:
+        return [f"expected masses cannot be derived: {exc}"]
+    problems: list[str] = []
+    for sp, t in type_map.items():
+        if t not in header_masses:
+            problems.append(f"mass of type {t} ({sp}) is missing from the Masses section")
+        elif header_masses[t] != expected[sp]:
+            problems.append(f"mass of type {t} ({sp}) is {header_masses[t]!r}, expected {expected[sp]!r}")
+    return problems
 
 
 def _gate_g10_full(
@@ -574,10 +650,13 @@ def _gate_g10_full(
     atom_style: str,
     cell_matrix: np.ndarray | None = None,
     mol_of_grain: np.ndarray | None = None,
+    masses: dict[str, float] | None = None,
 ) -> GateResult:
     """G10, ``full`` mode: re-parse every atom row (O(N))."""
     parsed = parse_lammps(path)
     problems: list[str] = []
+    if parsed["unrecognised"]:
+        problems.append(f"unrecognised header line(s) {parsed['unrecognised']!r} (LAMMPS cannot read them)")
 
     if parsed["natoms"] != len(atoms):
         problems.append(
@@ -612,12 +691,26 @@ def _gate_g10_full(
                 f"expected {expected_tilt.tolist()}")
         problems.extend(_check_triclinic_containment(
             parsed["pos"], cell_matrix))
+    else:
+        problems.extend(_check_orthogonal_containment(parsed["pos"], expected))
+    if len(atoms):
+        problems.extend(_check_masses(parsed["masses"], atoms, masses))
 
     if len(parsed["ids"]) and not np.array_equal(
             np.sort(parsed["ids"]), np.arange(1, len(atoms) + 1)):
         problems.append("atom ids are not contiguous 1..N")
 
-    if atom_style == "molecular":
+    if len(parsed["types"]) == len(atoms) and len(atoms):
+        # type ids are 1..T over the alphabetically sorted species (species_type_map)
+        expected_types = np.unique(atoms.species, return_inverse=True)[1].reshape(-1) + 1
+        wrong = np.where(parsed["types"] != expected_types)[0]
+        if len(wrong):
+            i = int(wrong[0])
+            problems.append(
+                f"{len(wrong)} atom row(s) have the wrong type (first: atom {i + 1}: type "
+                f"{int(parsed['types'][i])} != {int(expected_types[i])} for species {atoms.species[i]!r})")
+
+    if atom_style == "molecular" and len(atoms):
         if parsed["mol"] is None:
             problems.append("molecular file has no molecule-id column")
         elif mol_of_grain is None:
@@ -648,6 +741,7 @@ def _gate_g10_sampled(
     sample_k: int,
     cell_matrix: np.ndarray | None = None,
     mol_of_grain: np.ndarray | None = None,
+    masses: dict[str, float] | None = None,
 ) -> GateResult:
     """G10, ``sampled`` mode: header + first/last *sample_k* atom rows."""
     n = len(atoms)
@@ -659,8 +753,13 @@ def _gate_g10_sampled(
     ncol = 6 if atom_style == "molecular" else 5
     problems: list[str] = []
     sampled_rows_pos: list[list[float]] = []
+    sampled_rows_idx: list[int] = []
 
     header = parse_lammps_header(path)
+    if header["unrecognised"]:
+        problems.append(f"unrecognised header line(s) {header['unrecognised']!r} (LAMMPS cannot read them)")
+    if n:
+        problems.extend(_check_masses(header["masses"], atoms, masses))
     if header["natoms"] != n:
         problems.append(f"header atom count {header['natoms']} != written {n}")
     if header["ntypes"] != n_types_expected:
@@ -719,8 +818,8 @@ def _gate_g10_sampled(
                         f"{type_of[atoms.species[gi]]} for "
                         f"species {atoms.species[gi]!r}")
                 row_pos = [float(v) for v in tok[-3:]]  # must parse
-                if cell_matrix is not None:
-                    sampled_rows_pos.append(row_pos)
+                sampled_rows_pos.append(row_pos)
+                sampled_rows_idx.append(gi)
             except ValueError:
                 problems.append(f"atom row {gi + 1} is malformed: {line!r}")
 
@@ -741,9 +840,13 @@ def _gate_g10_sampled(
             if last_id.isdigit() and int(last_id) != n:
                 problems.append(
                     f"last atom id {last_id} != {n} (file truncated?)")
-        if cell_matrix is not None and sampled_rows_pos:
-            problems.extend(_check_triclinic_containment(
-                np.array(sampled_rows_pos, dtype=np.float64), cell_matrix))
+        if sampled_rows_pos:
+            sampled_pos = np.array(sampled_rows_pos, dtype=np.float64)
+            if cell_matrix is not None:
+                problems.extend(_check_triclinic_containment(sampled_pos, cell_matrix))
+            else:
+                problems.extend(_check_orthogonal_containment(
+                    sampled_pos, expected, atom_index=np.array(sampled_rows_idx)))
 
     sampled = min(sample_k, n)
     return GateResult(

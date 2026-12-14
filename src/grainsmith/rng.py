@@ -73,11 +73,15 @@ class RNGBundle:
         Crofton line design).  Never consumed by a config without a
         ``twins:`` block.
     amorphous : np.random.Generator
-        PCG64 stream for the amorphous-phase windows: per amorphous grain, in
-        ascending grain id, one translation of the periodic glass cell
-        (fractional coordinates, uniform in [0, 1)^3) and -- when
-        ``crystal.amorphous.random_rotation`` is on -- one Haar-uniform SO(3)
-        rotation.  Never consumed by a config without an amorphous phase.
+        PCG64 stream for the amorphous-phase windows.  With *n* amorphous
+        grains (in ascending grain id) the draws are all translations first
+        -- one periodic-glass-cell translation per grain, fractional
+        coordinates uniform in [0, 1)^3 -- and then all rotations, one
+        Haar-uniform SO(3) rotation per grain.  The rotations are always
+        drawn, whatever ``crystal.amorphous.random_rotation`` says: a phase
+        with the option off simply has its drawn rotation replaced by the
+        identity, so switching the option never moves any other draw on this
+        stream.  Never consumed by a config without an amorphous phase.
     """
 
     seed: int

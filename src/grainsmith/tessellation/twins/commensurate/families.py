@@ -190,7 +190,7 @@ def apply_family(eng: TwinEngine, pids, fam, family_id: int) -> list[int]:
         specs = fam.specs(X, n, bounds)
         # A piece that no plane cuts (a small corner fragment left by an earlier family) can still lie
         # wholly inside a TWIN band of this family: it then takes the band's (R, c) lattice.  Left in the
-        # matrix lattice it would meet the band through an incoherent facet (YY-3).  Wholly inside a
+        # matrix lattice it would meet the band through an incoherent facet.  Wholly inside a
         # matrix band it is unchanged.
         if not qs_ok and specs[0][3] == "near":
             continue
@@ -250,6 +250,19 @@ def reflag(eng: TwinEngine) -> None:
 # ---------------------------------------------------------------------------------------
 # audit
 # ---------------------------------------------------------------------------------------
+def describe_violations(bad: dict) -> str:
+    """Text of the violations of :func:`audit`: areas (A^2) by contact type, and the number of crystal domains whose
+    mirror-layer separation is below ``s_min`` (``stack_below_smin`` is a count, not an area)."""
+    areas = {k: round(v, 3) for k, v in bad.items() if k != "stack_below_smin"}
+    parts = []
+    if areas:
+        parts.append(f"violating area (A^2) by type {areas}")
+    if "stack_below_smin" in bad:
+        parts.append(f"{int(round(bad['stack_below_smin']))} crystal domain(s) with a mirror-layer separation "
+                     "below s_min")
+    return "; ".join(parts)
+
+
 def audit(eng: TwinEngine) -> dict:
     """Contact audit of the CURRENT engine state (after :func:`reflag`).
 
@@ -285,9 +298,11 @@ def audit(eng: TwinEngine) -> dict:
     # planes (s = 1: intrinsic, s = 2: extrinsic stacking fault).  The mirror layer of a plane may
     # lie on either side of its cut (both give a perfect twin), so the TRUE separation is read
     # from the contacts, not from the cut spacing: e.g. a stack whose alternating thickness sum
-    # is 1 (mod 3) closes periodically only with a separation shifted by one layer at the wrap.
+    # sum(odd) - sum(even) is 2 (mod 3) closes periodically only with the separations of its outer
+    # domains shifted by one layer at the wrap (a sum of 1 (mod 3) leaves them without a coherent
+    # plane there).
     # The separation is a property of a CRYSTAL DOMAIN: pieces joined by perfect contacts (a periodic box face)
-    # are one crystal, so a lamella that a box face cuts is measured between its bounding planes (YO-7).
+    # are one crystal, so a lamella that a box face cuts is measured between its bounding planes.
     nbad = sum(1 for s in eng.domain_separations() if s < eng.P.s_min)
     if nbad:
         bad["stack_below_smin"] = float(nbad)
@@ -349,10 +364,19 @@ def classes_of(eng: TwinEngine, generation: int, vecs=None, trds=None) -> list[l
     return cls
 
 
+def period_floor(s_min: int, m_min: int) -> int:
+    """The shortest family period that holds a lamella: a twin slab that is a multiple of 3 and a matrix slab,
+    both at least ``lo = max(s_min, m_min)`` layers, so ``3 ceil(lo / 3) + lo`` (see :func:`period_options`)."""
+    lo = max(int(s_min), int(m_min))
+    return 3 * (-(-lo // 3)) + lo
+
+
 def period_options(P_image, s_min: int, m_min: int) -> list[int]:
-    """Admissible family periods ``P | P_image`` with room for a lamella of ``>= s_min``
-    layers and a matrix slab of ``>= s_min`` layers (>= 2 s_min, also >= 2 m_min)."""
-    pmin = 2 * max(s_min, m_min)
+    """Admissible family periods ``P | P_image``: exactly the periods whose :func:`thickness_options` is not
+    empty.  With ``lo = max(s_min, m_min)`` the twin slab is a multiple of 3 that is ``>= lo``, so at least
+    ``3 ceil(lo / 3)`` layers, and the matrix slab ``P - h >= lo``: ``P >= 3 ceil(lo / 3) + lo`` (= 2 lo when
+    lo is a multiple of 3; a bound of 2 lo admitted periods without any admissible lamella otherwise)."""
+    pmin = period_floor(s_min, m_min)
     if P_image is None:
         return []
     if P_image == 0:

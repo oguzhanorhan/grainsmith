@@ -26,6 +26,7 @@ grainsmith --version
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 
 # ---------------------------------------------------------------------------
@@ -38,15 +39,17 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from grainsmith.config.resolve import load_config
-    from grainsmith.errors import ConfigError, GrainsmithError
+    from grainsmith.errors import GrainsmithError
     from grainsmith.pipeline import run
 
     try:
         config = load_config(Path(args.config))
-    except (ConfigError, OSError) as exc:
+    except (GrainsmithError, OSError) as exc:
         # OSError covers FileNotFoundError, IsADirectoryError (a directory
-        # passed as the config path), PermissionError, etc. — surface them as
-        # the CLI's clean one-line diagnostic rather than a raw traceback.
+        # passed as the config path), PermissionError, etc.; GrainsmithError
+        # covers ConfigError and the CrystalError of an input file read while
+        # the config is resolved (a CIF) — surface them as the CLI's clean
+        # one-line diagnostic rather than a raw traceback.
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 1
 
@@ -60,8 +63,14 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     n_gates = len(gate_results)
     n_passed = sum(1 for r in gate_results if r.passed)
     failed = [r.gate for r in gate_results if not r.passed]
+    # A warn-only gate returns passed=True and says so in its message ("WARN: ..."), so `passed` alone
+    # never reports it: list those gates too, so a warning is never hidden behind "N/N QA gates passed".
+    warned = [r.gate for r in gate_results
+              if r.passed and str(getattr(r, "message", "")).startswith("WARN")]
     status = "OK" if not failed else "WARN"
     note = "" if not failed else f" [WARN gates: {', '.join(failed)}]"
+    if warned:
+        note += f" [warnings: {', '.join(warned)}]"
     print(
         f"{status}: {len(result.atoms)} atoms, {result.tess.n_grains} grains, "
         f"{len(result.boundary_reports)} boundaries; "
@@ -85,7 +94,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from grainsmith.config.resolve import load_config
-    from grainsmith.errors import ConfigError, CrystalError
+    from grainsmith.errors import ConfigError, CrystalError, GrainsmithError
     from grainsmith.pipeline import _validate_crystal
 
     # --- Gate G1: schema + cross-field validation ---
@@ -95,22 +104,33 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         # FileNotFoundError, IsADirectoryError, PermissionError, ...
         print(f"G1 FAIL: {exc}", file=sys.stderr)
         return 1
-    except ConfigError as exc:
+    except GrainsmithError as exc:
+        # ConfigError, or the CrystalError of an input file read while the
+        # config is resolved (a CIF)
         print(f"G1 FAIL: {exc}", file=sys.stderr)
         return 1
 
     print("G1 OK: schema validation passed.")
 
     # --- Gate G2: crystal dry build (one per phase for multiphase configs) ---
+    # an amorphous phase is a P1 glass TEMPLATE (a periodic cell every grain is a window of), not a crystal:
+    # say so, instead of reporting it like a low-symmetry crystal.  Crystalline lines are unchanged.
+    if config.crystal is not None:
+        amorphous = {"crystal"} if config.crystal.phase_kind == "amorphous" else set()
+    else:
+        amorphous = {p.name for p in (config.phases or [])
+                     if p.crystal.phase_kind == "amorphous"}
     try:
         g2_results = _validate_crystal(config)
         for label, ds in g2_results:
             tag = "G2 OK" if len(g2_results) == 1 else f"G2 OK [{label}]"
+            note = (" (amorphous template: the P1 cell is a glass, not a crystal)"
+                    if label in amorphous else "")
             print(
                 f"{tag}: SG {ds['number']} {ds['international']} "
                 f"| point group {ds['pointgroup']} "
                 f"| hall {ds['hall_number']} "
-                f"| {len(ds['wyckoffs'])} sites expanded."
+                f"| {len(ds['wyckoffs'])} sites expanded{note}."
             )
     except (ConfigError, CrystalError) as exc:
         print(f"G2 FAIL: {exc}", file=sys.stderr)
@@ -213,6 +233,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
             coords = [float(x.strip()) for x in args.site.split(",")]
             if len(coords) != 3:
                 raise ValueError("Expected exactly 3 comma-separated values.")
+            if not all(math.isfinite(c) for c in coords):
+                raise ValueError(
+                    "coordinates must be finite numbers (no nan or inf).")
         except ValueError as exc:
             print(f"Error parsing --site: {exc}", file=sys.stderr)
             return 1
@@ -234,6 +257,19 @@ def _cmd_info(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # Parser
 # ---------------------------------------------------------------------------
+
+
+def _positive_finite_gb(text: str) -> float:
+    """argparse type for ``--max-rss``: a positive, finite number of GB."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"expected a number of GB, got {text!r}") from None
+    if not (math.isfinite(value) and value > 0.0):
+        raise argparse.ArgumentTypeError(
+            f"must be a positive, finite number of GB, got {text!r}")
+    return value
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -285,7 +321,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_gen.add_argument(
         "--max-rss",
-        type=float,
+        type=_positive_finite_gb,
         default=None,
         metavar="GB",
         help=(
@@ -361,7 +397,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # -- info --
     p_info = sub.add_parser(
         "info",
-        help="Print space-group and Wyckoff information (P1+).",
+        help="Print space-group and Wyckoff information.",
     )
     p_info.add_argument(
         "--sg",

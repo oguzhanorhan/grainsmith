@@ -235,20 +235,29 @@ class QAGates:
 
 def gate_g3_voxel(volumes: np.ndarray, box_lengths: np.ndarray,
                   voxel_size: np.ndarray) -> GateResult:
-    """G3, curved geometry: Σ grain voxel volumes == box volume within one
-    voxel layer of the box surface (hard)."""
+    """G3, curved geometry: Σ grain voxel volumes == box volume (hard).
+
+    Every voxel of the analysis grid carries exactly one grain label and the voxel volume is
+    ``prod(L / shape)``, so the sum is the box volume to rounding; the tolerance is the one of the flat
+    gate (``VOL_REL_TOL`` of the box volume).  A grid that lost voxels (a label outside ``0 .. n-1``,
+    a truncated label field) is a defect, however thin: the former tolerance of one surface voxel layer
+    was 18.75 % of the box at 32³.
+
+    *voxel_size* is kept in the signature for the existing call sites; it no longer enters the
+    tolerance."""
+    from grainsmith.constants import VOL_REL_TOL
+
     L = np.asarray(box_lengths, dtype=np.float64)
     box_vol = float(np.prod(L))
     total = float(np.sum(volumes))
-    h = float(np.max(voxel_size))
-    surface_layer = 2.0 * h * (L[0] * L[1] + L[1] * L[2] + L[0] * L[2])
     err = abs(total - box_vol)
+    tol = VOL_REL_TOL * box_vol
     return GateResult(
         gate="G3",
-        passed=err <= surface_layer,
+        passed=err <= tol,
         measured=err / box_vol,
         message=(f"voxel volume sum {total:.6g} vs box {box_vol:.6g} Å³ "
-                 f"(tolerance: 1 voxel layer = {surface_layer:.4g} Å³)"),
+                 f"(tolerance: {VOL_REL_TOL:g} of the box volume = {tol:.4g} Å³)"),
     )
 
 
@@ -276,6 +285,12 @@ def gate_g7_min_distance(atoms, cutoff: float, periodic: list[bool],
         # fail closed: a NaN/inf cutoff finds no pair "closer than" it and used to pass
         return GateResult("G7", False, float("nan"),
                           f"overlap cutoff {cutoff} A is not finite: the minimum-distance check "
+                          "cannot be evaluated, refused")
+    if cutoff <= 0:
+        # fail closed: no pair is "closer than" a zero or negative length, so the check would pass
+        # (or, for a negative value, report a meaningless count) whatever the structure
+        return GateResult("G7", False, float("nan"),
+                          f"overlap cutoff {cutoff} A is not positive: the minimum-distance check "
                           "cannot be evaluated, refused")
     if len(atoms) < 2:
         return GateResult("G7", True, 0, "fewer than 2 atoms")
@@ -386,8 +401,11 @@ def gate_g8_atom_count(n_final: int, n_deleted: int, rho_atom: float,
     if n_est <= 0:
         return GateResult("G8", False, n_est,
                           "theoretical atom count is non-positive")
-    corrected = n_eff is not None and n_eff != n_final      # NaN != x: a NaN n_eff is "corrected"
-    n_cmp = n_eff if corrected else n_final
+    n_cmp: float = n_final
+    corrected = False
+    if n_eff is not None and n_eff != n_final:              # NaN != x: a NaN n_eff is "corrected"
+        corrected = True
+        n_cmp = n_eff
     if not _all_finite(n_final, n_est, n_cmp):
         # ``nan > 0.05`` is False: the level used to read "ok" while ``passed`` was False
         return GateResult(
@@ -398,10 +416,18 @@ def gate_g8_atom_count(n_final: int, n_deleted: int, rho_atom: float,
             + "): the atom-count check cannot be evaluated, refused")
     rel = abs(n_cmp - n_est) / n_est
     level = "FAIL" if rel > 0.05 else ("WARN" if rel > 0.02 else "ok")
-    shown = (f"N_final={n_final} (free-wall weighted N_eff={n_eff:.1f})" if corrected
+    shown = (f"N_final={n_final} (free-wall weighted N_eff={n_cmp:.1f})" if corrected
              else f"N_final={n_final}")
-    deleted_note = (f"; N_est = rho*V less {_plain_number(w_del)} wall-weighted "
-                    f"deletions of {n_deleted} deleted atoms" if w_del is not None else "")
+    if w_del is None:
+        deleted_note = ""
+    elif w_del < 0:
+        # a merge of free-wall atoms into a point off the wall RAISES the weighted count: the
+        # "deleted" volume is negative, so say it adds to N_est instead of "less -x deletions"
+        deleted_note = (f"; N_est = rho*V plus {_plain_number(-w_del)} wall-weighted "
+                        f"gain from {n_deleted} deleted atoms merged off the free walls")
+    else:
+        deleted_note = (f"; N_est = rho*V less {_plain_number(w_del)} wall-weighted "
+                        f"deletions of {n_deleted} deleted atoms")
     return GateResult(
         gate="G8",
         passed=rel <= 0.05,
@@ -614,6 +640,14 @@ def gate_g16_curvature(n_dropped: int, n_raw: int) -> GateResult:
     """
     from grainsmith.constants import CURV_G16_DROP_TOL
 
+    if n_dropped < 0 or n_raw < 0 or n_dropped > n_raw:
+        # counts of samples: a negative count or more dropped than evaluated is impossible, and
+        # the fraction below would read "ok" (negative) or a meaningless percentage
+        return GateResult(
+            gate="G16", passed=True, measured=float("nan"),
+            message=(f"WARN: degenerate curvature samples {n_dropped}/{n_raw} -- inconsistent "
+                     "counts (need 0 <= dropped <= evaluated): the diagnostic could not be "
+                     "evaluated"))
     frac = n_dropped / n_raw if n_raw else 0.0
     level = "WARN" if frac > CURV_G16_DROP_TOL else "ok"
     return GateResult(
@@ -661,6 +695,11 @@ def gate_g17_doping_composition(per_dopant: list[dict]) -> GateResult:
                 warn = True
                 seg = (f", E={e_a:.2f}/{e_t:.2f} "
                        "(relative deviation undefined: target enrichment is 0)")
+            elif e_t < 0:
+                # a negative target makes |E_a - E_t| / E_t negative, which is never > 0.15: "ok"
+                warn = True
+                seg = (f", E={e_a:.2f}/{e_t:.2f} "
+                       "(relative deviation undefined: target enrichment is negative)")
             else:
                 # a non-finite target (e.g. inf: the schema only requires > 0) gives nan without
                 # evaluating inf/inf
@@ -2033,13 +2072,18 @@ def gate_g32_selfjoin(report: dict, commensurate: bool = False) -> GateResult:
                      f"{report['selfjoin_n_faces']} self-contact(s), max |eps0| = "
                      f"{report['selfjoin_eps0_max']:.2e} A"))
     lvl = report["selfjoin_level"]
+    finite = _all_finite(report["selfjoin_area_share"], report["selfjoin_vol_share"],
+                         report["selfjoin_eps0_aw"])
     return GateResult(
-        gate="G32", passed=True, measured=report["selfjoin_area_share"],
-        message=(f"{'WARN' if lvl in ('WARN', 'SEVERE') else 'ok'}: self-join level {lvl}: "
+        gate="G32", passed=True,
+        measured=report["selfjoin_area_share"] if finite else float("nan"),
+        message=(f"{'WARN' if lvl in ('WARN', 'SEVERE') or not finite else 'ok'}: "
+                 f"self-join level {lvl}: "
                  f"{report['selfjoin_n_trd']} TRD(s) touch their own periodic image (volume "
                  f"share {report['selfjoin_vol_share']:.3f}, area share "
                  f"{report['selfjoin_area_share']:.2e}, area-weighted |eps0| "
-                 f"{report['selfjoin_eps0_aw']:.3f} A)"))
+                 f"{report['selfjoin_eps0_aw']:.3f} A)"
+                 + ("" if finite else _NONFINITE_NOTE)))
 
 
 # ---------------------------------------------------------------------------
@@ -2129,6 +2173,12 @@ def gate_g34_glass_periodicity(rows: list[dict], max_fraction: float) -> GateRes
     phase without grains -- ``shortest_lattice_vector`` starts from ``inf``, and ``D / inf == 0``
     would pass every grain) or a non-finite or negative diameter is refused, never passed.
     """
+    if not (math.isfinite(max_fraction) and max_fraction > 0):
+        # fail closed: an infinite threshold passes every grain, a zero one divides by zero below
+        return GateResult(
+            gate="G34", passed=False, measured=float("nan"),
+            message=(f"the periodicity threshold D/l_min < {max_fraction} must be finite and "
+                     "positive - the periodicity check cannot be evaluated, refused"))
     worst, worst_info = -1.0, ""
     need = 0.0
     nonfinite: list[str] = []

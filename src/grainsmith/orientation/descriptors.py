@@ -55,7 +55,6 @@ import numpy as np
 from grainsmith.constants import ZERO_VECTOR_TOL
 from grainsmith.orientation.quaternion import quat_to_bunge, quat_to_matrix
 
-
 # Relative tolerance below which AᵀA is taken as a multiple of the identity.
 # Cubic cells built from lattice parameters carry cos(90°) ≈ 6e-17 noise, i.e.
 # ~1e-16 relative metric error; 1e-10 keeps the induced angle error (~6e-9°)
