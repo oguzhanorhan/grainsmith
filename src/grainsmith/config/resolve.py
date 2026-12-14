@@ -12,8 +12,9 @@ import hashlib
 import logging
 import math
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 import numpy as np
 import yaml
@@ -1001,7 +1002,6 @@ def _resolve_twins(config: RunConfig) -> None:
 
     tw = config.twins
     assert tw is not None
-    where = "twins"
     if tw.mode == "commensurate":
         return        # Rules 31, 32a-c, 33 and 36-40 were applied by _resolve_commensurate
     if tw.commensurate is not None:
@@ -1013,6 +1013,7 @@ def _resolve_twins(config: RunConfig) -> None:
     crys = config.crystal
     assert crys is not None
     lat = crys.lattice
+    assert lat is not None and lat.a is not None
 
     # Rule 32: orthogonal, fully periodic box; >= 2 grains; polytope or sample path.
     if config.box.cells is not None:
@@ -1092,6 +1093,7 @@ def _resolve_twins(config: RunConfig) -> None:
             tw.thickness.median_layers * d111, d_eq)
 
     # Rule 35: target feasibility.
+    assert tw.f3_target is not None
     if tw.f9_target is not None:
         if tw.max_generation < 2 or tw.p_multi <= 0.0:
             raise ConfigError(
@@ -1229,7 +1231,8 @@ def _resolve_commensurate(config: RunConfig) -> None:
                 f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate' (no random "
                 "tessellation, no f3/f9 target); remove it.")
     for key in ("wedge_rule", "crofton", "budget", "sample"):
-        default = TwinsConfig.model_fields[key].default_factory()
+        factory = cast(Callable[[], Any], TwinsConfig.model_fields[key].default_factory)
+        default = factory()
         if getattr(tw, key) != default:
             raise ConfigError(f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate'; remove it.")
     film_random = cm.kind == "film" and cm.layers is None
@@ -1274,7 +1277,10 @@ def _resolve_commensurate(config: RunConfig) -> None:
             raise ConfigError("boundaries (Rule 36d): in mode 'commensurate' only "
                               "boundaries.overlap_removal can be set (geometry is flat slabs).")
 
-    a = float(config.crystal.lattice.a)  # type: ignore[union-attr]  (Rule 31)
+    assert (config.crystal is not None
+            and config.crystal.lattice is not None
+            and config.crystal.lattice.a is not None)
+    a = float(config.crystal.lattice.a)
     plan = cplan.make_plan(cm, a, tw.s_min, tw.m_min)  # Rules 37b, 38, 39 raise ConfigError
     # Rule 40: families
     if cm.families is not None and cm.random_families is not None:

@@ -26,7 +26,7 @@ def test_sigma3_csl_membership_3_divides_w_dot_v():
             if sum(v) % 2:
                 continue
             tested += 1
-            assert lat.in_d3(lat.matvec(lat.MIRRORS[k], v)) == (sum(a * b for a, b in zip(w, v)) % 3 == 0)
+            assert lat.in_d3(lat.matvec(lat.MIRRORS[k], v)) == (sum(a * b for a, b in zip(w, v, strict=True)) % 3 == 0)
     # (2 vmax + 1)^3 integer vectors, all but the origin pair up as +-v of equal parity: even-sum count
     assert tested == 4 * (((2 * vmax + 1) ** 3 - 1) // 2)
 

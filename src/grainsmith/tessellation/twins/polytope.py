@@ -101,6 +101,9 @@ class Piece:
     created; ``gen`` is the twin generation (0 = untouched parent orientation, +1 per
     mirror operation relative to its parent lattice)."""
 
+    family_id: int | None
+    lam_layers: int | None
+
     def __init__(self, pid: int, trd: int, R: np.ndarray, c: np.ndarray, gen: int,
                  faces: list[Face]):
         self.pid, self.trd, self.R, self.c, self.gen, self.faces = pid, trd, R, c, gen, faces
@@ -146,7 +149,9 @@ def clip_piece(faces: list[Face], n: np.ndarray, q: float):
     A plane that lies in a face of the polytope cuts nothing: one side would keep only that face and the new
     cut face, a body without volume.  Every face winds counter-clockwise about its outward normal; the cut
     polygon winds about ``n`` (the normal that points out of the near part)."""
-    nf, pf, pts = [], [], []
+    nf: list[Face] = []
+    pf: list[Face] = []
+    pts: list[np.ndarray] = []
     for f in faces:
         neg, pos = split_polygon(f.poly, n, q)
         for part, lst in ((neg, nf), (pos, pf)):

@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
@@ -125,6 +125,14 @@ class Envelope:
     volume: float
 
 
+class _PieceLattice(Protocol):
+    """Minimal lattice interface shared by polytope ``Piece`` and sample-based ``SPiece``."""
+
+    R: np.ndarray
+    c: np.ndarray
+    trd: int
+
+
 @dataclass
 class Contact:
     """One planar grain-boundary patch between pieces ``a`` and ``b``: ``x_a = y_b + s``."""
@@ -177,8 +185,8 @@ def mirror_side(fcc: xtal.Fcc, Ra, ca, Rb, cb_in_a, n, q, tol: float = 1e-6) -> 
     RT = Ra @ xtal.rot180(v)
     for sgn in (-1, 1):
         ca_r = ca - 2.0 * (n @ ca - (q + 0.5 * sgn * fcc.d111)) * n
-        for O in xtal.CUBIC_O:
-            if np.abs(RT @ O - Rb).max() < 1e-8:
+        for op in xtal.CUBIC_O:
+            if np.abs(RT @ op - Rb).max() < 1e-8:
                 if xtal.is_fcc_vector(Rb.T @ (cb_in_a - ca_r) / fcc.a, tol):
                     return sgn
     return 0
@@ -368,7 +376,7 @@ class TwinEngine:
                 c.reg_fail = True
 
     # -- identity classification -----------------------------------------
-    def identity_class(self, pa: Piece, pb: Piece, c: Contact) -> str:
+    def identity_class(self, pa: _PieceLattice, pb: _PieceLattice, c: Contact) -> str:
         """'perfect' | 'inherited' | 'new_misfit' for a same-orientation contact."""
         a = self.P.a
         if xtal.offset_in_lattice(pa.R, pb.c + c.s - pa.c, a):
@@ -890,7 +898,7 @@ class TwinEngine:
         h = hashlib.sha256()
         for pid in sorted(self.pieces):
             p = self.pieces[pid]
-            h.update(np.int64([p.pid, p.trd, p.gen]).tobytes())
+            h.update(np.array([p.pid, p.trd, p.gen], dtype=np.int64).tobytes())
             h.update(p.R.tobytes())
             h.update(p.c.tobytes())
             for f in p.faces:

@@ -159,8 +159,8 @@ class GlassCell:
     gr_rmax_A: float
     gr_bin_A: float
     random_rotation: bool
-    diag_edges: np.ndarray = field(repr=False, default=None)    # G35 reference bins
-    diag_g: np.ndarray = field(repr=False, default=None)        # G35 reference g(r) (input cell)
+    diag_edges: np.ndarray | None = field(repr=False, default=None)    # G35 reference bins
+    diag_g: np.ndarray | None = field(repr=False, default=None)        # G35 reference g(r) (input cell)
 
 
 def glass_cell_info(

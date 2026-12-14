@@ -10,7 +10,7 @@ pytest.importorskip("skimage")
 
 from grainsmith.config.resolve import resolve_config  # noqa: E402
 from grainsmith.pipeline import run  # noqa: E402
-from tests.test_twins_pipeline import EXAMPLE, raw_config, read_csv  # noqa: E402
+from tests.test_twins_pipeline import raw_config, read_csv  # noqa: E402
 
 
 def test_sampled_engine_on_additive_weights_envelopes(tmp_path):
@@ -81,7 +81,7 @@ def test_sampled_twin_tessellation_forwards_envelope_summary_values():
     assert tt.reassigned_fraction == parent.reassigned_fraction > 0.0
     assert getattr(tt, "no_such_envelope_attribute", None) is None      # no blanket forwarding
     with pytest.raises(AttributeError):
-        tt.no_such_envelope_attribute
+        _ = tt.no_such_envelope_attribute
     from tests.twins_common import make_flat
     assert not hasattr(make_flat(4, 60.0, 1)[0], "n_colors")             # a flat parent has none
 

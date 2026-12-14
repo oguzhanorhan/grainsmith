@@ -73,6 +73,7 @@ def propose(eng: TwinEngine, rng: np.random.Generator, elig: set | None,
     sign = int(rng.choice([-1, 1]))
     n = sign * (X.R @ xtal.VARIANTS[k])
     lo, hi = m_range(eng.fcc, X, n, P.m_min)
+    m: list[int] | None
     if P.mode == "bsp":
         if lo > hi:
             return None, "thickness"
@@ -107,18 +108,17 @@ def build(eng: TwinEngine, rng: np.random.Generator) -> dict:
     run as much as the target-driven splits."""
     P, B = eng.P, eng.P.budget
     t3, t9, tol = P.target, P.f9_target, P.tolerance
-    two = t9 is not None
     N = len(eng.envs)
     rej = dict.fromkeys(REASONS, 0)
     streak = dict.fromkeys(REASONS, 0)
 
     def dist(f3: float, f9: float) -> float:
-        return math.hypot(f3 - t3, f9 - t9) if two else abs(f3 - t3)
+        return math.hypot(f3 - t3, f9 - t9) if t9 is not None else abs(f3 - t3)
 
     def reached() -> bool:
         if P.f3_target is None:
             return False
-        return abs(eng.f3 - t3) <= tol and ((not two) or abs(eng.f9 - t9) <= tol)
+        return abs(eng.f3 - t3) <= tol and (t9 is None or abs(eng.f9 - t9) <= tol)
 
     # twinned-TRD fraction phi: eligible TRDs and one forced lamella each
     elig: set | None = None

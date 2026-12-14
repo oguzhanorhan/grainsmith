@@ -771,7 +771,7 @@ def _size_section(d: np.ndarray, n_unresolved: int = 0) -> dict[str, object]:
     grains only (the ones in *d*)."""
     fit = lognormal_fit(d)
     n = len(d)                      # resolved grains: all statistics
-    sec = {
+    sec: dict[str, object] = {
         "n_grains": int(n),
         "d_eq_mean_A": float(np.mean(d)) if n else float("nan"),
         "d_eq_std_A": float(np.std(d, ddof=1)) if n >= 2 else float("nan"),

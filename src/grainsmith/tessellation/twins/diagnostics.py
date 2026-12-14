@@ -143,7 +143,7 @@ def _shift_key(s, L):
 
 def _piece_surface_entries(eng: TwinEngine):
     L = eng.L
-    ent = {pid: [] for pid in eng.pieces}
+    ent: dict[int, list] = {pid: [] for pid in eng.pieces}
     for cid in sorted(eng.contacts):
         c = eng.contacts[cid]
         k = _shift_key(c.s, L)
@@ -154,17 +154,17 @@ def _piece_surface_entries(eng: TwinEngine):
 
 def _views_of_piece(pid, entries, tol_perp=1e-5, tol_len=1e-5):
     """Surface segments of piece ``pid`` where two different neighbour identities meet."""
-    A0, A1, own = [], [], []
+    a0_list, a1_list, own_list = [], [], []
     for ei, (poly, _key, _cid) in enumerate(entries):
         P = np.asarray(poly)
-        A0.append(P)
-        A1.append(np.roll(P, -1, axis=0))
-        own.extend([ei] * len(P))
-    if not A0:
+        a0_list.append(P)
+        a1_list.append(np.roll(P, -1, axis=0))
+        own_list.extend([ei] * len(P))
+    if not a0_list:
         return []
-    A0 = np.vstack(A0)
-    A1 = np.vstack(A1)
-    own = np.array(own)
+    A0 = np.vstack(a0_list)
+    A1 = np.vstack(a1_list)
+    own = np.array(own_list)
     d = A1 - A0
     ln = np.linalg.norm(d, axis=1)
     ok = ln > tol_len
@@ -541,11 +541,11 @@ def junction_stats(eng: TwinEngine, tl: dict) -> dict:
     deg = np.asarray(tl.get("degree", np.full(len(ids), 3)))
     tri = np.nonzero(deg <= 3)[0]               # triple lines; lines of >= 4 grains are no triple junctions
     prs: dict = {}
-    pairs = set()
+    pair_set = set()
     for P, n1, n2 in ids[tri]:
-        pairs.update([(min(P, n1), max(P, n1)), (min(P, n2), max(P, n2)),
-                      (min(n1, n2), max(n1, n2))])
-    pairs = sorted(pairs)
+        pair_set.update([(min(P, n1), max(P, n1)), (min(P, n2), max(P, n2)),
+                         (min(n1, n2), max(n1, n2))])
+    pairs = sorted(pair_set)
     if pairs:
         Ra = np.array([eng.pieces[a].R for a, _ in pairs])
         Rb = np.array([eng.pieces[b].R for _, b in pairs])

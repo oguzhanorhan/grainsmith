@@ -40,13 +40,17 @@ documented no-op) let such slivers through the build and abort the finished run 
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, cast
+
 import numpy as np
 from scipy import ndimage
 
+from grainsmith.constants import TWIN_MARGIN_TIE_TOL
 from grainsmith.errors import ConfigError, TessellationError
 from grainsmith.orientation.quaternion import quat_to_matrix
 from grainsmith.tessellation.base import Tessellation
-from grainsmith.tessellation.twins import control, crystallography as xtal, diagnostics
+from grainsmith.tessellation.twins import control, diagnostics
+from grainsmith.tessellation.twins import crystallography as xtal
 from grainsmith.tessellation.twins.engine import (
     REASONS,
     Contact,
@@ -60,8 +64,11 @@ from grainsmith.tessellation.twins.engine import (
 from grainsmith.tessellation.twins.params import TwinParams
 from grainsmith.tessellation.twins.result import TwinResult, finalize, lamella_cut_lists
 
+if TYPE_CHECKING:
+    from grainsmith.tessellation.twins.polytope import Piece
+    from grainsmith.tessellation.voxel import VoxelGrid
+
 BIG = 1 << 22
-_TIE_TOL = 1e-6        # A: |parent margin| below this is an exact ownership tie (no image owns the row)
 SHIFTS = np.array([(a, b, c) for a in (0, -1, 1) for b in (0, -1, 1) for c in (0, -1, 1)],
                   dtype=np.float64)                  # t = 0 first
 
@@ -311,24 +318,63 @@ def crofton_sv(label, L, n_lines: int, length: float, step: float, rng: np.rando
 class SPiece:
     """Sample-based piece: lattice (R, c) + half-spaces; geometry = samples of its boundary."""
 
-    def __init__(self, pid, trd, R, c, gen, oid, HN, HQ, parent=-1, role="root"):
+    HS: np.ndarray
+    ia: np.ndarray
+    ib: np.ndarray
+    p0: np.ndarray
+    Ta: np.ndarray
+    Tb: np.ndarray
+
+    def __init__(self, pid: int, trd: int, R: np.ndarray, c: np.ndarray, gen: int, oid: int,
+                 HN: np.ndarray, HQ: np.ndarray, parent: int = -1, role: str = "root"):
         self.pid, self.trd, self.R, self.c, self.gen, self.oid = pid, trd, R, c, gen, oid
         self.HN, self.HQ, self.parent, self.role = HN, HQ, parent, role
         self.vol = 0.0
         self.kc = -1
         self.depth = 0
-        self.n_split = None
+        self.n_split: np.ndarray | None = None
         self.faces = None
-        self.Pa = None
-        self.Pb = None
+        self.Pa: np.ndarray | None = None
+        self.Pb: np.ndarray | None = None
 
     def extent(self, n):
+        assert self.Pa is not None and self.Pb is not None, "SPiece sample cache not initialized"
         F = np.vstack([self.Pa, self.Pb]) @ n
         return float(F.min()), float(F.max())
 
     @property
     def hs(self):
         return [(self.HN[i], float(self.HQ[i]), bool(self.HS[i])) for i in range(len(self.HQ))]
+
+
+class _SampledPlan(Plan):
+    """Sample-engine split plan carrying the re-assigned sample arrays alongside the base Plan fields."""
+
+    X: SPiece
+    k: int
+    sign: int
+    ms: list[int]
+    ups: list[int]
+    n: np.ndarray
+    qs: np.ndarray
+    specs: list[tuple[np.ndarray, np.ndarray, int]]
+    c_oid: list[int]
+    ids: np.ndarray
+    ra: np.ndarray
+    rb: np.ndarray
+    u: np.ndarray
+    a_new: np.ndarray
+    b_new: np.ndarray
+    s3n: np.ndarray
+    s9n: np.ndarray
+    coh_u: np.ndarray
+    pts: list[np.ndarray]
+    wins: list[tuple[np.ndarray, np.ndarray, float, float, float, float]]
+    s3p: np.ndarray
+    s9p: np.ndarray
+    coh_p: np.ndarray
+    vol: np.ndarray
+    cut_area: list[float]
 
 
 class SampledEngine(TwinEngine):
@@ -364,7 +410,7 @@ class SampledEngine(TwinEngine):
         self.Rs: list = []
         self._okey: dict = {}
         self.poid = np.zeros(n, dtype=int)
-        self.pieces: dict[int, SPiece] = {}
+        self.pieces: dict[int, SPiece] = {}  # type: ignore[assignment]  # SampledEngine stores SPiece rather than polytope Piece
         self.splits: list[dict] = []
         self.planes: list[dict] = []
         self.PN = np.zeros((0, 3))
@@ -453,9 +499,9 @@ class SampledEngine(TwinEngine):
                              ("B", np.int32, 0), ("PL", np.int32, -1), ("S3", bool, False),
                              ("S9", bool, False), ("COH", bool, False)):
             a = getattr(self, nm)
-            b = np.full(cap, fill, dt)
-            b[:self.N] = a[:self.N]
-            setattr(self, nm, b)
+            b1 = np.full(cap, fill, dt)
+            b1[:self.N] = a[:self.N]
+            setattr(self, nm, b1)
         self.cap = cap
 
     def _cache(self, P: SPiece) -> None:
@@ -479,6 +525,7 @@ class SampledEngine(TwinEngine):
         return e1, np.cross(n, e1)
 
     def _window(self, P: SPiece, n, q, pad=4.0, near=4.0):
+        assert P.Pa is not None and P.Pb is not None, "SPiece sample cache not initialized"
         F = np.vstack([P.Pa, P.Pb])
         sel = np.abs(F @ n - q) < near
         e1, e2 = self._plane_basis(n)
@@ -537,7 +584,10 @@ class SampledEngine(TwinEngine):
         return ""
 
     # -- planning ---------------------------------------------------------
-    def plan_split(self, X: SPiece, k, sign, ms, ups=(0, 0)):
+    def plan_split(self, X: Piece | SPiece, k: int, sign: int, ms: list[int],
+                   ups: tuple = (0, 0)) -> tuple[Plan | None, str]:
+        assert isinstance(X, SPiece), "SampledEngine.plan_split operates on SPiece"
+        assert X.Pa is not None and X.Pb is not None, "SPiece sample cache not initialized"
         d = self.fcc.d111
         v = xtal.VARIANTS[k]
         n = sign * (X.R @ v)
@@ -609,7 +659,6 @@ class SampledEngine(TwinEngine):
         if sel.any():
             key = (a_new[sel].astype(np.int64) * BIG + b_new[sel]) * 1000003 + pl_u[sel]
             _, first, inv = np.unique(key, return_index=True, return_inverse=True)
-            wsum = np.bincount(inv, weights=Wu[sel])
             idx_sel = np.flatnonzero(sel)
             for g in range(len(first)):
                 e = idx_sel[first[g]]
@@ -648,7 +697,7 @@ class SampledEngine(TwinEngine):
                      + hp2 * sum(npl[j] for j in range(nc - 1) if coh_new_plane[j]))
         dS9 = float((Wu * s9n).sum() - (Wu * self.S9[u]).sum()
                     + hp2 * sum(npl[j] for j in range(nc - 1) if s9p[j]))
-        pl_ = Plan(X.pid, [], [], [], dA, dCoh, dS9, {})
+        pl_ = _SampledPlan(X.pid, [], [], [], dA, dCoh, dS9, {})
         pl_.X, pl_.k, pl_.sign, pl_.ms, pl_.ups, pl_.n, pl_.qs = X, k, sign, list(ms), list(ups), n, qs
         pl_.specs, pl_.c_oid, pl_.ids, pl_.ra, pl_.rb, pl_.u = specs, c_oid, ids, ra, rb, u
         pl_.a_new, pl_.b_new, pl_.s3n, pl_.s9n, pl_.coh_u = a_new, b_new, s3n, s9n, coh_u
@@ -683,21 +732,21 @@ class SampledEngine(TwinEngine):
         idx = np.flatnonzero(mask_old & self.COH[:n_all])
         if len(idx):
             gk = np.unique(np.column_stack([self.A[idx], self.B[idx], self.PL[idx]]), axis=0)
-            for pa, pb, l in gk:
+            for pa, pb, pl in gk:
                 if int(pa) in touched or int(pb) in touched:
-                    self._add_rec(recs, int(pa), int(pb), int(l), look)
+                    self._add_rec(recs, int(pa), int(pb), int(pl), look)
         idu = np.flatnonzero(coh_u)
         if len(idu):
             gk = np.unique(np.column_stack([a_new[idu], b_new[idu], self.PL[u][idu]]), axis=0)
-            for pa, pb, l in gk:
+            for pa, pb, pl in gk:
                 if int(pa) in touched or int(pb) in touched:
-                    self._add_rec(recs, int(pa), int(pb), int(l), look)
+                    self._add_rec(recs, int(pa), int(pb), int(pl), look)
         for (pa, pb, nn, qq, delta) in new_recs:
             if pa in touched:
                 recs[pa][("n", pb, round(qq, 6))] = (nn, qq, delta)
             if pb in touched:
                 recs[pb][("n", pa, round(qq, 6))] = (-nn, -qq, -delta)
-        for p, rr in recs.items():
+        for _p, rr in recs.items():
             L_ = list(rr.values())
             for i in range(len(L_)):
                 for j in range(i + 1, len(L_)):
@@ -709,22 +758,23 @@ class SampledEngine(TwinEngine):
                             return False
         return True
 
-    def _add_rec(self, recs, pa, pb, l, look) -> None:
-        """Add the coherent plane (group a|b on plane l) to ``recs`` for pieces a and b;
+    def _add_rec(self, recs, pa, pb, pl, look) -> None:
+        """Add the coherent plane (group a|b on plane pl) to ``recs`` for pieces a and b;
         ``look(pid) -> (R, c)`` also resolves the NEW pieces of a plan."""
-        nn, qq = self.PN[l], float(self.PQ[l])
+        nn, qq = self.PN[pl], float(self.PQ[pl])
         Ra, ca = look(pa)
         Rb, cb = look(pb)
         delta = mirror_side(self.fcc, Ra, ca, Rb, cb, nn, qq)
         if not delta:
             return
         if pa in recs:
-            recs[pa][("p", pb, l)] = (nn, qq, delta)
+            recs[pa][("p", pb, pl)] = (nn, qq, delta)
         if pb in recs:
-            recs[pb][("p", pa, l)] = (-nn, -qq, -delta)
+            recs[pb][("p", pa, pl)] = (-nn, -qq, -delta)
 
     # -- commit -----------------------------------------------------------
     def commit(self, pl: Plan) -> None:
+        assert isinstance(pl, _SampledPlan), "SampledEngine.commit requires a plan from plan_split"
         X, nc, ids, n, qs = pl.X, len(pl.ids), pl.ids, pl.n, pl.qs
         base = int(ids[0])
         assert base == self.next_pid
@@ -800,7 +850,8 @@ class SampledEngine(TwinEngine):
         uk, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
         inv = inv.ravel()
         w = np.bincount(inv, weights=self.W[:n])
-        nm = np.stack([np.bincount(inv, weights=self.W[:n] * self.NRM[:n][:, k]) for k in range(3)], 1)
+        nm: np.ndarray = np.stack(
+            [np.bincount(inv, weights=self.W[:n] * self.NRM[:n][:, k]) for k in range(3)], 1)
         nm /= np.maximum(np.linalg.norm(nm, axis=1, keepdims=True), 1e-30)
         coh = np.bincount(inv, weights=self.COH[:n].astype(float)) > 0.5 * np.bincount(inv)
         s3 = np.bincount(inv, weights=self.S3[:n].astype(float)) > 0.5 * np.bincount(inv)
@@ -809,7 +860,8 @@ class SampledEngine(TwinEngine):
         for g in range(len(uk)):
             e = first[g]
             a, b, pl = int(self.A[e]), int(self.B[e]), int(self.PL[e])
-            c = Contact(a=a, b=b, s=self.S[e].copy(), poly=None, n=nm[g], kind="split" if pl >= 0 else "env",
+            c = Contact(a=a, b=b, s=self.S[e].copy(), poly=cast(np.ndarray, None), n=nm[g],
+                        kind="split" if pl >= 0 else "env",
                         area=float(w[g]), cid=g, s3=bool(s3[g]), s9=bool(s9[g]), coh=bool(coh[g]))
             if c.coh:
                 c.delta = mirror_side(self.fcc, self.pieces[a].R, self.pieces[a].c, self.pieces[b].R,
@@ -827,11 +879,11 @@ class SampledEngine(TwinEngine):
         import hashlib
         h = hashlib.sha256()
         for s in self.splits:
-            h.update(np.int64([s["parent"], s["k"], s["sign"], *s["ms"], *s["ups"]]).tobytes())
+            h.update(np.array([s["parent"], s["k"], s["sign"], *s["ms"], *s["ups"]], dtype=np.int64).tobytes())
             h.update(np.asarray(s["qs"]).tobytes())
         for pid in sorted(self.pieces):
             p = self.pieces[pid]
-            h.update(np.int64([pid, p.trd, p.gen]).tobytes())
+            h.update(np.array([pid, p.trd, p.gen], dtype=np.int64).tobytes())
             h.update(p.R.tobytes())
             h.update(p.c.tobytes())
         return h.hexdigest()[:16]
@@ -842,7 +894,6 @@ class SampledEngine(TwinEngine):
         with ``closure_exact = False``."""
         d = self.fcc.d111
         n = self.N
-        coh_planes = {}
         nfail = 0
         key = np.column_stack([self.A[:n], self.B[:n], self.PL[:n]])
         sel = np.flatnonzero((self.PL[:n] >= 0) & self.S3[:n])
@@ -850,8 +901,8 @@ class SampledEngine(TwinEngine):
         n_coh = 0
         min_layers = float("inf")
         for e in sel[first]:
-            a, b, l = int(self.A[e]), int(self.B[e]), int(self.PL[e])
-            nn, qq = self.PN[l], float(self.PQ[l])
+            a, b, pl = int(self.A[e]), int(self.B[e]), int(self.PL[e])
+            nn, qq = self.PN[pl], float(self.PQ[pl])
             pa, pb = self.pieces[a], self.pieces[b]
             if (xtal.plane_dev_from_111_deg(pa.R, nn) > xtal.COHERENT_TOL_DEG
                     or xtal.plane_dev_from_111_deg(pb.R, nn) > xtal.COHERENT_TOL_DEG):
@@ -871,10 +922,10 @@ class SampledEngine(TwinEngine):
         def look_final(pid):
             return self.pieces[pid].R, self.pieces[pid].c
         for e in sel[first]:
-            a, b, l = int(self.A[e]), int(self.B[e]), int(self.PL[e])
-            self._add_rec(recs, a, b, l, look_final)
+            a, b, pl = int(self.A[e]), int(self.B[e]), int(self.PL[e])
+            self._add_rec(recs, a, b, pl, look_final)
         seps = []
-        for p, rr in recs.items():
+        for _p, rr in recs.items():
             L_ = list(rr.values())
             for i in range(len(L_)):
                 for j in range(i + 1, len(L_)):
@@ -921,6 +972,7 @@ class TwinSampledTessellation(Tessellation):
         for i in range(M):
             p = engine.pieces[new_to_old[i]]
             self._hs.append(p.hs)
+            assert p.Pa is not None and p.Pb is not None, "SPiece sample cache not initialized"
             pts = np.vstack([p.Pa, p.Pb]) if len(p.Pa) + len(p.Pb) else np.zeros((1, 3))
             self._rad[i] = float(np.max(np.linalg.norm(pts - self._seeds[i], axis=1))) + 2.0 * engine.h_p
         self._pieces_of_trd: dict[int, list[int]] = {}
@@ -933,7 +985,7 @@ class TwinSampledTessellation(Tessellation):
         self._adj = sorted({(int(min(a, b)), int(max(a, b)))
                             for a, b, lab in zip(ct["a"], ct["b"], labels, strict=True)
                             if a != b and str(lab) != "identity_perfect"})
-        self._voxel = None
+        self._voxel: VoxelGrid | None = None
         self._voxel_is_explicit = False
         self._shift_cache: dict[int, np.ndarray] = {}
         self.twin_result = result
@@ -1097,7 +1149,7 @@ class TwinSampledTessellation(Tessellation):
             Y[res[ok]] = Ys[ok]
             found[res[ok]] = True
             res, Wr = res[~ok], Wr[~ok]
-        if len(res) and (self._parent.margin(Wr, t) > _TIE_TOL).any():
+        if len(res) and (self._parent.margin(Wr, t) > TWIN_MARGIN_TIE_TOL).any():
             raise TessellationError(
                 f"twins: {len(res)} point(s) (first {np.array2string(Wr[0], precision=6)}) lie inside the cell "
                 f"of TRD {t} but no periodic image within the reach of the image search is owned by it: the "
@@ -1193,32 +1245,32 @@ class TwinSampledTessellation(Tessellation):
     def n_colors(self) -> int:
         """Number of scalar fields the ``perturbed_distance`` envelope
         synthesized (graph-colouring result + fixed slack) -- parent value."""
-        return self._parent.n_colors
+        return cast(Any, self._parent).n_colors
 
     @property
     def reassigned_fraction(self) -> float:
         """Fraction of analysis voxels the parent's G5 connectivity repair
         reassigned (``perturbed_distance`` envelope) -- parent value."""
-        return self._parent.reassigned_fraction
+        return cast(Any, self._parent).reassigned_fraction
 
     @property
     def reference_wavelength(self) -> float:
         """Resolved reference-octave anchor wavelength (A) of the ``perturbed_distance``
         envelope (``amplitude_convention`` reporting) -- parent value."""
-        return self._parent.reference_wavelength
+        return cast(Any, self._parent).reference_wavelength
 
     @property
     def kappa(self) -> float:
         """sigma(reference octave) / sigma(whole band) used to resolve the envelope's
         total-RMS-equivalent amplitude (1.0 under ``total_rms``) -- parent value.  Not to be
         confused with the Crofton calibration ``crofton_kappa`` of the sample engine."""
-        return self._parent.kappa
+        return cast(Any, self._parent).kappa
 
     @property
     def amplitude_total_rms(self) -> float:
         """Realized total-RMS-equivalent amplitude (A) of the ``perturbed_distance`` envelope
         (the value that multiplies the unit-RMS fields) -- parent value."""
-        return self._parent.amplitude_total_rms
+        return cast(Any, self._parent).amplitude_total_rms
 
     # Warp-field quantities (``boundaries.curved.method: warp``).  The twin cuts act on the
     # warped envelope's grains and leave the displacement field u(x) untouched, so the
@@ -1234,12 +1286,12 @@ class TwinSampledTessellation(Tessellation):
     @property
     def grad_max(self) -> float:
         """max‖∇u‖ of the warp field (gate G6 quantity) -- parent value."""
-        return self._parent.grad_max
+        return cast(Any, self._parent).grad_max
 
     @property
     def field(self) -> np.ndarray:
         """The warp displacement field u, shape (3, Nx, Ny, Nz) -- parent value."""
-        return self._parent.field
+        return cast(Any, self._parent).field
 
 
 # --------------------------------------------------------------------------
@@ -1284,14 +1336,12 @@ def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,
         e.volume = float(trd_vols[i])
     # self-join diagnostic from the own-image samples
     report: dict = {}
-    n0 = eng.N
     selfm = env["a"] == env["b"]
     sj_area = float((env["w"] * selfm).sum()) if selfm.any() else 0.0
     eps = (np.array([xtal.misfit_vector_lab(R_parent[a], s, params.a)
                      for a, s in zip(env["a"][selfm], env["s"][selfm], strict=True)])
            if selfm.any() else np.zeros((0, 3)))
     # per-patch aggregation (own-image samples of one patch share a, b, shift)
-    sj_n = sj_en = 0.0
     if selfm.any():
         ww = env["w"][selfm]
         e = np.linalg.norm(eps, axis=1)

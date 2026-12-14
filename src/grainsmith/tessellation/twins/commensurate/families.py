@@ -30,14 +30,14 @@ from __future__ import annotations
 import copy
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 from grainsmith.tessellation.twins import crystallography as xtal
 from grainsmith.tessellation.twins.commensurate.lattice import image_period_layers
 from grainsmith.tessellation.twins.engine import Contact, Plan, TwinEngine
-from grainsmith.tessellation.twins.polytope import Face, Piece, clip_piece, poly_area, split_regions
+from grainsmith.tessellation.twins.polytope import Piece, clip_piece, poly_area, split_regions
 
 VARIANT_NAMES = ("111", "-111", "1-11", "11-1")
 

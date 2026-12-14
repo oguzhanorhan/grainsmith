@@ -9,6 +9,7 @@ a twinned piece's quaternion is derived from its rotation matrix (``R_twin = R R
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -49,6 +50,7 @@ class TwinResult:
     old_to_new: dict = field(default_factory=dict)
     twin_index: np.ndarray | None = None  # (M,) k: 0 = parent orientation, 1.. = twin pieces
     parent_dis_deg: np.ndarray | None = None  # (M,) disorientation from the parent (deg)
+    commensurate_plan: Any = None      # CommensuratePlan (set by build_commensurate)
 
     @property
     def n_pieces(self) -> int:
@@ -62,11 +64,13 @@ class TwinResult:
     @property
     def molecule_id(self) -> np.ndarray:
         """(M,) one-integer twin code ``P * TWIN_ID_BASE + k`` (LAMMPS molecule id of a twin run)."""
+        assert self.twin_index is not None, "twin_index is populated by finalize()"
         return twin_ids.encode(self.parent_number, self.twin_index)
 
     @property
     def grain_twin(self) -> list[str]:
         """(M,) label strings ``"P_k"``."""
+        assert self.twin_index is not None, "twin_index is populated by finalize()"
         return twin_ids.labels(self.parent_number, self.twin_index)
 
 

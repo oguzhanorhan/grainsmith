@@ -7,7 +7,6 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from grainsmith.errors import TessellationError
 from grainsmith.qa import (
     COMMENSURATE_EPS_TOL,
     gate_g30_twin_identity,
@@ -23,7 +22,7 @@ from grainsmith.tessellation.twins.commensurate.slabs import (
 )
 from grainsmith.tessellation.twins.engine import TwinEngine
 from grainsmith.tessellation.twins.params import TwinParams
-from tests.twins_commensurate_common import A_CU, D111
+from tests.twins_commensurate_common import A_CU
 
 PARAMS = TwinParams(a=A_CU, f3_target=None)
 

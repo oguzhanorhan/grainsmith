@@ -86,7 +86,11 @@ class OverlapLedger:
         if image is not None:
             # orient lo -> hi (the image of the reversed pair is the negative)
             sgn = 1.0 if grain_i <= grain_j else -1.0
-            key = tuple(round(sgn * float(x), IMAGE_DECIMALS) + 0.0 for x in image)
+            key = (
+                round(sgn * float(image[0]), IMAGE_DECIMALS) + 0.0,
+                round(sgn * float(image[1]), IMAGE_DECIMALS) + 0.0,
+                round(sgn * float(image[2]), IMAGE_DECIMALS) + 0.0,
+            )
             by_img = self.deletions_by_pair_image.setdefault(pair, {})
             by_img[key] = by_img.get(key, 0) + 1
 

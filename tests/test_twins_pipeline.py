@@ -1,7 +1,6 @@
 """End-to-end coherent-twin runs: outputs, gates, atomistic checks, determinism."""
 from __future__ import annotations
 
-import copy
 import csv
 from pathlib import Path
 

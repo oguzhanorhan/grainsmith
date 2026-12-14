@@ -28,6 +28,8 @@ from scipy.spatial import cKDTree
 
 from grainsmith.tessellation.twins.commensurate import lattice as lat
 
+_DEFAULT_VARIANTS: range = range(4)
+
 
 @dataclass(frozen=True)
 class TiltSpec:
@@ -68,7 +70,7 @@ def rotations(spec: TiltSpec) -> tuple[np.ndarray, np.ndarray]:
     return R1, R2
 
 
-def inverse_maps(spec: TiltSpec, G: int = 0, variants=range(4)) -> list:
+def inverse_maps(spec: TiltSpec, G: int = 0, variants=_DEFAULT_VARIANTS) -> list:
     """``Q^-1`` of every lattice that must contain the lateral box vectors: grain 1, grain 2
     and (G >= 1) all their twin-domain lattices of generation <= G (mirror sequences in each
     grain's own crystal frame).  ``G = 0`` is the plain bicrystal (coincidence-site lattice).
@@ -156,4 +158,5 @@ def scan_translation(R1, R2, a, w1, w2, Ly, Lz, cutoff, tol, basis, steps=8):
         if best is None or key < best[0]:
             best = (key, t.copy(), (float(u), float(v), float(w)), n_at)
     del xb
+    assert best is not None, "translation scan grid has steps >= 1"
     return best[1], best[2], best[0][0], best[3]

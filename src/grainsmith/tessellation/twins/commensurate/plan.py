@@ -16,16 +16,15 @@ lattice parameter, ``d111 = a / sqrt(3)``.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from fractions import Fraction
+from typing import Any
 
 import numpy as np
 
 from grainsmith.errors import ConfigError
 from grainsmith.orientation.quaternion import matrix_to_quat
-from grainsmith.tessellation.twins import crystallography as xtal
 from grainsmith.tessellation.twins.commensurate import bicrystal as bx
-from grainsmith.tessellation.twins.commensurate import lattice as lat
 from grainsmith.tessellation.twins.commensurate.slabs import SlabSpec
 
 KINDS = ("single_crystal", "film", "bicrystal")
@@ -49,7 +48,7 @@ class CommensuratePlan:
     film: dict | None = None
     tilt: bx.TiltSpec | None = None
     lateral_multiples: tuple[int, int] | None = None
-    translation: object = "scan"
+    translation: str | Sequence[float] = "scan"
     translation_steps: int = 8
 
     @property
@@ -201,6 +200,7 @@ def plan_film(cfg, a: float, s_min: int, m_min: int | None = None) -> Commensura
     if cfg.lateral_cells is None or len(cfg.lateral_cells) != 2:
         raise ConfigError("twins.commensurate (film): 'lateral_cells: [nx, ny]' is required (Rule 36b).")
     nx, ny = (int(v) for v in cfg.lateral_cells)
+    film: dict[str, Any]
     if cfg.layers is not None:
         layers = [int(t) for t in cfg.layers]
         film_layers_check(layers, s_min, m_min)

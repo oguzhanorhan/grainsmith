@@ -118,9 +118,12 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
 
     # ---- twin planes -------------------------------------------------------------------
     if plan.kind == "film":
+        assert plan.film is not None, "plan_film always populates plan.film"
         layers = plan.film["layers"]
         if layers is None:
             rd = plan.film["random"]
+            assert params.thickness_median is not None, (
+                "random film stack requires twins.thickness (resolve Rule 36c)")
             layers = cplan.draw_layers(rng, rd["n_domains"], rd["total_layers"],
                                        params.thickness_median, params.thickness_sigma, params.s_min,
                                        m_min=params.m_min)

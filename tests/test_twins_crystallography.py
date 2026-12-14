@@ -73,7 +73,8 @@ def test_coherent_twin_lattice_is_atomically_perfect(u):
     X, T = lattice_points(R, c), lattice_points(Rt, ct)
     X = X[X @ n <= q]
     T = T[T @ n > q]
-    sel = lambda P: P[np.abs(P @ n - q) < 4.0]
+    def sel(P):
+        return P[np.abs(P @ n - q) < 4.0]
     Xs, Ts = sel(X), sel(T)
     tree = cKDTree(Ts)
     dmin = tree.query(Xs)[0].min()
@@ -94,7 +95,8 @@ def test_registry_3d_detects_in_plane_offset_that_the_1d_test_misses():
     assert mirror_side(FCC, R, c, Rt, ct, n, q) != 0
     # in-plane offset by a half face-diagonal of the cell: plane position unchanged (the 1-D
     # layer test passes) but the lattice is no longer the mirror image
-    e1 = np.cross(n, [1.0, 0, 0]); e1 /= np.linalg.norm(e1)
+    e1 = np.cross(n, [1.0, 0, 0])
+    e1 /= np.linalg.norm(e1)
     ct_bad = ct + 0.5 * A * e1
     assert abs((q - n @ ct_bad) / FCC.d111 - 0.5 - round((q - n @ ct_bad) / FCC.d111 - 0.5)) < 1e-9
     assert mirror_side(FCC, R, c, Rt, ct_bad, n, q) == 0

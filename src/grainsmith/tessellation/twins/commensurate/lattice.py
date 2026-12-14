@@ -28,6 +28,8 @@ import numpy as np
 VARIANTS_INT: list[tuple[int, int, int]] = [(1, 1, 1), (-1, 1, 1), (1, -1, 1), (1, 1, -1)]
 """The four {111} plane normals, integer form (crystal frame; |w|^2 = 3)."""
 
+_DEFAULT_VARIANTS: range = range(4)
+
 Matrix = np.ndarray  # object array of Fractions, shape (3, 3)
 
 
@@ -63,7 +65,7 @@ def in_d3(v) -> bool:
     return sum(int(x) for x in v) % 2 == 0
 
 
-def sequences(G: int, variants=range(4)) -> list[tuple[int, ...]]:
+def sequences(G: int, variants=_DEFAULT_VARIANTS) -> list[tuple[int, ...]]:
     """All mirror sequences ``(k_1..k_g)``, ``1 <= g <= G``, consecutive indices
     different (a repeated mirror is the identity)."""
     out = []
@@ -112,8 +114,8 @@ def min_multiple_along(E, inverse_maps) -> Fr:
             den = math.lcm(den, Fr(x).denominator)
         ints = [int(Fr(x) * den) for x in w]
         g = 0
-        for x in ints:
-            g = math.gcd(g, abs(x))
+        for v in ints:
+            g = math.gcd(g, abs(v))
         u = [x // g for x in ints]                  # primitive integer direction
         r = Fr(g, den)                              # w = r u
         m = 1 if sum(u) % 2 == 0 else 2             # smallest multiple of u inside D3

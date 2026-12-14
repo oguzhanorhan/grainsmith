@@ -298,7 +298,7 @@ def test_run_only_axis_columns_change_and_psi_sigma_mtex_do_not(
     new = _read_csv(tmp_path / "canonical" / "boundaries.csv")
     assert len(old) == len(new) > 10
     n_changed = 0
-    for ro, rn in zip(old, new):
+    for ro, rn in zip(old, new, strict=True):
         for col in ro:
             if col in ("axis_u", "axis_v", "axis_w", "axis_dev_deg"):
                 continue

@@ -686,8 +686,8 @@ def test_perturbed_1m_real_system_owns_mask_equality():
                                   rng_sizes=rng_bundle.sizes)
     assert isinstance(tess, PerturbedDistanceTessellation)
     crystal = _build_crystal(config.crystal, config.output.lammps.masses)
-    quats = _stage_orientation(config, tess.n_grains, crystal.A,
-                               rng_bundle.orientation)
+    quats, _ = _stage_orientation(config, tess.n_grains, crystal.A,
+                                  rng_bundle.orientation)
     occ_streams = rng_bundle.occupancy_streams(tess.n_grains)
 
     L = np.asarray(config.box.lengths, dtype=np.float64)

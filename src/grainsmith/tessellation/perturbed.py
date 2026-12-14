@@ -1701,12 +1701,13 @@ class PerturbedDistanceTessellation(Tessellation):
             return cached
         assert (self._override_labels is not None
                 and self._touched_mask is not None
-                and self._override_h is not None)
+                and self._override_h is not None
+                and self._override_shape is not None)
         h = np.asarray(self._override_h, dtype=np.float64)
         shape = self._override_shape
         L = self._L
         tv = np.argwhere(self._touched_mask)            # C order => flat index ascending
-        flat = np.ravel_multi_index(tv.T, shape)
+        flat = cast(np.ndarray, np.ravel_multi_index(tv.T, shape))
         centres = (tv + 0.5) * h
         labels = self._override_labels[tuple(tv.T)]
         axes = [(0, -1, 1) if self._periodic[ax] else (0,) for ax in range(3)]
@@ -1763,6 +1764,7 @@ class PerturbedDistanceTessellation(Tessellation):
         out = self.owns(X, i)
         if self._override_labels is None or not out.any():
             return out
+        assert self._override_h is not None and self._override_shape is not None
         h = np.asarray(self._override_h, dtype=np.float64)
         shape = self._override_shape
         # (image q, wrapped r): the SAME fold as the three override helpers and _wrap_periodic

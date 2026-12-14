@@ -1135,3 +1135,16 @@ k = 0, min 38.9424 deg for k > 0)."""
 
 MOLECULE_ID_MAX: int = 2**31 - 1
 """LAMMPS molecule ids are 32-bit signed integers by default (``-DLAMMPS_SMALLBIG``)."""
+
+TWIN_MARGIN_TIE_TOL: float = 1e-6
+"""Absolute parent-margin tolerance (Å) for exact ownership ties in
+``TwinSampledTessellation._home_image`` (tessellation/twins/sampled.py).
+
+Compares ``parent.margin(Wr, t)`` (in Å) for a wrapped point whose parent
+``grain_of`` returns TRD ``t`` when no periodic image within the image-search
+reach passes ``owns``.  Points with ``parent.margin <= TWIN_MARGIN_TIE_TOL``
+are treated as exact boundary ties where ``grain_of`` and ``owns`` break the
+tie differently; a strictly larger positive margin indicates that the parent's
+``bounding_radius()`` under-reports the cell and raises ``TessellationError``.
+Distinct from ``OWNS_TIE_TOL`` (relative × max(L) replica-distance tolerance
+for compact-cell ownership ties)."""

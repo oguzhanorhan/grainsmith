@@ -2381,6 +2381,7 @@ def run(config: RunConfig, jobs: int = 1,
         if commensurate_mode:
             # orientations are DERIVED from the geometry (film z||[111], bicrystal (hk0)[001]);
             # nothing is sampled, no rng stream is consumed
+            assert comm_plan is not None
             quats, component_of = comm_plan.quats(), None
         else:
             quats, component_of = _stage_orientation(

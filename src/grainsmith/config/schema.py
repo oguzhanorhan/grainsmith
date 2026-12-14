@@ -2183,6 +2183,10 @@ class TwinFamilyConfig(BaseModel):
         description="Layer index of the lower twin plane of the first period (0 <= offset < period).")
 
 
+def _default_twin_variants() -> list[Literal["111", "-111", "1-11", "11-1"]]:
+    return ["111", "-111", "1-11", "11-1"]
+
+
 class CommensurateRandomFamiliesConfig(BaseModel):
     """Seeded random periodic twin families (the ``twins`` RNG stream)."""
 
@@ -2193,7 +2197,7 @@ class CommensurateRandomFamiliesConfig(BaseModel):
         default=1, ge=1, le=3,
         description="Maximum twin generation G (2 = twins of twins; needs a large box, see docs).")
     variants: list[Literal["111", "-111", "1-11", "11-1"]] = Field(
-        default_factory=lambda: ["111", "-111", "1-11", "11-1"], min_length=1,
+        default_factory=_default_twin_variants, min_length=1,
         description="{111} variants proposed (crystal frame of the class being cut).")
     trials: int = Field(
         default=300, ge=1,
@@ -2413,7 +2417,7 @@ class TwinsConfig(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _check_f3(self) -> "TwinsConfig":
+    def _check_f3(self) -> TwinsConfig:
         if self.mode == "commensurate":
             return self                      # no stochastic target: Rule 36c checks the rest
         if self.f3_target is None:
@@ -2426,7 +2430,7 @@ class TwinsConfig(BaseModel):
         return self
 
     @model_serializer(mode="wrap")
-    def _omit_absent_commensurate(self, handler):  # type: ignore[no-untyped-def]
+    def _omit_absent_commensurate(self, handler):
         """Drop ``commensurate: null`` (and the unused ``f3_target: null`` of commensurate
         runs is kept explicit): a pre-existing ``twins:`` block must serialise byte-identically
         to the one the hplus twins code wrote, so the new optional block appears only when set."""
@@ -2524,7 +2528,7 @@ class RunConfig(BaseModel):
     )
 
     @model_serializer(mode="wrap")
-    def _omit_absent_twins(self, handler):  # type: ignore[no-untyped-def]
+    def _omit_absent_twins(self, handler):
         """Drop ``twins: null`` from the serialised config.
 
         ``resolved_config.yaml`` and ``config_sha256`` are built from this dump; a
