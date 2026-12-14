@@ -127,6 +127,16 @@ def contact_table(eng: TwinEngine, old_to_new: dict) -> dict:
                 delta=np.array([c.delta for c in cs], dtype=np.int64))
 
 
+def lamella_cut_lists(splits: list[dict]) -> tuple[list[int], list[int]]:
+    """(thickness in cut-plane layers, mirror-layer separation) of EVERY lamella the build cut, ordered by TRD
+    and creation.  A lamella that a later cut divided again counts too: the proposal is volume-weighted, so the
+    large lamellae are divided more often and a list of the surviving pieces alone would over-represent the
+    thin ones."""
+    rows = sorted((int(r["trd"]), int(r["children"][1]), int(r["thick_layers"]), int(r["mirror_sep"]))
+                  for r in splits if r.get("thick_layers") is not None)
+    return [r[2] for r in rows], [r[3] for r in rows]
+
+
 def finalize(eng: TwinEngine, quats_parent: np.ndarray, report: dict | None = None) -> TwinResult:
     order = sorted(eng.pieces, key=lambda pid: (eng.pieces[pid].trd, pid))
     old_to_new = {old: i for i, old in enumerate(order)}

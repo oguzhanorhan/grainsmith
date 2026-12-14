@@ -48,13 +48,14 @@ def _quad(p0, p1, p2, p3) -> np.ndarray:
 def slab_faces(x0: float, x1: float, Ly: float, Lz: float, nbr_x0: int, nbr_x1: int,
                nbr_y: int, nbr_z: int) -> list[FaceN]:
     """The six faces of ``[x0,x1] x [0,Ly] x [0,Lz]`` with outward normals and the id of the
-    neighbouring TRD across each face (periodic partner matching happens in the engine)."""
+    neighbouring TRD across each face (periodic partner matching happens in the engine).  Every
+    polygon winds counter-clockwise about its outward normal."""
     return [
-        FaceN(np.array([-1.0, 0, 0]), -x0, _quad([x0, 0, 0], [x0, Ly, 0], [x0, Ly, Lz], [x0, 0, Lz]), nbr_x0),
+        FaceN(np.array([-1.0, 0, 0]), -x0, _quad([x0, 0, 0], [x0, 0, Lz], [x0, Ly, Lz], [x0, Ly, 0]), nbr_x0),
         FaceN(np.array([1.0, 0, 0]), x1, _quad([x1, 0, 0], [x1, Ly, 0], [x1, Ly, Lz], [x1, 0, Lz]), nbr_x1),
         FaceN(np.array([0, -1.0, 0]), 0.0, _quad([x0, 0, 0], [x1, 0, 0], [x1, 0, Lz], [x0, 0, Lz]), nbr_y),
-        FaceN(np.array([0, 1.0, 0]), Ly, _quad([x0, Ly, 0], [x1, Ly, 0], [x1, Ly, Lz], [x0, Ly, Lz]), nbr_y),
-        FaceN(np.array([0, 0, -1.0]), 0.0, _quad([x0, 0, 0], [x1, 0, 0], [x1, Ly, 0], [x0, Ly, 0]), nbr_z),
+        FaceN(np.array([0, 1.0, 0]), Ly, _quad([x0, Ly, 0], [x0, Ly, Lz], [x1, Ly, Lz], [x1, Ly, 0]), nbr_y),
+        FaceN(np.array([0, 0, -1.0]), 0.0, _quad([x0, 0, 0], [x0, Ly, 0], [x1, Ly, 0], [x1, 0, 0]), nbr_z),
         FaceN(np.array([0, 0, 1.0]), Lz, _quad([x0, 0, Lz], [x1, 0, Lz], [x1, Ly, Lz], [x0, Ly, Lz]), nbr_z),
     ]
 

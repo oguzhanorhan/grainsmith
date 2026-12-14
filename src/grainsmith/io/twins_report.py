@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -121,11 +122,27 @@ def pair_table(res) -> dict[tuple[int, int], dict]:
     return pairs
 
 
+def _boundary_contacts(res):
+    """``res`` reduced to the contacts that are grain boundaries: the ``identity_perfect`` contacts (pieces of
+    one lattice-continuous crystal, e.g. a periodic box face cut) are not.  ``pair_table`` only reads
+    ``contacts``."""
+    ct = res.contacts
+    keep = np.asarray(ct["label"]) != "identity_perfect"
+    return SimpleNamespace(contacts={k: np.asarray(v)[keep] for k, v in ct.items()})
+
+
 def boundaries_extra(res, boundary_reports) -> dict[str, list]:
-    pairs = pair_table(res)
+    """Extra boundaries.csv columns, one value per row of ``boundary_reports``.
+
+    A row describes the grain-boundary contacts of its piece pair: ``identity_perfect`` contacts are no
+    boundary, so they neither enter the area, the type or the coherent share of a pair that also has other
+    contacts, nor does a pair that has only such contacts get a row.  (A row the tessellation still exposes for
+    such a pair keeps the label of its contacts.)"""
+    every = pair_table(res)
+    pairs = pair_table(_boundary_contacts(res))
     out: dict[str, list] = {c: [] for c in BOUNDARIES_COLUMNS_TWINS}
     for r in boundary_reports:
-        d = pairs.get((r.grain_i, r.grain_j))
+        d = pairs.get((r.grain_i, r.grain_j)) or every.get((r.grain_i, r.grain_j))
         if d is None:
             out["coherent"].append(False)
             out["coherent_area_A2"].append(0.0)
@@ -374,6 +391,10 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         fh.write("\n".join(lines))
 
 
+_BICRYSTAL_KEYS = ("boundary_plane", "sigma", "misorientation_angle_deg", "csl_period_y_A", "csl_period_z_A",
+                   "lateral_multiples", "grain_widths_A", "grain_periods", "x_period_A")
+
+
 def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
     """Report of a commensurate run: what was derived, what was built, the gates re-measured."""
     r = res.report
@@ -398,14 +419,24 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
         "`resolved_config.yaml` (`twins.commensurate.resolved.grains`)",
     ]
     if cm.kind == "bicrystal":
-        lines += [
-            f"* boundary ({info['boundary_plane'][0]} {info['boundary_plane'][1]} 0)[001], Sigma{info['sigma']}, "
-            f"misorientation angle {info['misorientation_angle_deg']:.4f} deg; CSL periods y {info['csl_period_y_A']:.4f} A, "
-            f"z {info['csl_period_z_A']:.4f} A, multiples {info['lateral_multiples']}; grain widths "
-            f"{info['grain_widths_A']} A ({info['grain_periods']} x-periods of {info['x_period_A']:.4f} A)",
-            f"* grain-2 translation ({r['translation_mode']}): fractions {r['translation_uvw']} of its conventional "
-            f"cell = {r['translation_lab_A']} A (lab); overlap pairs at the optimum (scan cutoff {r.get('translation_scan_cutoff_A', float('nan')):.4f} A): {r['translation_scan_overlap_pairs']}",
-        ]
+        if all(k in info for k in _BICRYSTAL_KEYS):
+            lines.append(
+                f"* boundary ({info['boundary_plane'][0]} {info['boundary_plane'][1]} 0)[001], Sigma{info['sigma']}, "
+                f"misorientation angle {info['misorientation_angle_deg']:.4f} deg; CSL periods y {info['csl_period_y_A']:.4f} A, "
+                f"z {info['csl_period_z_A']:.4f} A, multiples {info['lateral_multiples']}; grain widths "
+                f"{info['grain_widths_A']} A ({info['grain_periods']} x-periods of {info['x_period_A']:.4f} A)")
+        else:
+            lines.append("* boundary: the resolved plan (`twins.commensurate.resolved`) is not recorded in this "
+                         "configuration")
+        translation = (f"* grain-2 translation ({r['translation_mode']}): fractions {r['translation_uvw']} of its "
+                       f"conventional cell = {r['translation_lab_A']} A (lab); ")
+        if r["translation_mode"] == "explicit":
+            translation += "not scanned (explicit translation)"
+        else:
+            translation += (f"overlap pairs at the optimum (scan cutoff "
+                            f"{r.get('translation_scan_cutoff_A', float('nan')):.4f} A): "
+                            f"{r['translation_scan_overlap_pairs']}")
+        lines.append(translation)
     if cm.kind == "film":
         lines += [f"* film stack (layers): {r['film_layers']}; alternating sum {r['film_alternating_sum']} "
                   f"(mod 3 = {r['film_alternating_sum_mod3']}; must be 0)"]
@@ -421,6 +452,13 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
     for t in ("coherent_twin", "incoherent_S3", "S9", "S27a", "S27b", "own_image", "random",
               "identity_perfect", "identity_inherited", "identity_new_misfit"):
         lines.append(f"| {t} | {r['share_' + t]:.4f} |")
+    if cm.kind == "bicrystal" and r["share_random"] > 0:
+        boundary = f"Sigma{info['sigma']}" if "sigma" in info else "the tilt boundary"
+        lines += [
+            "",
+            "The boundary types are those of the Sigma3^n family (Sigma3, 9, 27a, 27b); the grain boundary of this "
+            f"bicrystal, {boundary} about [001], is not in that family and is counted under `random`.",
+        ]
     lines += [
         "",
         "## Gates re-measured from the finished geometry (G27-G32 in commensurate mode)",
@@ -443,7 +481,8 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
         "(a stack that is periodic only through its twin planes has eps0 != 0 here)",
         "",
         f"Pieces are convex fragments of periodic domains: {r['n_pieces']} pieces, "
-        f"{r['n_pieces_volume_below_one_atom']} with a volume below one atom (they hold no atom and no defect).",
+        f"{r['n_pieces_volume_below_one_atom']} with a volume below one atom (a^3/4 = {r['a_A'] ** 3 / 4.0:.2f} A^3): "
+        "such a piece holds less than one atom on average, so it may hold none or one.",
         "",
         "Full quantities: `" + twins_cfg.report_csv + "`; per-contact table: `" + twins_cfg.contacts_csv + "`.",
         "",

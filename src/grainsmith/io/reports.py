@@ -200,7 +200,10 @@ def write_vertices_csv(
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(VERTICES_COLUMNS)
-        for cell in tess.cells:
+        # The polytope of each cell: a twin piece lists every face, also the
+        # contacts with a piece of its own crystal (``piece_cells``), which
+        # are no grain boundary and so are not faces of ``tess.cells``.
+        for cell in getattr(tess, "piece_cells", tess.cells):
             abs_verts = cell.vertices + seeds[cell.grain_id]
             for v_index, v in enumerate(abs_verts):
                 adjacent: set[int] = set()

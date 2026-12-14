@@ -141,7 +141,11 @@ def _order_cut(pts: np.ndarray, n: np.ndarray) -> np.ndarray | None:
 
 def clip_piece(faces: list[Face], n: np.ndarray, q: float):
     """Cut a polytope (list of faces) by ``n.x = q`` ->
-    ``(neg_faces, pos_faces, cut_polygon)`` or None if the plane does not cut it."""
+    ``(neg_faces, pos_faces, cut_polygon)`` or None if the plane does not cut it.
+
+    A plane that lies in a face of the polytope cuts nothing: one side would keep only that face and the new
+    cut face, a body without volume.  Every face winds counter-clockwise about its outward normal; the cut
+    polygon winds about ``n`` (the normal that points out of the near part)."""
     nf, pf, pts = [], [], []
     for f in faces:
         neg, pos = split_polygon(f.poly, n, q)
@@ -149,11 +153,11 @@ def clip_piece(faces: list[Face], n: np.ndarray, q: float):
             if part is not None:
                 lst.append(Face(f.n, f.b, part))
                 pts.append(part[np.abs(part @ n - q) <= EPS_GEOM])
-    if not nf or not pf:
+    if len(nf) < 3 or len(pf) < 3:
         return None
     cut = _order_cut(np.vstack(pts), n)
     if cut is None:
         return None
     nf.append(Face(n.copy(), q, cut))
-    pf.append(Face(-n, -q, cut))
+    pf.append(Face(-n, -q, np.ascontiguousarray(cut[::-1])))
     return nf, pf, cut

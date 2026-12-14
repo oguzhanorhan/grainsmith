@@ -75,11 +75,14 @@ def sequences(G: int, variants=range(4)) -> list[tuple[int, ...]]:
 
 
 def seq_matrix(seq) -> Matrix:
-    """``Q = M_{k_g} ... M_{k_1}``: orientation of the generation-g domain in the crystal
-    frame of the parent."""
+    """``Q = M_{k_1} ... M_{k_g}``: orientation of the generation-g domain in the crystal frame of the
+    parent.  Every twin operation is about a variant of the crystal frame of the domain it cuts (as in the
+    engine, ``R_child = R rot180(v_k)``), so the operations multiply in the order they are applied.  ``M_k`` is
+    the mirror: it differs from the 180-degree rotation by the inversion, a symmetry of the lattice.  The reverse
+    of a sequence is a sequence, so the SET of matrices over all sequences does not depend on the order."""
     Q = identity3()
     for k in seq:
-        Q = MIRRORS[k].dot(Q)
+        Q = Q.dot(MIRRORS[k])
     return Q
 
 

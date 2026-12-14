@@ -745,11 +745,15 @@ def test_s4_triple_lines_has_the_same_keys_in_both_branches(crasher):
 
 def test_s4_random_trd_with_perfect_contacts_hands_the_domain_line_length_to_the_tessellation(crasher):
     """Pieces cut by a box face are one crystal: the cell-face edges of the pieces see ghost lines, so the
-    tessellation carries the physical length (None where the piece-level cell faces are exact)."""
+    tessellation carries the physical length.  It is set for every twin build: without perfect contacts the
+    faces of neighbouring TRDs do not conform (a twin plane cuts a shared TRD line at different points in
+    each TRD), so an edge-matching count of the cell faces would drop the unmatched parts."""
     tl = diagnostics.triple_lines(crasher.engine)
     assert crasher.tess.triple_line_length_A == pytest.approx(float(np.sum(tl["length"])), rel=1e-12)
     assert crasher.tess.triple_line_length_A > 0.0
-    assert _rtrd_plain().tess.triple_line_length_A is None
+    plain = _rtrd_plain()
+    assert plain.tess.triple_line_length_A == pytest.approx(
+        float(np.sum(diagnostics.triple_lines(plain.engine)["length"])), rel=1e-12)
 
 
 # ---- B9: an impossible random film stack is refused at G1 -------------------------------------------

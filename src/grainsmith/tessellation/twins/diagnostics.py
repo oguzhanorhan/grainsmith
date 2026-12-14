@@ -22,7 +22,9 @@ Contents
   boundaries meeting at a line) and the CSL product-rule check (Sigma_a Sigma_b = m^2
   Sigma_c).  A line where four or more grains meet (two boundary planes crossing) is one physical
   line (counted in ``n_lines``, reported as ``n_multi`` when present) and no triple junction: it is
-  not binned in J0..J3 and not tested against the product rule.
+  not binned in J0..J3 and not tested against the product rule.  A kink of the boundary between two
+  grains (a piece whose two contacts lead to the periodic images of one neighbour, or to itself) is no
+  line at all: three different grains are needed.
 * ``audit``            -- independent gate re-measurement (registry, thickness, identity,
   closure) used by gates G27-G30.
 """
@@ -46,11 +48,17 @@ DHAT_D = (0.00094, 0.002936, 0.003802, 0.002499, 0.004171, 0.004998, 0.00822, 0.
 """Atoms deleted per A^2 of a rigid-translation interface, Dhat(r), r = |eps|/d_nn.
 Source: CPC-revision self-join atomistic study (selfjoin_atoms.csv, experiment 'shell':
 mean over random face orientation, eps direction and plane offset; 0.85 d_nn cutoff, Cu).
-Used only for the PREDICTED deleted-atom fraction ``selfjoin_f_del_pred``."""
+Used only for the PREDICTED deleted-atom fraction ``selfjoin_f_del_pred``.  The table is a
+density per area measured on the Cu lattice (``DHAT_A_REF``); ``dhat`` rescales it to the lattice
+parameter of the run."""
+DHAT_A_REF: float = 3.615                # lattice parameter (A) of the study behind DHAT_D
 
 
-def dhat(r):
-    return np.interp(r, np.r_[0.0, DHAT_R], np.r_[0.0, DHAT_D])
+def dhat(r, a: float = DHAT_A_REF):
+    """Dhat(r) for lattice parameter ``a`` (atoms per A^2).  The study fixes r = |eps|/d_nn and the cutoff
+    in units of d_nn, so the only length is ``a``: scaling the structure by s scales the area by s^2 and
+    keeps the number of deleted atoms, hence Dhat falls as 1/s^2."""
+    return np.interp(r, np.r_[0.0, DHAT_R], np.r_[0.0, DHAT_D]) * (DHAT_A_REF / a) ** 2
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +105,7 @@ def selfjoin_fields(eng: TwinEngine, trd_volumes: np.ndarray) -> dict:
         selfjoin_eps0_inplane_aw=float((w * et).sum()),
         selfjoin_eps0_aw_dnn=float((w * e).sum() / d_nn), selfjoin_eps0_max=float(e.max()),
         selfjoin_area_share_nearcommensurate=float(w[e < EPS_NEAR_FRAC * d_nn].sum()),
-        selfjoin_f_del_pred=float((area * dhat(e / d_nn)).sum() / (V * rho)),
+        selfjoin_f_del_pred=float((area * dhat(e / d_nn, a)).sum() / (V * rho)),
         selfjoin_f3_bound=share, selfjoin_level=selfjoin_level(share, vs, len(trds)))
     return out
 
@@ -381,7 +389,8 @@ def _triple_lines_of_domains(eng: TwinEngine, ghost: set) -> dict:
     Where four or more grains meet along one line (two boundary planes crossing) the views of its grains
     carry different grain triples; they are one physical line, with the true set of incident domains
     (``domains``) and the pairs of domains that really share a boundary there (``adjacent``: a 4-cycle for
-    a crossing of two planes), not one line per triple.  ``degree`` is the number of incident domains."""
+    a crossing of two planes; all three pairs of a triple line), not one line per triple.  ``degree`` is the
+    number of incident domains."""
     label, _off = eng.crystal_domains()
     size: dict[int, int] = {}
     for lb in label.values():
@@ -419,6 +428,8 @@ def _triple_lines_of_domains(eng: TwinEngine, ghost: set) -> dict:
         if len(dset) <= 3:                                  # a triple line (HEAD identity of its row)
             rows.append(first_ids[keys[min(members)]])
             deg.append(3)
+            if len(dset) == 3:                              # three domains along one line share a boundary pairwise
+                pairs = [(dset[0], dset[1]), (dset[0], dset[2]), (dset[1], dset[2])]
         else:
             rows.append(tuple(dset[:3]))
             deg.append(len(dset))
@@ -432,13 +443,26 @@ def _triple_lines_of_domains(eng: TwinEngine, ghost: set) -> dict:
                 degree=np.array(deg, dtype=int), domains=doms, adjacent=adj, by_domain=True)
 
 
+def _is_junction_view(view) -> bool:
+    """A view is a piece of a junction line only if the piece and its two neighbours are three DIFFERENT pieces.
+    Two contacts that lead to the two periodic images of one neighbour, or to the piece itself, bound a kink of
+    the boundary between two grains."""
+    pid, ka, kb, _p0, _p1 = view
+    return len({pid, ka[0], kb[0]}) == 3
+
+
 def triple_lines(eng: TwinEngine) -> dict:
     """All lines of the polyhedral microstructure where grains meet.
 
-    Without perfect contacts the pieces are the grains: a line is seen once from each of its three
-    grains, so each merged view carries weight 1/3 and ``length`` is the view length over three.  When
-    pieces are joined by perfect contacts (the commensurate construction cuts one crystal at the periodic
-    box faces, a split can join two pieces of one orientation) the lines of the crystal DOMAINS are
+    Without perfect contacts the pieces are the grains: a line is seen once from each of its grains, so a triple
+    line is seen three times and each merged view carries weight 1/3 (``length`` is the view length over three).
+    A view whose two neighbours are not two other pieces (two images of one neighbour, or the piece itself) is a
+    kink of a two-grain boundary and no line.  A line where four or more pieces meet (two boundary planes
+    crossing, e.g. in a parent tessellation with coincident vertices) is one physical line, seen once from each of
+    its pieces: it gets ONE row of weight 1 and its physical ``length`` (``degree`` = number of pieces, the true set
+    in ``domains``, the pairs that share a boundary there in ``adjacent``), and ``length_view`` is the summed length
+    of its views.  When pieces are joined by perfect contacts (the commensurate construction cuts one crystal at the
+    periodic box faces, a split can join two pieces of one orientation) the lines of the crystal DOMAINS are
     returned instead, each counted once (:func:`_triple_lines_of_domains`, ``by_domain`` True).  Both
     branches return the same keys: ``ids`` (m, 3), ``weight``, ``length`` (physical length of every row, A),
     ``length_view``, ``nlines_view``, ``n_views``, ``n_lines``, ``degree`` (incident domains: 3 for a triple
@@ -447,25 +471,61 @@ def triple_lines(eng: TwinEngine) -> dict:
     if ghost:
         return _triple_lines_of_domains(eng, ghost)
     ent = _piece_surface_entries(eng)
-    views = []
+    views: list[tuple] = []
     for pid, e in ent.items():
-        views.extend(_views_of_piece(pid, e))
+        views.extend(v for v in _views_of_piece(pid, e) if _is_junction_view(v))
+    # lines seen from four or more pieces: the views of such a line carry different piece triples and overlap
+    keys = [tuple(sorted((v[0], v[1][0], v[2][0]))) for v in views]
+    comps = _torus_components([(v[3], v[4]) for v in views], eng.L, tags=keys) if views else []
+    multi: list[tuple[list[int], float, list[int]]] = []
+    in_multi: set[int] = set()
+    for members, line_len in comps:
+        dset = sorted({d for i in members for d in keys[i]})
+        if len(dset) > 3:
+            multi.append((members, line_len, dset))
+            in_multi.update(members)
     groups: dict = {}
-    for (pid, ka, kb, p0, p1) in views:
-        groups.setdefault((pid, frozenset((ka, kb))), []).append((p0, p1))
+    for i, (pid, ka, kb, p0, p1) in enumerate(views):
+        if i not in in_multi:
+            groups.setdefault((pid, frozenset((ka, kb))), []).append((p0, p1))
     rows = []
     for (pid, pair), segs in groups.items():
-        nlines, length = _merge_segments(segs)
+        nlines, view_len = _merge_segments(segs)
         k = sorted(pair)
-        rows.append((pid, k[0][0], k[1][0], nlines, length))
+        rows.append((pid, k[0][0], k[1][0], nlines, view_len))
     arr = np.array(rows, dtype=float) if rows else np.zeros((0, 5))
     n_views = int(arr[:, 3].sum()) if len(arr) else 0
-    ids = arr[:, :3].astype(int)
-    return dict(ids=ids, nlines_view=arr[:, 3].astype(int),
-                weight=arr[:, 3].astype(int) / 3.0,
-                length=arr[:, 4] / 3.0, length_view=arr[:, 4], n_views=n_views, n_lines=n_views / 3.0,
-                degree=np.full(len(ids), 3, dtype=int), domains=[tuple(sorted(set(r))) for r in ids.tolist()],
-                adjacent=[sorted({tuple(sorted(p)) for p in ((a, b), (a, c), (b, c))}) for a, b, c in ids.tolist()],
+    n_lines = n_views / 3.0
+    ids = arr[:, :3].astype(int).reshape(-1, 3)
+    nlines_view = arr[:, 3].astype(int)
+    weight = nlines_view / 3.0
+    phys_len = arr[:, 4] / 3.0
+    view_len_all = arr[:, 4]
+    degree = np.full(len(ids), 3, dtype=int)
+    domains = [tuple(sorted(set(r))) for r in ids.tolist()]
+    adjacent = [sorted({tuple(sorted(p)) for p in ((a, b), (a, c), (b, c))}) for a, b, c in ids.tolist()]
+    if multi:
+        m_ids, m_len, m_view, m_deg, m_dom, m_adj = [], [], [], [], [], []
+        for members, line_len, dset in multi:
+            m_ids.append(tuple(dset[:3]))
+            m_len.append(line_len)
+            m_view.append(float(np.sum([np.linalg.norm(views[i][4] - views[i][3]) for i in members])))
+            m_deg.append(len(dset))
+            m_dom.append(tuple(dset))
+            m_adj.append(sorted({tuple(sorted(p)) for i in members
+                                 for p in ((views[i][0], views[i][1][0]), (views[i][0], views[i][2][0]))}))
+            n_views += len(members)
+        n_lines += len(multi)
+        ids = np.vstack([ids, np.array(m_ids, dtype=int).reshape(-1, 3)])
+        nlines_view = np.concatenate([nlines_view, np.ones(len(multi), dtype=int)])
+        weight = np.concatenate([weight, np.ones(len(multi))])
+        phys_len = np.concatenate([phys_len, m_len])
+        view_len_all = np.concatenate([view_len_all, m_view])
+        degree = np.concatenate([degree, m_deg])
+        domains += m_dom
+        adjacent += m_adj
+    return dict(ids=ids, nlines_view=nlines_view, weight=weight, length=phys_len, length_view=view_len_all,
+                n_views=n_views, n_lines=n_lines, degree=degree, domains=domains, adjacent=adjacent,
                 by_domain=False)
 
 
@@ -503,11 +563,13 @@ def junction_stats(eng: TwinEngine, tl: dict) -> dict:
         J[sum(1 for x in cbx if x >= 0)] += wt
         sb = xtal.sigma_of_code(cbx)
         ss = xtal.sigma_of_code(csx)
-        if (sb > 0).all():
+        # the product rule is tested on lines of three CSL boundaries (Sigma > 1): a same-orientation boundary
+        # (Sigma 1) is no special boundary, J0..J3 do not count it, and the line then joins two orientations only
+        if (sb > 1).all():
             bt += wt
             if not xtal.product_rule_ok(tuple(int(x) for x in sb)):
                 bv += wt
-        if (ss > 0).all():
+        if (ss > 1).all():
             st += wt
             key = "-".join(str(int(x)) for x in sorted(ss))
             types_s[key] = types_s.get(key, 0.0) + wt

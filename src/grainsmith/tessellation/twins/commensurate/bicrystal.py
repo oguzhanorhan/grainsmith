@@ -3,7 +3,8 @@
 Construction (intent).  The two grains are mirror images through the boundary plane
 ``(h k 0)``: grain 1 has the parent orientation, grain 2 is grain 1 rotated by 180 degrees
 about the boundary normal ``E_x = (h, k, 0)``; for a centrosymmetric lattice that equals
-the mirror image.  The disorientation about [001] is ``2 atan2(k, h)`` and
+the mirror image.  The misorientation angle about [001] is ``2 atan2(k, h)`` (the disorientation is
+the smallest equivalent angle, e.g. 36.87 deg for (2 1 0) whose rotation angle is 53.13 deg) and
 ``Sigma = (h^2 + k^2) / 2`` if ``h + k`` is even, ``h^2 + k^2`` otherwise.
 
 Periodic box rule.  The box axes are ``x = E_x`` (boundary normal), ``y = E_y = (-k, h, 0)``

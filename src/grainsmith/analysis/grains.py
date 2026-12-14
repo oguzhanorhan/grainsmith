@@ -122,8 +122,12 @@ def analyze_grains(
         volumes = grain_volumes(tess, np.asarray(box_lengths, dtype=np.float64))
     total_vol = float(np.sum(volumes))
 
+    # Neighbours across a real boundary: two pieces of one crystal domain that meet only through
+    # ``identity_perfect`` contacts are no neighbours.  The exact twin tessellation's adjacency() already leaves
+    # such pairs out; the sampled one offers them separately.
+    pairs = getattr(tess, "boundary_adjacency", tess.adjacency)()
     n_neighbors = np.zeros(n, dtype=int)
-    for i, j in tess.adjacency():
+    for i, j in pairs:
         n_neighbors[i] += 1
         n_neighbors[j] += 1
 

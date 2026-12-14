@@ -50,6 +50,7 @@ from grainsmith.tessellation.twins import control, crystallography as xtal, diag
 from grainsmith.tessellation.twins.engine import (
     REASONS,
     Contact,
+    CrystalDomains,
     Envelope,
     Plan,
     TwinEngine,
@@ -57,9 +58,10 @@ from grainsmith.tessellation.twins.engine import (
     mirror_side,
 )
 from grainsmith.tessellation.twins.params import TwinParams
-from grainsmith.tessellation.twins.result import TwinResult, finalize
+from grainsmith.tessellation.twins.result import TwinResult, finalize, lamella_cut_lists
 
 BIG = 1 << 22
+_TIE_TOL = 1e-6        # A: |parent margin| below this is an exact ownership tie (no image owns the row)
 SHIFTS = np.array([(a, b, c) for a in (0, -1, 1) for b in (0, -1, 1) for c in (0, -1, 1)],
                   dtype=np.float64)                  # t = 0 first
 
@@ -77,6 +79,30 @@ def reach_shifts(reach) -> np.ndarray:
     far = grid[np.abs(grid).max(axis=1) > 1]
     order = np.lexsort((far[:, 2], far[:, 1], far[:, 0], np.abs(far).max(axis=1)))
     return np.vstack([SHIFTS, far[order].astype(np.float64)])
+
+
+def _image_shift(parent, X, t, L) -> np.ndarray:
+    """Integer image shifts ``s`` (``(n, 3)``) such that ``X + s * L`` is the periodic image of the
+    unwrapped points ``X`` NEXT TO the home cell of TRD ``t`` of ``parent``: the replica of the seed of ``t``
+    that is nearest in the generalized distance that defines the diagram.
+
+    For every parent whose cells are the cells of the (weighted) Euclidean distance -- flat, power, additive
+    weights, perturbed -- that is the Euclidean minimum image about the seed (the home cell lies in the box of
+    half width L/2 about its seed, because the images of one seed carry the same weight).  An anisotropic
+    parent measures each grain in its own metric, so its nearest image is the metric one
+    (``nearest_image_shift``, a hook of :class:`AnisotropicTessellation`), and a warp parent reads its base
+    diagram at the warped point ``x + u(x)`` (``u`` is periodic, so the image shift is that of the warped
+    point).  Where this image is also the one the TRD owns (every point of the TRD's cell), the margin of a
+    point just outside the cell is evaluated in the image its neighbour inside the cell is evaluated in, which
+    makes the piece margin continuous across the TRD boundary."""
+    hook = getattr(parent, "nearest_image_shift", None)
+    if hook is not None:
+        return hook(X, t)
+    base = getattr(parent, "_base", None)
+    disp = getattr(parent, "_displacement", None)
+    if base is not None and disp is not None and parent.is_warp_geometry:
+        return _image_shift(base, X + disp(X), t, L)
+    return -np.round((X - parent.seeds[t]) / L)
 
 
 def _chunked(fn, X, chunk=150000):
@@ -163,19 +189,34 @@ def _mc_cell_mesh(tess, i, seed_i, L, h):
 
 
 def _find_partner(tess, P, i, L):
-    """Grain j and shift row t of the cell containing P just beyond the home cell of i:
-    x_a = y_b + L t  =>  y = P - L t lies in the HOME cell of j."""
+    """``(j, ts, ok)``: grain j and image shift ``ts`` (``(n, 3)``) of the cell containing P just beyond
+    the home cell of i, ``ok`` False for a row no image owns:  x_a = y_b + L t  =>  y = P - L t lies in the
+    HOME cell of j.
+
+    The images are searched over a provable reach.  ``y`` lies in the bounding sphere of the seed of j, so
+    ``|t_ax| L <= |P_ax - seed_ax| + bounding_radius(j)``: the largest integer ``t_ax`` that bound allows
+    is the reach of the axis, taken over the rows of grain j (the home cells of a parent with long cells,
+    e.g. a high-aspect-ratio anisotropic diagram, lie several box lengths from their seeds and so does their
+    partner image).  :func:`reach_shifts` lists the 27 images of :data:`SHIFTS` first, in their historical
+    order, and the farther shells after them, so every row the first shell resolves is resolved exactly as the
+    fixed 27-shift loop did, and only a row left over visits a farther image."""
     j = grain_of_c(tess, P).astype(int)
-    t = np.full(len(P), -1, dtype=int)
+    ts = np.zeros((len(P), 3))
+    ok = np.zeros(len(P), dtype=bool)
+    seeds = tess.seeds
     for jj in np.unique(j):
-        todo = np.where(j == jj)[0]
-        for k, s in enumerate(SHIFTS):
+        rows = np.where(j == jj)[0]
+        reach = np.floor((np.abs(P[rows] - seeds[jj]).max(axis=0) + float(tess.bounding_radius(int(jj))))
+                         / L + 1e-9)
+        todo = rows
+        for s in reach_shifts(reach):
             if not len(todo):
                 break
-            ok = owns_c(tess, P[todo] - L * s, int(jj))
-            t[todo[ok]] = k
-            todo = todo[~ok]
-    return j, t
+            hit = owns_c(tess, P[todo] - L * s, int(jj))
+            ts[todo[hit]] = s
+            ok[todo[hit]] = True
+            todo = todo[~hit]
+    return j, ts, ok
 
 
 def env_surface(tess, seeds, L, h_mesh: float, max_edge: float, probe: float = 0.75) -> dict:
@@ -192,11 +233,18 @@ def env_surface(tess, seeds, L, h_mesh: float, max_edge: float, probe: float = 0
         flip = ~inside
         nrm = np.where(flip[:, None], -nrm, nrm)
         T = np.where(flip[:, None, None], T[:, ::-1], T)
-        j, t = _find_partner(tess, cen + probe * nrm, i, L)
-        ts = SHIFTS[np.maximum(t, 0)]
+        j, ts, found = _find_partner(tess, cen + probe * nrm, i, L)
+        if not found.all():
+            r_max = max(float(tess.bounding_radius(k)) for k in range(n))
+            raise TessellationError(
+                f"twins: {int((~found).sum())} of {len(found)} envelope patches of TRD {i} have no partner "
+                f"cell in any periodic image within the parent's bounding radius (largest {r_max:.4g} A, "
+                f"box {np.array2string(np.asarray(L, dtype=float), precision=4)} A); their area would "
+                "silently drop out of the envelope and of its Crofton calibration.  The parent's "
+                "bounding_radius() under-reports a cell, or its grain_of and owns disagree.")
         lex = ((ts[:, 0] > 0) | ((ts[:, 0] == 0) & (ts[:, 1] > 0))
                | ((ts[:, 0] == 0) & (ts[:, 1] == 0) & (ts[:, 2] > 0)))
-        keep = (t >= 0) & ((j > i) | ((j == i) & lex))
+        keep = (j > i) | ((j == i) & lex)
         # midpoint-subdivide kept triangles to edges <= max_edge
         cur, nrm_k = T[keep], nrm[keep]
         jk, sk = j[keep], ts[keep] * L
@@ -353,30 +401,31 @@ class SampledEngine(TwinEngine):
         return self._okey[key]
 
     def pair_tab(self, oa, ob):
-        """(s3, s9, ident) boolean arrays for orientation-id arrays; dense lazily-filled tables."""
-        no = len(self.Rs)
-        if getattr(self, "_tcap", 0) < no:
-            cap = max(512, 2 * no)
-            for nm in ("_t_s3", "_t_s9", "_t_id", "_t_known"):
-                new = np.zeros((cap, cap), bool)
-                old = getattr(self, nm, None)
-                if old is not None:
-                    new[:old.shape[0], :old.shape[1]] = old
-                setattr(self, nm, new)
-            self._tcap = cap
-        oa = np.asarray(oa)
-        ob = np.asarray(ob)
-        cnt = np.bincount(oa.astype(np.int64) * self._tcap + ob, minlength=self._tcap ** 2)
-        pres = np.flatnonzero(cnt)
-        ia_, ib_ = pres // self._tcap, pres % self._tcap
-        need = ~self._t_known[ia_, ib_]
-        if need.any():
-            ma, mb = ia_[need], ib_[need]
-            f3, f9, idn = xtal.pair_flags(np.array([self.Rs[i] for i in ma]),
-                                          np.array([self.Rs[i] for i in mb]))
-            self._t_s3[ma, mb], self._t_s9[ma, mb], self._t_id[ma, mb] = f3, f9, idn
-            self._t_known[ma, mb] = True
-        return self._t_s3[oa, ob], self._t_s9[oa, ob], self._t_id[oa, ob]
+        """(s3, s9, ident) boolean arrays for orientation-id arrays.
+
+        The classifier runs once per ordered pair of orientations that occurs.  The flags are cached by pair in
+        sorted key arrays, so the memory grows with the number of distinct pairs and not with the square of the
+        number of orientations."""
+        oa = np.asarray(oa, dtype=np.int64)
+        ob = np.asarray(ob, dtype=np.int64)
+        if getattr(self, "_pair_keys", None) is None:
+            self._pair_keys = np.zeros(0, np.int64)
+            self._pair_flags = np.zeros((0, 3), bool)
+        key = (oa << 32) | ob
+        pos = np.searchsorted(self._pair_keys, key)
+        known = pos < len(self._pair_keys)
+        known[known] = self._pair_keys[pos[known]] == key[known]
+        if not known.all():
+            new = np.unique(key[~known])
+            f3, f9, idn = xtal.pair_flags(np.array([self.Rs[i] for i in new >> 32]),
+                                          np.array([self.Rs[i] for i in new & 0xFFFFFFFF]))
+            keys = np.concatenate([self._pair_keys, new])
+            flags = np.vstack([self._pair_flags, np.column_stack([f3, f9, idn]).astype(bool)])
+            order = np.argsort(keys, kind="stable")
+            self._pair_keys, self._pair_flags = keys[order], flags[order]
+            pos = np.searchsorted(self._pair_keys, key)
+        v = self._pair_flags[pos]
+        return v[:, 0], v[:, 1], v[:, 2]
 
     def _flag_all_env(self) -> None:
         n = self.N
@@ -613,6 +662,8 @@ class SampledEngine(TwinEngine):
         lo_x, hi_x = X.extent(n)
         edges = [lo_x, *[float(q) for q in qs], hi_x]
         ext = [(edges[i + 1] - edges[i]) / d for i in range(nc)]
+        if min(ext) * d < self.P.m_min * d - 1e-6:
+            return None, "thickness"                       # same bound as the exact engine
         pl_.info.update(extent_layers=ext, min_extent_layers=min(ext))
         return pl_, ""
 
@@ -875,11 +926,13 @@ class TwinSampledTessellation(Tessellation):
         self._pieces_of_trd: dict[int, list[int]] = {}
         for i, t in enumerate(self._trd):
             self._pieces_of_trd.setdefault(int(t), []).append(i)
-        self._adj = sorted({(min(result.contacts["a"][k], result.contacts["b"][k]),
-                             max(result.contacts["a"][k], result.contacts["b"][k]))
-                            for k in range(len(result.contacts["a"]))
-                            if result.contacts["a"][k] != result.contacts["b"][k]})
-        self._adj = [(int(a), int(b)) for a, b in self._adj]
+        # neighbours = pieces that meet through at least one grain boundary: pieces of ONE crystal whose lattices
+        # continue each other (``identity_perfect`` contacts only) share no boundary, as on the exact path
+        ct = result.contacts
+        labels = ct["label"] if "label" in ct else [""] * len(ct["a"])
+        self._adj = sorted({(int(min(a, b)), int(max(a, b)))
+                            for a, b, lab in zip(ct["a"], ct["b"], labels, strict=True)
+                            if a != b and str(lab) != "identity_perfect"})
         self._voxel = None
         self._voxel_is_explicit = False
         self._shift_cache: dict[int, np.ndarray] = {}
@@ -919,49 +972,86 @@ class TwinSampledTessellation(Tessellation):
         return fn(X, t) if fn is not None else self._parent.owns(X, t)
 
     def _image_shifts(self, t: int) -> np.ndarray:
-        """Periodic image shifts ``(S, 3)`` that can contain the home cell of TRD *t*: every
-        integer ``s`` with ``|s_ax| <= ceil(R_t / L_ax)`` (at least the 27 of :data:`SHIFTS`),
-        ``R_t = parent.bounding_radius(t)``.
+        """Periodic image shifts ``(S, 3)`` that can contain the home cell of TRD *t*: every integer ``s``
+        with ``|s_ax| <= (R_t + span_ax) / L_ax`` (at least the 27 of :data:`SHIFTS`), ``R_t =
+        parent.bounding_radius(t)``, ``span_ax = max(|seed_ax|, |L_ax - seed_ax|)``.
 
-        A wrapped point ``W`` lies in ``[0, L)`` and the seed of *t* too, so the image ``W + s L``
-        of ``W`` that the TRD owns satisfies ``|W + s L - seed| <= R_t`` (the home cell lies in the
-        bounding sphere of its seed), i.e. ``|s_ax| L_ax < L_ax + R_t``.  A parent whose cells stay
-        within one box length of their seeds (flat, power, weighted, perturbed, warp in practice)
+        A wrapped point ``W`` lies in ``[0, L)`` and the home cell lies in the bounding sphere of the seed, so
+        the image ``W + s L`` that the TRD owns satisfies ``|W_ax + s_ax L_ax - seed_ax| <= R_t``, i.e.
+        ``|s_ax| L_ax <= R_t + |W_ax - seed_ax| <= R_t + span_ax``.  For a seed inside the box
+        (``span_ax < L_ax``, always the case for seeded grains) this is ``ceil(R_t / L_ax)``: a parent whose
+        cells stay within one box length of their seeds (flat, power, weighted, perturbed, warp in practice)
         needs exactly the 27 images this module always used; a high-aspect-ratio
-        :class:`AnisotropicTessellation` (cells several box lengths long) needs the farther shells,
-        which are only visited for a row that the first 27 did not resolve."""
+        :class:`AnisotropicTessellation` (cells several box lengths long) needs the farther shells, which are
+        only visited for a row that the first 27 did not resolve."""
         sh = self._shift_cache.get(t)
         if sh is None:
-            reach = np.ceil(float(self._parent.bounding_radius(t)) / self._L - 1e-12)
+            r = float(self._parent.bounding_radius(t))
+            seed = np.asarray(self._parent.seeds[t], dtype=np.float64)
+            span = np.maximum(np.abs(seed), np.abs(self._L - seed))
+            reach = np.maximum(np.ceil(r / self._L - 1e-12), np.floor((r + span) / self._L + 1e-9))
             sh = reach_shifts(reach)
             self._shift_cache[t] = sh
         return sh
 
+    def _claim(self, W, rows, t: int, out) -> np.ndarray:
+        """Name, in ``out[rows]``, the piece of TRD *t* that owns each wrapped point ``W[rows]`` in some
+        periodic image of it; return the rows that no image of *t* owns.  A row owned by an image of *t* that
+        lies in none of the pieces raises: the cut planes of a TRD partition its home cell."""
+        pieces = self._pieces_of_trd[t]
+        todo = rows
+        for s in self._image_shifts(t):
+            if not len(todo):
+                break
+            Y = W[todo] + s * self._L
+            inside = self._parent_owns(Y, t)
+            hit, Yh = todo[inside], Y[inside]
+            for p in pieces:
+                mm = self._mask(Yh, self._hs[p])
+                out[hit[mm]] = p
+                hit, Yh = hit[~mm], Yh[~mm]
+            if len(hit):
+                raise TessellationError(
+                    f"twins: {len(hit)} point(s) (first {np.array2string(W[hit[0]], precision=6)}) are owned "
+                    f"by TRD {t} but lie in none of its {len(pieces)} pieces: the half-spaces of the pieces "
+                    "do not partition the home cell.")
+            todo = todo[~inside]
+        return todo
+
     def grain_of(self, X):
+        """Piece that owns each point.  The TRD is the parent's (torus) label; the piece is decided in the
+        image of the point that the TRD owns.  A point no image of its TRD owns -- the parent's ``grain_of``
+        and ``owns`` break an exact tie differently (lowest grain id / lowest replica index) -- is named by the
+        ownership predicate, the one the atom fill and :meth:`owns` use; a point that no image of any TRD owns
+        raises (the old fallback to ``pieces[0]`` named a piece the point need not even touch)."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         W = X.copy()
         W %= self._L
         W[W >= self._L] = 0.0
         trd = self._parent.grain_of(W)
-        out = np.empty(len(W), dtype=np.int32)
+        out = np.full(len(W), -1, dtype=np.int32)
+        lost = []
         for t in np.unique(trd):
             sel = np.nonzero(trd == t)[0]
             pieces = self._pieces_of_trd[int(t)]
-            out[sel] = pieces[0]
             if len(pieces) == 1:
+                out[sel] = pieces[0]
                 continue
-            todo = sel
-            for s in self._image_shifts(int(t)):
+            left = self._claim(W, sel, int(t), out)
+            if len(left):
+                lost.append(left)
+        if lost:
+            todo = np.concatenate(lost)
+            for t in sorted(self._pieces_of_trd):
+                todo = self._claim(W, todo, int(t), out)
                 if not len(todo):
                     break
-                Y = W[todo] + s * self._L
-                inside = self._parent_owns(Y, int(t))
-                hit, Yh = todo[inside], Y[inside]
-                for p in pieces:
-                    mm = self._mask(Yh, self._hs[p])
-                    out[hit[mm]] = p
-                    hit, Yh = hit[~mm], Yh[~mm]
-                todo = todo[~inside]
+            if len(todo):
+                raise TessellationError(
+                    f"twins: {len(todo)} point(s) (first {np.array2string(W[todo[0]], precision=6)}) are owned "
+                    "by no periodic image of any TRD, so no piece can be named for them: the parent's "
+                    "bounding_radius() under-reports a cell (reach of the image search), or its grain_of "
+                    "and owns disagree beyond an exact tie.")
         return out
 
     def _home_image(self, X, t):
@@ -975,15 +1065,20 @@ class TwinSampledTessellation(Tessellation):
           unwrapped home frame) is returned unchanged, ``found`` True;
         * a wrapped point whose torus cell belongs to *t* is searched over the images of
           :meth:`_image_shifts` (a provable reach, exactly like :meth:`grain_of`), ``found`` True;
-        * a point outside the TRD in every image (``found`` False) is taken to the minimum image about
-          the TRD's seed, so that the half-space terms of :meth:`margin` are still those of the home
-          frame next to the cell and the margin does not jump where the point crosses the TRD
-          boundary.  That image is the one adjacent to the cell whenever the cell stays within half
-          a box length of its seed (the compact cells of the flat / power / weighted / perturbed /
-          warp parents: measured continuous at every boundary crossing tried); a cell that reaches
-          farther (high-aspect-ratio anisotropic parents) can have another image of the cell nearer
-          to such a point, which only affects the VALUE next to the boundary -- the sign never
-          depends on the image (outside the TRD the parent margin is negative)."""
+        * a point outside the TRD in every image (``found`` False) is taken to the image NEXT TO the home cell
+          (:func:`_image_shift`: the nearest replica of the seed in the diagram's own distance -- Euclidean
+          for flat / power / additive / perturbed parents, the grain's metric for an anisotropic parent, the
+          warped point for a warp parent), so that the half-space terms of :meth:`margin` are those of the
+          home frame next to the cell and the margin does not jump where the point crosses the TRD boundary.
+          That image is the one the TRD owns at the boundary, for any cell length.  (The Euclidean minimum
+          image about the seed used to be taken for every parent: it is the image next to the cell only while
+          the cell stays within half a box length of its seed, which a high-aspect-ratio anisotropic cell, or
+          a warped cell of a few-grain box, does not.)
+
+        A row inside the TRD's torus cell for which no image within the reach is owned is an exact tie
+        (``parent.margin`` is zero: ``parent.grain_of`` and ``parent.owns`` break it differently), so it is
+        outside the TRD by the ownership predicate and is treated as such; a row with a positive parent margin
+        has no owned image only if the parent's ``bounding_radius`` under-reports its cell, which raises."""
         owned = self._parent_owns(X, t)
         if owned.all():
             return X, owned
@@ -1002,10 +1097,14 @@ class TwinSampledTessellation(Tessellation):
             Y[res[ok]] = Ys[ok]
             found[res[ok]] = True
             res, Wr = res[~ok], Wr[~ok]
+        if len(res) and (self._parent.margin(Wr, t) > _TIE_TOL).any():
+            raise TessellationError(
+                f"twins: {len(res)} point(s) (first {np.array2string(Wr[0], precision=6)}) lie inside the cell "
+                f"of TRD {t} but no periodic image within the reach of the image search is owned by it: the "
+                "parent's bounding_radius() under-reports the cell.")
         out = np.nonzero(~found)[0]
         if len(out):
-            seed = self._parent.seeds[t]
-            Y[out] = X[out] - np.round((X[out] - seed) / self._L) * self._L
+            Y[out] = X[out] + _image_shift(self._parent, X[out], t, self._L) * self._L
         return Y, found
 
     def margin(self, X, i):
@@ -1015,18 +1114,29 @@ class TwinSampledTessellation(Tessellation):
         The cut planes live in the TRD's home frame, so the point is first taken to its home image
         (:meth:`_home_image`): wrapped and unwrapped queries of the same torus point agree, and a
         point already in the home frame (every atom during fill/overlap) is evaluated exactly as
-        given.  A point outside the TRD in every image is evaluated in the minimum image about the
-        TRD's seed, with the SAME ``min`` over the plane slacks: the function is therefore continuous
-        where a point crosses the TRD boundary (dropping the plane terms outside the TRD made the
-        margin of a piece jump by the plane distance, tens of A, and corrupted the level-set
-        curvature and ``gb_mesh`` of every boundary next to a twin lamella).
+        given.  A point outside the TRD in every image is evaluated in the image NEXT TO the TRD's home cell
+        (:func:`_image_shift`), with the SAME ``min`` over the plane slacks: the function is continuous
+        where a point crosses the TRD boundary, for cells of any length (dropping the plane terms outside the
+        TRD made the margin of a piece jump by the plane distance, tens of A, and corrupted the level-set
+        curvature and ``gb_mesh`` of every boundary next to a twin lamella; reading them in the Euclidean
+        minimum image about the seed did the same for a cell longer than half the box).
 
-        The plane terms are exact Euclidean distances to the infinite planes, so inside a
-        piece the result is a lower bound of the distance to the piece boundary *whenever the
-        parent's margin is one* (exact for Voronoi/power parents; for curved parents it is the
-        parent's own, not certified, margin -- cf. ``gb_shell_lower_bound``).  What always
-        holds is the sign: ``margin >= 0`` inside the piece and ``<= 0`` outside (outside the TRD
-        the parent margin is negative whatever image the planes are read in)."""
+        What the value promises:
+
+        * **sign** (always): ``margin >= 0`` inside the piece and ``<= 0`` outside -- outside the TRD the
+          parent margin is negative whatever image the planes are read in, inside it the planes are read in
+          the home image;
+        * **continuity**: Lipschitz wherever the parent margin is (``min`` of Lipschitz functions), across a
+          TRD boundary included.  At an interface of the TRD with its OWN periodic image the parent margin
+          is zero (every backend's ``margin`` counts the grain's own other images among the competitors),
+          so the switch of the image nearest to the seed there does not make the value jump;
+        * **magnitude**: the plane terms are exact Euclidean distances to the infinite planes, so next to the
+          piece the result is a lower bound of the distance to the piece boundary *whenever the parent's
+          margin is one* (exact for Voronoi/power parents; the anisotropic parent's margin is
+          1/s_min-Lipschitz in the Euclidean distance, a lower bound when every semi-axis scaling is >= 1;
+          for the warp and perturbed parents it is the parent's own, not certified, margin -- cf.
+          ``gb_shell_lower_bound``).  Far outside the TRD the value is a negative number of no further
+          meaning."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         t = int(self._trd[i])
         Y, _found = self._home_image(X, t)
@@ -1037,6 +1147,22 @@ class TwinSampledTessellation(Tessellation):
 
     def adjacency(self):
         return list(self._adj)
+
+    def boundary_adjacency(self):
+        """The pairs of pieces that share a grain boundary: ``adjacency()`` (kept for the callers that ask for the
+        boundary pairs by name, ``analysis.grains``)."""
+        return self.adjacency()
+
+    def crystal_domains(self) -> CrystalDomains:
+        """The crystal domains of the pieces (:meth:`TwinEngine.domain_table`): ``label[i]`` is the lowest piece
+        id of the domain of piece ``i`` (the pieces joined by ``identity_perfect`` contacts, one crystal; a
+        piece without such a contact is its own domain).  The sampled engine has perfect contacts only where
+        a box vector is a vector of the piece lattice (a box-aligned orientation in a commensurate box); a
+        random orientation never has one.  The sphericity of a piece is the sphericity of its domain: the voxel
+        statistics read ``label`` (``analysis.statistics``), the voxel winding search then sees the domain."""
+        res = self.twin_result
+        assert isinstance(res.engine, TwinEngine), "the twin result keeps its engine"
+        return res.engine.domain_table(res.old_to_new)
 
     def bounding_radius(self, i):
         return float(self._rad[i])
@@ -1138,6 +1264,11 @@ def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,
     V = float(np.prod(L))
     ns = env["a"] != env["b"]
     A_mesh_ns = float(env["w"][ns].sum())
+    if not A_mesh_ns > 0.0:
+        raise TessellationError(
+            "twins: the envelope has no surface between different TRDs (every face is a face of a TRD with its "
+            "own periodic image, e.g. a single TRD in the box), so the Crofton calibration of the TRD-TRD area "
+            "is undefined; use at least two TRDs, or commensurate twins for a single crystal.")
     kappa = cr["S_V"] * V / A_mesh_ns
     if not (0.5 < kappa < 1.5):
         raise TessellationError(
@@ -1165,21 +1296,26 @@ def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,
         ww = env["w"][selfm]
         e = np.linalg.norm(eps, axis=1)
         en = np.abs(np.einsum("ij,ij->i", eps, env["nrm"][selfm]))
+        et = np.sqrt(np.maximum(e ** 2 - en ** 2, 0.0))
         sj_eps = float((ww * e).sum() / ww.sum())
         sj_en = float((ww * en).sum() / ww.sum())
+        sj_et = float((ww * et).sum() / ww.sum())
         sj_max = float(e.max())
         trds = sorted({int(a) for a in env["a"][selfm]})
+        # one face per (TRD, periodic shift): the own-image samples of a patch share both
+        n_faces = len(np.unique(np.column_stack([env["a"][selfm],
+                                                 np.round(env["s"][selfm] * 1000.0).astype(np.int64)]), axis=0))
         vs = float(trd_vols[trds].sum() / trd_vols.sum())
         share = sj_area / eng.A_env0
         report.update(
             selfjoin_n_trd=len(trds), selfjoin_n_trd_frac=len(trds) / len(eng.envs),
-            selfjoin_vol_share=vs, selfjoin_area_share=share, selfjoin_n_faces=int(len(trds)),
+            selfjoin_vol_share=vs, selfjoin_area_share=share, selfjoin_n_faces=int(n_faces),
             selfjoin_eps0_aw=sj_eps, selfjoin_eps0_normal_aw=sj_en,
-            selfjoin_eps0_inplane_aw=float(np.sqrt(max(sj_eps ** 2 - sj_en ** 2, 0.0))),
+            selfjoin_eps0_inplane_aw=sj_et,
             selfjoin_eps0_aw_dnn=sj_eps / eng.fcc.d_nn, selfjoin_eps0_max=sj_max,
             selfjoin_area_share_nearcommensurate=float(
                 (ww * (e < diagnostics.EPS_NEAR_FRAC * eng.fcc.d_nn)).sum() / ww.sum()),
-            selfjoin_f_del_pred=float((ww * diagnostics.dhat(e / eng.fcc.d_nn)).sum()
+            selfjoin_f_del_pred=float((ww * diagnostics.dhat(e / eng.fcc.d_nn, params.a)).sum()
                                       / (V * 4.0 / params.a ** 3)),
             selfjoin_f3_bound=share,
             selfjoin_level=diagnostics.selfjoin_level(share, vs, len(trds)))
@@ -1222,8 +1358,7 @@ def build_sampled(parent: Tessellation, quats: np.ndarray, params: TwinParams,
                   junction_J2=0.0, junction_J3=0.0, junction_strict_testable=0.0,
                   junction_strict_violating=0.0, junction_brandon_testable=0.0,
                   junction_brandon_violating=0.0, junction_types_strict={})
-    report["lamella_layers"] = [int(x) for x in res.lamella_layers[res.lamella_layers >= 0]]
-    report["lamella_mirror_sep"] = [int(x) for x in res.mirror_sep[res.mirror_sep >= 0]]
+    report["lamella_layers"], report["lamella_mirror_sep"] = lamella_cut_lists(res.splits)
     res.report = report
     res.tess = TwinSampledTessellation(parent, res, eng, L)
     return res

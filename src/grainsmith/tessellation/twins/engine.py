@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -69,10 +70,9 @@ OVERLAP_MIN_A2: float = 1.0e-6
 """A^2; two coherent faces of a crystal domain bound one lamella only if their projections along the plane
 normal share more than this area (edge contact and round-off are no overlap)."""
 
-_DOMAIN_SHIFTS = np.array([(i, j, k) for i in range(-2, 3) for j in range(-2, 3) for k in range(-2, 3)],
-                          dtype=np.float64)
-"""Box translations (in box vectors) under which the faces of a placed crystal domain are compared: the pieces
-of a domain sit in a spanning-tree frame, so the partner of a face may overlap it only through a box vector."""
+_MIN_SHIFT_RANGE: int = 2
+"""Box translations (in box vectors, on every axis) that the partner search of a crystal domain always tries,
+whatever the extent of its faces demands (:meth:`TwinEngine._domain_pair_separations`)."""
 
 
 def _plane_basis(n: np.ndarray) -> np.ndarray:
@@ -145,6 +145,14 @@ class Contact:
     perfect: bool | None = None    # same orientation and lattice-continuous (identity_class 'perfect'); None = not evaluated yet
 
 
+class CrystalDomains(NamedTuple):
+    """The crystal domains of a finished microstructure, indexed by FINAL piece id (see
+    :meth:`TwinEngine.domain_table`)."""
+
+    label: np.ndarray            # (M,) int64: lowest final piece id of the domain of the piece
+    percolating: np.ndarray      # (M,) bool: the domain of the piece touches its own periodic image
+
+
 @dataclass
 class Plan:
     parent: int
@@ -192,6 +200,43 @@ def mirror_separation(ms_layers, ups) -> int:
 
 
 # --------------------------------------------------------------------------
+def _echelon_basis(vectors: list[tuple[int, ...]]) -> list[tuple[int, list[int]]]:
+    """Echelon basis ``[(pivot column, row), ...]`` (pivot > 0, columns ascending, zeros left of the pivot) of the
+    lattice of Z^3 spanned by *vectors*: integer Gaussian elimination by Euclid's algorithm."""
+    rows = [list(v) for v in vectors if any(v)]
+    basis: list[tuple[int, list[int]]] = []
+    for col in range(3):
+        while True:
+            live = [r for r in rows if r[col] != 0]
+            if len(live) <= 1:
+                break
+            piv = min(live, key=lambda r: abs(r[col]))
+            for r in live:
+                if r is not piv:
+                    q = r[col] // piv[col]
+                    for j in range(3):
+                        r[j] -= q * piv[j]
+        live = [r for r in rows if r[col] != 0]
+        if live:
+            piv = live[0]
+            if piv[col] < 0:
+                piv[:] = [-x for x in piv]
+            basis.append((col, piv))
+            rows = [r for r in rows if r is not piv]
+        rows = [r for r in rows if any(r)]
+    return basis
+
+
+def _reduce_image(rel: tuple[int, ...], basis: list[tuple[int, list[int]]]) -> tuple[int, ...]:
+    """Canonical representative of the class of *rel* modulo the lattice of *basis* (:func:`_echelon_basis`)."""
+    v = list(rel)
+    for col, row in basis:
+        q = v[col] // row[col]
+        if q:
+            v = [x - q * y for x, y in zip(v, row, strict=True)]
+    return tuple(v)
+
+
 class TwinEngine:
     """Exact polytope microstructure with twin gates (see module docstring)."""
 
@@ -443,14 +488,105 @@ class TwinEngine:
                         queue.append(v)
         return label, off
 
+    def domain_table(self, old_to_new: dict[int, int]) -> CrystalDomains:
+        """The crystal domains by FINAL piece id (``old_to_new`` maps the engine's ids to the final ones):
+        ``label[i]`` is the lowest final id of the domain of piece ``i`` (a piece without perfect contact is
+        its own domain), ``percolating[i]`` says that this domain touches its own periodic image.
+
+        Exact test, in the spanning-tree frame of :meth:`crystal_domains`.  A contact between two members a and
+        b of one domain (any identity class, a == b included, positive area) with box shift ``k``
+        (``x_a = y_b + k L``) joins the two pieces in the covering space at the offset ``off[a] + k - off[b]``
+        from where the tree placed them; this winding is zero for every contact that the tree itself used and
+        for every contact that closes a cycle without going round the torus.  It is non-zero iff the domain
+        meets its own image: the placed pieces are one connected body in the covering space, and a second
+        copy of it touches the first through that contact.  The domain percolates iff some winding is non-zero.
+        Every face of a piece is a contact, so no other way for a domain to meet itself exists."""
+        label, off = self.crystal_domains()
+        low: dict[int, int] = {}
+        for old, new in old_to_new.items():
+            low[label[old]] = min(low.get(label[old], new), new)
+        wraps: set[int] = set()
+        for c in self.contacts.values():
+            if label[c.a] != label[c.b] or not c.area > 0.0:
+                continue
+            k = np.rint(c.s / self.L).astype(np.int64)
+            if (off[c.a] + k - off[c.b]).any():
+                wraps.add(label[c.a])
+        m = len(old_to_new)
+        lab = np.empty(m, dtype=np.int64)
+        perc = np.empty(m, dtype=bool)
+        for old, new in old_to_new.items():
+            lab[new] = low[label[old]]
+            perc[new] = label[old] in wraps
+        return CrystalDomains(lab, perc)
+
+    def domain_face_counts(self, old_to_new: dict[int, int]) -> np.ndarray:
+        """``(M,)`` int: the number of faces F of the crystal domain of every FINAL piece (each member carries the
+        value of its domain; ``old_to_new`` maps the engine's ids to the final ones).
+
+        F is the number of distinct pairs (neighbour domain E, relative lattice image) that the domain has a
+        contact of positive area with.  A contact between member a of D and piece b of E with box shift ``k``
+        (``x_a = y_b + k L``) puts a point of the contact at ``x + off[a] L`` in the spanning-tree frame of D and at
+        ``x - k L + off[b] L`` in that of E (:meth:`crystal_domains`): the two frames differ by the translation
+        ``off[a] + k - off[b]`` (box vectors), the relative image of the contact; seen from E it is the negative.
+        Contacts of D with E in one relative image are one face: a face of D that a boundary between two members
+        crosses is a contact of each member it touches (coplanar faces of one physical face).  Not counted: the
+        contacts between two members of D and the contacts of D with its own image (both have E == D: the first
+        are interior, the second are the self-image faces of a percolating domain), and the free surfaces, which
+        are no contacts.  For a domain of one piece the count is the number of positive-area grain-grain faces of
+        the piece, because two convex polytopes share at most one face per relative translation.
+
+        A domain of SEVERAL pieces that touches its own image (percolating) is an infinite body in the covering
+        space, invariant under the box vectors w (``off[a] + k - off[b]`` of its self contacts) that generate a
+        lattice ``Lambda_D``.  The spanning tree places each member in one of the images that this lattice maps
+        onto each other, and which one depends on the order in which the tree reached it, so the relative image
+        is defined modulo ``Lambda_D + Lambda_E`` (a lattice of a domain of one piece, whose frame is its own, is
+        left out).  Two contacts whose relative images differ by an element of that lattice are contacts of the
+        same two bodies of the covering space, one face; reading the images exactly would count the pieces of one
+        sheet again for every piece that the tree happened to place one image away.  Without a percolating
+        domain of several pieces the lattice is trivial and the images are compared exactly."""
+        label, off = self.crystal_domains()
+        n_members: dict[int, int] = {}
+        for lab in label.values():
+            n_members[lab] = n_members.get(lab, 0) + 1
+        windings: dict[int, list[tuple[int, ...]]] = {}
+        faces: list[tuple[int, int, tuple[int, ...]]] = []
+        for c in self.contacts.values():
+            if not c.area > 0.0:
+                continue
+            da, db = label[c.a], label[c.b]
+            rel = tuple(int(x) for x in off[c.a] + np.rint(c.s / self.L).astype(np.int64) - off[c.b])
+            if da != db:
+                faces.append((da, db, rel))
+            elif any(rel) and n_members[da] > 1:
+                windings.setdefault(da, []).append(rel)
+        bases: dict[tuple[int, int], list[tuple[int, list[int]]]] = {}
+
+        def image(da: int, db: int, rel: tuple[int, ...]) -> tuple[int, ...]:
+            pair = (da, db) if da <= db else (db, da)
+            if pair not in bases:
+                bases[pair] = _echelon_basis(windings.get(da, []) + windings.get(db, []))
+            return _reduce_image(rel, bases[pair])
+
+        keys: dict[int, set[tuple[int, tuple[int, ...]]]] = {}
+        for da, db, rel in faces:
+            keys.setdefault(da, set()).add((db, image(da, db, rel)))
+            keys.setdefault(db, set()).add((da, image(da, db, tuple(-x for x in rel))))
+        counts = np.zeros(len(old_to_new), dtype=np.int64)
+        for old, new in old_to_new.items():
+            counts[new] = len(keys.get(label[old], ()))
+        return counts
+
     def domain_extent(self, members: list[int], off: dict[int, np.ndarray], n: np.ndarray) -> float:
         """Extent (A) along ``n`` of the placed pieces of one crystal domain."""
-        lo = hi = None
+        lo: float | None = None
+        hi: float | None = None
         for pid in members:
             a, b = self.pieces[pid].extent(n)
             sh = float(n @ (off[pid] * self.L))
             lo = a + sh if lo is None else min(lo, a + sh)
             hi = b + sh if hi is None else max(hi, b + sh)
+        assert lo is not None and hi is not None, "a crystal domain has at least one piece"
         return float(hi - lo)
 
     def _domain_pair_separations(self, faces, max_gap: float | None = None) -> list[int]:
@@ -460,10 +596,27 @@ class TwinEngine:
         A face and an antiparallel face bound a lamella only if the lamella is there: the two faces have to
         overlap, in projection along the plane normal, with positive area (the pieces of a stepped, non-convex
         domain have faces side by side that are no slab).  Every face is paired with the NEAREST antiparallel
-        face that it overlaps, the partner being searched among the faces of the domain and their box images
-        (the pieces sit in a spanning-tree frame).  Faces of one plane that several pieces carry are one
-        record.  ``max_gap`` (layers) drops partners farther than that: a pair beyond it cannot be a violation
-        of a separation limit, which is all the construction gate asks."""
+        face that it overlaps, the partner being searched among the faces of the domain and ALL their box images
+        (the pieces sit in a spanning-tree frame that places them up to several box vectors from each other, and
+        the partner may overlap only through a box vector).  Faces of one plane that several pieces carry are one
+        record; coplanar records differ in the mirror parity ``delta``, which moves the separation by one, so
+        among the overlapping partners at the nearest gap the smallest separation is kept.  ``max_gap`` (layers)
+        drops partners farther than that: a pair beyond it cannot be a violation of a separation limit, which is
+        all the construction gate asks.
+
+        Box translations searched.  Let ``i`` be a face with unit normal ``n`` on the plane ``n.x = t_i``, and
+        ``j`` an antiparallel face on ``-n.x = T_j``, moved by ``w L`` (``w`` an integer vector).  The moved face
+        overlaps ``i`` in projection along ``n`` only if some ``x`` of ``i`` and ``y`` of ``j`` satisfy
+        ``x - y - w L = tau n``; projecting on ``n`` gives ``tau = t_i + T_j - n.(w L)``, the distance between the
+        two planes, ``tau = gap * d111``.  Hence on every axis ``|w_k| L_k <= |x_k - y_k| + |tau| |n_k|
+        <= W_k + gap d111 |n_k|`` with ``W_k`` the extent on that axis of ALL face vertices handed in.  A partner
+        at ``gap <= G`` therefore needs ``|w_k| <= K_k = (W_k + G d111 |n_k|) / L_k``: the search covers exactly
+        this box (at least ``+-_MIN_SHIFT_RANGE``), and it contains every overlapping partner at ``gap <= G``
+        in any spanning-tree frame -- the frame only moves ``W``.  The nearest partner is exact whenever it lies
+        within ``G = max_gap`` (the gate) or, in the audit (no ``max_gap``), within ``G = s_min + 1``: a
+        separation below ``s_min`` needs ``gap < s_min + 1`` because ``s >= gap - 1``, so the gate and the final
+        measurement see exactly the same violations; farther partners are listed (as before) when they lie in the
+        box and are informational."""
         d = self.fcc.d111
         recs: list = []
         for n_out, t, dl, poly in faces:
@@ -477,31 +630,45 @@ class TwinEngine:
             return []
         N = np.array([r[0] for r in recs])
         T = np.array([r[1] for r in recs])
-        SH = _DOMAIN_SHIFTS * self.L                                    # (125, 3) box translations
-        NSH = N @ SH.T                                                  # t of record j moved by v: t_j + n_j . v
+        verts = np.vstack([p for r in recs for p in r[3]])
+        extent = verts.max(axis=0) - verts.min(axis=0)                  # W_k
+        window = float(self.P.s_min) + 1.0 if max_gap is None else float(max_gap)
         pairs: dict = {}
         for i, (n1, t1, d1, polys1) in enumerate(recs):
-            cand = []
-            for j in range(len(recs)):
-                if j == i or n1 @ N[j] >= -1 + 1e-9:                    # antiparallel planes only
-                    continue
-                gap = (t1 + T[j] + NSH[j]) / d
+            partners = [j for j in range(len(recs)) if j != i and n1 @ N[j] < -1 + 1e-9]   # antiparallel planes only
+            if not partners:
+                continue
+            reach = np.maximum(_MIN_SHIFT_RANGE, np.ceil((extent + window * d * np.abs(n1)) / self.L - 1e-9))
+            w = np.stack(np.meshgrid(*[np.arange(-int(k), int(k) + 1) for k in reach], indexing="ij"),
+                         axis=-1).reshape(-1, 3)
+            SH = w * self.L                                             # box translations of the partner
+            B = _plane_basis(n1)
+            SHB = SH @ B.T
+            P1 = [p @ B.T for p in polys1]
+            lo1, hi1 = np.min([p.min(axis=0) for p in P1], axis=0), np.max([p.max(axis=0) for p in P1], axis=0)
+            P2: dict = {}
+            cand: list[tuple[float, int, int]] = []
+            for j in partners:
+                P2[j] = [p @ B.T for p in recs[j][3]]
+                lo2, hi2 = np.min([p.min(axis=0) for p in P2[j]], axis=0), np.max([p.max(axis=0) for p in P2[j]], axis=0)
+                gap = (t1 + T[j] + SH @ N[j]) / d                       # t of record j moved by v: T_j + n_j . v
                 ok = gap > 1e-6 if max_gap is None else (gap > 1e-6) & (gap <= max_gap)
+                ok &= ((lo2 + SHB < hi1) & (hi2 + SHB > lo1)).all(axis=1)    # bounding boxes overlap in projection
                 cand.extend((float(gap[k]), j, int(k)) for k in np.nonzero(ok)[0])
             cand.sort()
-            if not cand:
-                continue
-            B = _plane_basis(n1)
-            P1 = [p @ B.T for p in polys1]
+            best = None
             for gap, j, k in cand:
-                shift2 = SH[k] @ B.T
-                area = sum(_convex_overlap_area(a, b + shift2)
-                           for a in P1 for b in (p @ B.T for p in recs[j][3]))
+                if best is not None and gap > best[1] + 1e-6:
+                    break                                               # past the nearest gap: coplanar candidates done
+                area = sum(_convex_overlap_area(a, b + SHB[k]) for a in P1 for b in P2[j])
                 if area > OVERLAP_MIN_A2:
-                    # one lamella is found from both of its faces, and through every box image of the
-                    # partner that carries the same plane: key = the two planes and their distance
-                    pairs[(min(i, j), max(i, j), round(gap, 6))] = int(round(gap + 0.5 * (d1 + recs[j][2])))
-                    break
+                    s = int(round(gap + 0.5 * (d1 + recs[j][2])))
+                    if best is None or s < best[0]:
+                        best = (s, gap, j)
+            if best is not None:
+                # one lamella is found from both of its faces, and through every box image of the
+                # partner that carries the same plane: key = the two planes and their distance
+                pairs[(min(i, best[2]), max(i, best[2]), round(best[1], 6))] = best[0]
         return [pairs[key] for key in sorted(pairs)]
 
     def domain_separations(self) -> list[int]:
@@ -519,7 +686,7 @@ class TwinEngine:
             if len(members) == 1:
                 out.extend(self.piece_separations(self._plane_records(members[0], None, set(), [])))
                 continue
-            faces = []
+            faces: list[tuple] = []
             for pid in members:
                 shift = off[pid] * self.L
                 faces.extend((n_out, q + float(n_out @ shift), dl, poly + shift)
@@ -553,7 +720,10 @@ class TwinEngine:
     def _domains_stack_ok(self, added: list[Contact], extra: dict, rem: set) -> bool:
         """Domain-level separation check of the plan (see :meth:`_stack_ok`).  A domain is a set of pieces
         joined by perfect contacts; only the domains with a piece at an added contact change, and a piece
-        without a perfect contact is a domain of its own (covered by the piece-level rule)."""
+        without a perfect contact is a domain of its own (covered by the piece-level rule).  The spanning
+        tree grown here has another root than the one of :meth:`crystal_domains`; the pair search reaches every
+        box translation that a partner within ``s_min + 1`` layers needs in ANY frame, so both measure the same
+        violations (:meth:`_domain_pair_separations`)."""
         def contacts_of(pid):
             cs = [self.contacts[cid] for cid in self.pc.get(pid, ()) if cid not in rem]
             return cs + [c for c in added if pid in (c.a, c.b)]
@@ -576,7 +746,7 @@ class TwinEngine:
             done.update(off)
             if len(off) == 1:
                 continue
-            faces = []
+            faces: list[tuple] = []
             for pid, o in off.items():
                 shift = o * self.L
                 faces.extend((n_out, q + float(n_out @ shift), dl, poly + shift)

@@ -610,6 +610,10 @@ def _stage_voxel_import(config: RunConfig):
         vi.file, dataset=vi.dataset, relabel=vi.relabel,
         euler_dataset=vi.euler_dataset,
     )
+    # the digest resolved into the configuration must still be the file that was just read (a streamed
+    # re-hash: the field can be a multi-GB HDF5 container)
+    from grainsmith.config.resolve import verify_input_digest
+    verify_input_digest(vi.file, vi.sha256, "boundaries.voxel_import")
     tess = VoxelTessellation(
         labels, np.asarray(config.box.lengths, dtype=np.float64),
         config.box.periodic,
@@ -874,7 +878,13 @@ def _stage_twins_commensurate(config: RunConfig, plan, crystal: CrystalData, rng
             "the four sites 0 0 0 / 1/2 1/2 0 / 1/2 0 1/2 / 0 1/2 1/2); the commensurate "
             "construction needs exactly that lattice.")
     params = params_from_config(config.twins, a)
-    return build_commensurate(plan, config.twins.commensurate, params, rng_bundle.twins)
+    # the bicrystal translation scan counts the pairs the overlap removal will act on: the configured cutoff
+    # (default 0.85 d_nn, the scan's own default bit for bit); without overlap removal the scan keeps its default
+    from grainsmith.atoms.overlap import resolve_cutoff
+    orc = config.boundaries.overlap_removal
+    cutoff = resolve_cutoff(orc.cutoff, d_nn=a / float(np.sqrt(2.0))) if orc.enabled else None
+    return build_commensurate(plan, config.twins.commensurate, params, rng_bundle.twins,
+                              overlap_cutoff_A=cutoff)
 
 
 def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
@@ -1198,6 +1208,11 @@ def _summary_rows(
                  (export_volume - material_volume) / export_volume))
 
     rows.append(("grains", "number", tess.n_grains))
+    from grainsmith.analysis.statistics import crystal_domain_count
+    n_domains = crystal_domain_count(tess)
+    if n_domains is not None:
+        # the pieces of a twin run joined by perfect contacts are one crystal: the grain statistics count these
+        rows.append(("grains", "n_crystal_domains", n_domains))
     rows.append(("grains", "min_seed_distance_A", msd))
     rows.append(("grains", "lloyd_iterations", config.grains.lloyd_iterations))
 
@@ -1575,7 +1590,7 @@ def _summary_rows(
 
     # MATERIAL density: the atoms of a box with free (non-periodic) faces include BOTH wall planes of
     # a commensurate crystal, which carry 2^(-k) of a site's volume (k = free walls the atom sits ON,
-    # the weight G8 uses; K-6), so a literal len(atoms)/V reads an ideal slab 5 % too dense.  The
+    # the weight G8 uses), so a literal len(atoms)/V reads an ideal slab 5 % too dense.  The
     # weights are taken from the FINAL atoms' positions in the material box [0, L] (the writers
     # shift COPIES by vacuum/2; atoms.pos is never shifted).  Without an atom on a wall (every fully
     # periodic run, every random-orientation run) the counts below ARE len(atoms) and total_mass.
@@ -2508,7 +2523,7 @@ def run(config: RunConfig, jobs: int = 1,
             else:
                 gates.record(GateResult(
                     "G33", True, message="n/a (overlap removal disabled)"))
-        # G8 weights the wall atoms (K-6): N_eff of the atoms about to go into overlap removal, so
+        # G8 weights the wall atoms: N_eff of the atoms about to go into overlap removal, so
         # the deleted volume sum_deleted 2^(-k_i) = N_eff(before) - N_eff(host after) can be formed
         # below in the same frame (the material box [0, L]); a fully periodic box has no wall.
         n_fill_eff = (free_wall_weighted_count(atoms.pos, L, periodic)
@@ -2578,7 +2593,7 @@ def run(config: RunConfig, jobs: int = 1,
         # --- doping (G17/G18) ---
         # G8/G9 measure the HOST lattice: snapshot before dopants exist.
         n_host_final = len(atoms)
-        # G8 on a free-surface box: the kept wall planes weigh 1/2, 1/4, 1/8 of a site (K-6);
+        # G8 on a free-surface box: the kept wall planes weigh 1/2, 1/4, 1/8 of a site;
         # taken from the HOST positions here, before doping appends / reorders atoms.
         n_host_eff = free_wall_weighted_count(atoms.pos, L, periodic)
         # ... and a deleted atom on a free wall removed only 2^(-k) of a site: the weighted deletion
@@ -2867,7 +2882,8 @@ def run(config: RunConfig, jobs: int = 1,
             out.lammps.atom_style,
             mode=out.lammps.g10_readback,
             sample_k=out.lammps.g10_readback_sample,
-            cell_matrix=cell_matrix, mol_of_grain=mol_of_grain))
+            cell_matrix=cell_matrix, mol_of_grain=mol_of_grain,
+            masses=out.lammps.masses))
 
         if out.xyz.enabled:
             xyz_path = outdir / out.xyz.filename
@@ -2986,7 +3002,8 @@ def run(config: RunConfig, jobs: int = 1,
                 odf_path = outdir / f"odf_mtex_{name}.txt"
                 write_odf_mtex(odf_path, quats[mask],
                                w_p / float(np.sum(w_p)), provenance,
-                               atom_counts=n_atoms_arr[mask])
+                               atom_counts=n_atoms_arr[mask],
+                               import_name=odf_path.name)
                 files.append(odf_path)
         if isinstance(tess, FlatTessellation):
             write_vertices_csv(tess, L, outdir / out.csv.vertices)

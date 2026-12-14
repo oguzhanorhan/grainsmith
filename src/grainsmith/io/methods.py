@@ -29,7 +29,6 @@ from grainsmith.constants import (
 )
 from grainsmith.io.common import Provenance, atomic_writer
 
-
 # Abbreviations are expanded at their first use in the text (CSL, LAGB, BLAS: at the sentence
 # that introduces them).  METHODS.md is assembled paragraph by paragraph in reading order, so the
 # first call of ``_Abbrevs.first(key)`` IS the first occurrence in the document: every site that
@@ -119,7 +118,20 @@ def _twin_ids_text() -> str:
             "the grains.csv columns molecule_id and grain_twin give the same code).")
 
 
-def _commensurate_twins_text(config, twin_res) -> str:
+def _crystal_domains_text(tess) -> str:
+    """METHODS sentence of a twin run in which pieces joined by perfect contacts form one crystal ("" otherwise)."""
+    from grainsmith.analysis.statistics import crystal_domain_count
+
+    n_domains = crystal_domain_count(tess)
+    if n_domains is None:
+        return ""
+    return (f" The {tess.n_grains} twin pieces form {n_domains} crystal domains (pieces joined by perfect "
+            "contacts have one orientation and lattices that continue each other: one crystal, with no interface "
+            "between them); the grain statistics of statistics.csv (grain size, sphericity, faces per grain) "
+            "count crystal domains.")
+
+
+def _commensurate_twins_text(config, twin_res, tess) -> str:
     """METHODS paragraph of the twin planes of a commensurate run."""
     tw = config.twins
     r = twin_res.report
@@ -147,7 +159,7 @@ def _commensurate_twins_text(config, twin_res) -> str:
             f"{r['identity_contacts']['perfect']} same-orientation contacts are perfect continuations "
             f"({r['identity_contacts']['inherited']} inherited, {r['identity_contacts']['new_misfit']} "
             "new-misfit). Gates G27–G32 report these quantities (G30 and G32 are hard in this mode); the "
-            "same seed reproduces the model bit-for-bit." + _twin_ids_text())
+            "same seed reproduces the model bit-for-bit." + _twin_ids_text() + _crystal_domains_text(tess))
 
 
 def _glass_window_phrase(crystals) -> str:
@@ -735,7 +747,7 @@ def build_methods_md(
 
     # --- coherent twins ---
     if comm:
-        paras.append(_commensurate_twins_text(config, twin_res))
+        paras.append(_commensurate_twins_text(config, twin_res, tess))
     elif twin_res is not None:
         tw = config.twins
         r = twin_res.report
@@ -785,7 +797,7 @@ def build_methods_md(
             f"layer separation was {r['min_mirror_separation']}, and the self-join "
             f"diagnostic of the untwinned tessellation was '{r['selfjoin_level']}'. "
             f"Gates G27–G32 report these quantities; the same seed reproduces the model "
-            f"bit-for-bit." + _twin_ids_text())
+            f"bit-for-bit." + _twin_ids_text() + _crystal_domains_text(tess))
 
     # --- doping ---
     if config.doping is not None:

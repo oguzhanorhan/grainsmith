@@ -8,7 +8,7 @@ from grainsmith.tessellation.twins import control, diagnostics, wedge
 from grainsmith.tessellation.twins.adapters import envelopes_from_cells
 from grainsmith.tessellation.twins.engine import TwinEngine
 from grainsmith.tessellation.twins.params import TwinParams
-from grainsmith.tessellation.twins.result import TwinResult, finalize
+from grainsmith.tessellation.twins.result import TwinResult, finalize, lamella_cut_lists
 from grainsmith.tessellation.twins.tessellation import TwinFlatTessellation
 
 
@@ -56,13 +56,12 @@ def build_exact(parent, quats: np.ndarray, params: TwinParams,
     js = diagnostics.junction_stats(eng, tl)
     report.update({f"junction_{k}": v for k, v in js.items() if k != "types_strict"})
     report["junction_types_strict"] = js.get("types_strict", {})
-    report["lamella_layers"] = [int(x) for x in res.lamella_layers[res.lamella_layers >= 0]]
-    report["lamella_mirror_sep"] = [int(x) for x in res.mirror_sep[res.mirror_sep >= 0]]
+    report["lamella_layers"], report["lamella_mirror_sep"] = lamella_cut_lists(res.splits)
     res.report = report
     res.tess = TwinFlatTessellation(parent, res, eng)
-    if tl["by_domain"]:
-        # pieces joined by perfect contacts are one crystal: the cell-face edges of the pieces see ghost lines
-        # (and cut a line differently in each piece), so the statistics read the physical length of the
-        # crystal-domain lines.  Without perfect contacts the piece-level cell faces are exact: stays None.
-        res.tess.triple_line_length_A = float(np.sum(tl["length"]))
+    # The statistics read this physical length of the junction lines instead of counting the cell-face edges of
+    # the pieces: pieces joined by perfect contacts see ghost lines at the periodic box faces, and a twin plane
+    # cuts the line shared by two neighbouring TRDs at different points in each, so the edges of their faces do
+    # not conform and an edge-matching count drops the unmatched parts.
+    res.tess.triple_line_length_A = float(np.sum(tl["length"]))
     return res

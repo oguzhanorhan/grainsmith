@@ -44,19 +44,22 @@ the round-off of the exact rational construction (~1e-13 A measured) and far bel
 physical displacement."""
 
 
-def _slabs_with_translation(plan: cplan.CommensuratePlan) -> tuple[list[SlabSpec], dict]:
-    """Final slabs; for a bicrystal fix the rigid translation of grain 2."""
+def _slabs_with_translation(plan: cplan.CommensuratePlan,
+                            overlap_cutoff_A: float | None = None) -> tuple[list[SlabSpec], dict]:
+    """Final slabs; for a bicrystal fix the rigid translation of grain 2.  The scan counts the atom pairs closer
+    than ``overlap_cutoff_A`` (default ``OVERLAP_DEFAULT_FACTOR`` d_nn): the cutoff the overlap removal will use."""
     if plan.kind != "bicrystal":
         return list(plan.slabs), {}
     a = plan.a
     s1, s2 = plan.slabs
     d_nn = a / math.sqrt(2.0)
+    cutoff = float(OVERLAP_DEFAULT_FACTOR * d_nn if overlap_cutoff_A is None else overlap_cutoff_A)
     tol = OWNS_TIE_TOL * float(np.max(plan.L))
     basis = xtal.BASIS_FCC
     if isinstance(plan.translation, str):
         t, uvw, n_pairs, n_at = bx.scan_translation(
             s1.R, s2.R, a, s1.x1 - s1.x0, s2.x1 - s2.x0, float(plan.L[1]), float(plan.L[2]),
-            OVERLAP_DEFAULT_FACTOR * d_nn, tol, basis, steps=plan.translation_steps)
+            cutoff, tol, basis, steps=plan.translation_steps)
         mode = f"scan {plan.translation_steps}^3"
     else:
         uvw = tuple(float(v) for v in plan.translation)
@@ -65,7 +68,7 @@ def _slabs_with_translation(plan: cplan.CommensuratePlan) -> tuple[list[SlabSpec
     slabs = [s1, SlabSpec(s2.x0, s2.x1, s2.R, np.asarray(t, dtype=np.float64))]
     return slabs, dict(translation_mode=mode, translation_uvw=list(uvw), translation_lab_A=[float(x) for x in t],
                        translation_scan_overlap_pairs=int(n_pairs), translation_scan_n_atoms=int(n_at),
-                       translation_scan_cutoff_A=float(OVERLAP_DEFAULT_FACTOR * d_nn))
+                       translation_scan_cutoff_A=cutoff)
 
 
 def _class_of_grain(eng: TwinEngine, grain: int, vecs) -> list[int]:
@@ -90,10 +93,12 @@ def _film_separations(eng: TwinEngine) -> list[int]:
 
 
 def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
-                       rng: np.random.Generator) -> TwinResult:
-    """Build the commensurate model of ``plan`` (see module docstring)."""
+                       rng: np.random.Generator, overlap_cutoff_A: float | None = None) -> TwinResult:
+    """Build the commensurate model of ``plan`` (see module docstring).  ``overlap_cutoff_A`` is the cutoff of the
+    overlap removal (Angstrom); the bicrystal translation scan counts the pairs closer than it (default
+    0.85 d_nn)."""
     L = np.asarray(plan.L, dtype=np.float64)
-    slabs, trans_info = _slabs_with_translation(plan)
+    slabs, trans_info = _slabs_with_translation(plan, overlap_cutoff_A)
     parent = SlabTessellation(slabs, L)
     quats0 = plan.quats()
     R_parent = np.array([s.R for s in slabs])
@@ -167,9 +172,8 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
                 raise ConfigError(
                     f"twins.commensurate.families[{i}] (variant {f.variant}, grain {f.grain}, period "
                     f"{f.period_layers}, thickness {f.thickness_layers}, offset {f.offset_layers}) fails the "
-                    f"contact audit together with the earlier families: violating area (A^2) by type "
-                    f"{ {k_: round(v, 3) for k_, v in a_['bad'].items()} } (Rule 40a). Change the offset or "
-                    "the thickness, or drop the family.")
+                    f"contact audit together with the earlier families: {fam.describe_violations(a_['bad'])} "
+                    "(Rule 40a). Change the offset or the thickness, or drop the family.")
             families.append(dict(family=i, trd=f.grain, variant=f.variant, period_layers=f.period_layers,
                                  thickness_layers=f.thickness_layers, offset_layers=f.offset_layers))
     elif cm_cfg.random_families is not None:
@@ -187,8 +191,7 @@ def build_commensurate(plan: cplan.CommensuratePlan, cm_cfg, params: TwinParams,
     a_fin = fam.audit(eng)
     if not a_fin["ok"]:
         raise TessellationError(
-            "commensurate: the finished model fails the contact audit; violating area (A^2) by type "
-            f"{ {k_: round(v, 3) for k_, v in a_fin['bad'].items()} }.")
+            f"commensurate: the finished model fails the contact audit; {fam.describe_violations(a_fin['bad'])}.")
 
     # ---- finalise ------------------------------------------------------------------------
     res = finalize(eng, quats0)

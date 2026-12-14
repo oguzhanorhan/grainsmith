@@ -118,7 +118,8 @@ def _minus_convex(P, hs):
 def union_pieces(polys) -> list:
     """Pairwise disjoint convex polygons whose union is the union of the coplanar convex
     polygons ``polys`` (None entries ignored)."""
-    pieces, covered = [], []
+    pieces: list = []
+    covered: list = []
     for P in polys:
         if P is None or len(P) < 3:
             continue

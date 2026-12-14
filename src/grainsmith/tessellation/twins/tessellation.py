@@ -8,9 +8,17 @@ cells of all pieces tile the box exactly once, which is the property the atom fi
 on (``Tessellation.owns``).
 
 For polytope parents the class is a :class:`FlatTessellation` (``cells`` with exact faces,
-neighbour ids and areas) so that the whole analysis/IO stack works unchanged.  Two
+neighbour ids and areas) so that the whole analysis/IO stack works unchanged.  Three
 conventions differ from a Voronoi tessellation and are intentional:
 
+* ``cells`` / ``adjacency()`` describe the GRAIN BOUNDARIES: a contact of identity class ``identity_perfect``
+  (``TwinEngine.perfect_contacts``: two pieces of one orientation whose lattices continue each other, e.g. a
+  periodic box face cut of a commensurate crystal) is no boundary, so its face is not a face of ``cells``
+  and its pair is not in ``adjacency()`` unless the two pieces also meet through a contact that is one.
+  ``piece_cells`` keeps every face: the polytope of the piece (``margin``, the surface and the self-contact
+  of a piece read it).  Both lists hold the same face objects.  The pieces joined by such contacts are the
+  crystal DOMAINS (:meth:`TwinFlatTessellation.crystal_domains`); the sphericity of a piece is the sphericity of
+  its domain, whose surface is the sum of the faces of its members that are no contact between two members.
 * ``seeds[i]`` is the LATTICE ORIGIN ``c`` of piece i (atom = c + R @ lattice): the atom
   fill uses ``seeds`` as the lattice origin, and twin pieces have origins displaced by
   ``2 (m+u) d111 n`` from the TRD seed.  It is not necessarily inside the piece.
@@ -32,6 +40,7 @@ from grainsmith.tessellation.flat import (
     FlatTessellation,
     _exact_margin_shell_mask,
 )
+from grainsmith.tessellation.twins.engine import CrystalDomains
 
 _SHIFTS = np.array(list(iproduct((0, -1, 1), repeat=3)), dtype=np.float64)   # (0,0,0) first
 
@@ -63,17 +72,24 @@ class TwinFlatTessellation(FlatTessellation):
             self._pieces_of_trd.setdefault(int(t), []).append(i)
         self._centroid = np.array([p.verts.mean(axis=0) for p in pcs])
         faces: list[list[FlatFace]] = [[] for _ in range(M)]
+        bfaces: list[list[FlatFace]] = [[] for _ in range(M)]      # the faces that are grain boundaries
         adj: set[tuple[int, int]] = set()
         o2n = result.old_to_new
+        perfect = engine.perfect_contacts()
         for cid in sorted(engine.contacts):
             c = engine.contacts[cid]
             a, b = o2n[c.a], o2n[c.b]
             dist_ab = float(np.linalg.norm(self._centroid[b] + c.s - self._centroid[a]))
-            faces[a].append(FlatFace(neighbor_id=b, vertices=c.poly.copy(), area=c.area,
-                                     unit_normal=c.n.copy(), seed_distance=dist_ab))
-            faces[b].append(FlatFace(neighbor_id=a, vertices=c.poly - c.s[None, :],
-                                     area=c.area, unit_normal=-c.n,
-                                     seed_distance=dist_ab))
+            fa = FlatFace(neighbor_id=b, vertices=c.poly.copy(), area=c.area,
+                          unit_normal=c.n.copy(), seed_distance=dist_ab)
+            fb = FlatFace(neighbor_id=a, vertices=c.poly - c.s[None, :],
+                          area=c.area, unit_normal=-c.n, seed_distance=dist_ab)
+            faces[a].append(fa)
+            faces[b].append(fb)
+            if cid in perfect:
+                continue
+            bfaces[a].append(fa)
+            bfaces[b].append(fb)
             if a != b:
                 adj.add((min(a, b), max(a, b)))
         self._adj = sorted(adj)
@@ -82,13 +98,46 @@ class TwinFlatTessellation(FlatTessellation):
             v = np.unique(np.round(p.verts, 9), axis=0) - self._seeds[i]
             self._cells.append(FlatCell(grain_id=i, vertices=v, faces=faces[i],
                                         volume=float(p.vol)))
+        if perfect:
+            self._boundary_cells = [FlatCell(grain_id=c.grain_id, vertices=c.vertices, faces=bfaces[i],
+                                             volume=c.volume) for i, c in enumerate(self._cells)]
+        else:
+            self._boundary_cells = self._cells
         self.twin_result = result
         self.triple_line_length_A: float | None = None
-        """Total length (A) of the triple lines of the CRYSTAL DOMAINS, set by the commensurate builder
-        (``diagnostics.triple_lines``).  ``None`` where the piece-level cell faces are exact (random TRDs):
-        a statistic that counts the edges of ``cells`` finds ghost lines wherever a periodic box face cuts
-        one crystal into pieces (the faces between them are no boundary) and double counts lines whose
-        views are cut differently by the pieces, so it should use this value when it is not ``None``."""
+        """Total length (A) of the junction lines of the finished microstructure, set by the twin builders
+        (``diagnostics.triple_lines``): the lines of the crystal domains where perfect contacts join pieces,
+        the lines of the pieces otherwise (random TRDs).  A statistic that counts the edges of
+        ``piece_cells`` finds ghost lines wherever a periodic box face cuts one crystal into pieces (the faces
+        between them are no boundary), and an edge-matching count drops the parts of a line that two
+        neighbouring TRDs cut at different points (their faces do not conform), so it uses this value when it
+        is not ``None``."""
+
+    @property
+    def cells(self) -> list[FlatCell]:
+        """The pieces with their GRAIN-BOUNDARY faces only (no ``identity_perfect`` contact): what the
+        boundary analysis, the face counts and ``adjacency()`` are made of.  Volume, vertices and bounding
+        radius are those of the piece."""
+        return self._boundary_cells
+
+    @property
+    def piece_cells(self) -> list[FlatCell]:
+        """The pieces with EVERY face, perfect contacts included (the closed polytope of each piece)."""
+        return self._cells
+
+    def crystal_domains(self) -> CrystalDomains:
+        """The crystal domains of the pieces (:meth:`TwinEngine.domain_table`): ``label[i]`` is the lowest piece
+        id of the domain of piece ``i`` (a piece without a perfect contact is its own domain) and
+        ``percolating[i]`` says that this domain touches its own periodic image.  The sphericity of a piece is
+        the sphericity of its domain (``analysis.statistics``)."""
+        res = self.twin_result
+        return res.engine.domain_table(res.old_to_new)
+
+    def domain_face_counts(self) -> np.ndarray:
+        """``(n_grains,)`` int: the number of faces F of the crystal domain of every piece
+        (:meth:`TwinEngine.domain_face_counts`), the topology of the domain that ``analysis.statistics`` counts."""
+        res = self.twin_result
+        return res.engine.domain_face_counts(res.old_to_new)
 
     # -- Tessellation interface ------------------------------------------
     def owns(self, X: np.ndarray, i: int) -> np.ndarray:
