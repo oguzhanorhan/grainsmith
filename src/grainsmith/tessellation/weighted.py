@@ -118,6 +118,7 @@ from scipy.spatial import KDTree
 
 from grainsmith.errors import ConfigError
 from grainsmith.seeding import wigner_seitz_radius
+from grainsmith.tessellation._own_image import second_image_distance
 from grainsmith.tessellation._shell_knn import SHELL_KNN_K as _SHELL_KNN_K
 from grainsmith.tessellation._shell_knn import certified_knn_shell_mask
 from grainsmith.tessellation.base import Tessellation
@@ -505,20 +506,36 @@ class _WeightedBase(Tessellation):
     def margin(self, X: np.ndarray, i: int) -> np.ndarray:
         """Signed boundary distance for grain i (Å-scaled, §5).
 
-        margin = (min_{j≠i} d_j − d_i) / 2 : positive iff x lies in grain i,
-        zero on its boundary, negative outside.  For the additive backend
-        this is exactly half the weighted-distance deficit; for the
-        anisotropic backend distances are √(quadratic form) so the value
-        stays Å-scaled."""
+        margin = (min(min_{j≠i} d_j, d_i^(2)) − d_i) / 2 : positive iff x
+        lies in grain i, zero on its boundary, negative outside.  ``d_j`` is
+        the distance to the nearest image of grain j and ``d_i^(2)`` the
+        distance to the SECOND-nearest image of grain i itself
+        (:meth:`_own_image_wdist`): the atom fill cuts a grain against its
+        own periodic image (``owns`` lets the identity replica beat every
+        replica, the own images included), so that interface is a boundary
+        of the home cell like any other.  A value the own image
+        does not undercut keeps its bits.  For the additive backend this is
+        exactly half the weighted-distance deficit (the weight of the two
+        images cancels); for the anisotropic backend distances are
+        √(quadratic form) so the value stays Å-scaled."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
         out = np.empty(len(X), dtype=np.float64)
         for start in range(0, len(X), _CHUNK):
-            d = self._wdist_home(X[start:start + _CHUNK])
+            Xc = X[start:start + _CHUNK]
+            d = self._wdist_home(Xc)
             d_i = d[:, i].copy()
             d[:, i] = np.inf
             d_other = d.min(axis=1)
-            out[start:start + _CHUNK] = (d_other - d_i) / 2.0
+            d_own = self._own_image_wdist(Xc, i, d_i, d_other)
+            out[start:start + _CHUNK] = (np.minimum(d_other, d_own) - d_i) / 2.0
         return out
+
+    def _own_image_wdist(self, X: np.ndarray, i: int, d_i: np.ndarray,
+                         d_other: np.ndarray) -> np.ndarray:
+        """Generalized distance to the second-nearest periodic image of grain i's own seed,
+        wherever it can be below ``d_other`` (elsewhere any value ``>= d_other``); ``d_i`` is the
+        distance to the nearest image.  Implemented by each backend."""
+        raise NotImplementedError
 
     def voxel_grid(self):
         """Lazily-built voxel grid of this curved diagram (shared by the
@@ -622,6 +639,14 @@ class WeightedTessellation(_WeightedBase):
     def _wdist_replicas(self, X: np.ndarray) -> np.ndarray:
         diff = X[:, None, :] - self._rep_seeds[None, :, :]
         return np.sqrt(np.sum(diff**2, axis=2)) - self._rep_weights[None, :]
+
+    def _own_image_wdist(self, X: np.ndarray, i: int, d_i: np.ndarray,
+                         d_other: np.ndarray) -> np.ndarray:
+        """``d - w_i`` at the second-nearest Euclidean image of seed i: the images of one seed
+        carry one weight, so the nearest two in the weighted distance are the Euclidean ones
+        (exact closed form, :func:`~grainsmith.tessellation._own_image.second_image_distance`)."""
+        return (second_image_distance(X, self._seeds[i], self._L, self._periodic)
+                - self._weights[i])
 
     def _owns_numba(self, X: np.ndarray, home_idx: int,
                     scan_order: np.ndarray) -> np.ndarray | None:
@@ -867,7 +892,7 @@ class AnisotropicTessellation(_WeightedBase):
         return d
 
     # ------------------------------------------------------------------
-    # Provable replica reach (YY-1 / O-5)
+    # Provable replica reach
     # ------------------------------------------------------------------
     #
     # Let d be a metric distance a point already has (to some replica).  A
@@ -998,7 +1023,7 @@ class AnisotropicTessellation(_WeightedBase):
             inv = np.asarray(inv).reshape(-1)
             order = np.argsort(inv, kind="stable")
             cuts = np.cumsum(np.bincount(inv, minlength=len(uniq)))[:-1]
-            for k, sel in zip(uniq, np.split(order, cuts)):
+            for k, sel in zip(uniq, np.split(order, cuts), strict=True):
                 self._lower_by_images(Xw, d, rr[sel], int(k[3]),
                                       (int(k[0]), int(k[1]), int(k[2])))
 
@@ -1056,7 +1081,7 @@ class AnisotropicTessellation(_WeightedBase):
         from the home cell when ``bounding_radius(i)`` is large, and under a
         rotated, elongated metric the true competitor can sit outside the
         block -- the same torus point was then owned by several (grain, image)
-        pairs, YY-1).  Accepted rows that are not certified by
+        pairs).  Accepted rows that are not certified by
         :meth:`_first_shell_suffices` are re-decided by :meth:`_owns_exact`;
         every other row keeps the shared implementation's answer bit-for-bit.
         """
@@ -1147,6 +1172,123 @@ class AnisotropicTessellation(_WeightedBase):
                 q = np.einsum('cbi,ij,cbj->cb', dr, self._M[j], dr)
                 best = np.minimum(best, np.sqrt(q.min(axis=1)))
             out[s:s + step] = best
+        return out
+
+    def nearest_image_shift(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Integer image shifts ``s`` (``(n, 3)`` float64, 0 on free axes) such that ``Y = X + s * L``
+        is the periodic image of ``X`` nearest to the seed of grain ``i`` **in grain i's own metric**.
+
+        This is the image in which the compact home cell of grain ``i`` (:meth:`owns`) contains
+        ``X``, whenever ``X`` is in the cell at all: the home cell is the set where the replica
+        ``(i, t = 0)`` is the first minimum of ``sqrt((x - c)^T M (x - c))`` over every replica, so
+        ``(i, 0)`` is in particular the nearest replica of grain ``i`` itself.  For a point OUTSIDE the
+        cell it is the image next to the cell (the replica of ``i`` that comes nearest to winning),
+        so it is continuous across a boundary of the cell.  The Euclidean minimum image about the
+        seed is NOT that image once the metric is elongated and rotated (the home cell of a
+        high-aspect-ratio grain reaches several box lengths from its seed), which is why
+        ``TwinSampledTessellation`` asks this method instead of rounding ``(x - c) / L``.
+
+        Exact, not heuristic: let ``d0`` be the metric distance to the Euclidean minimum image.  A
+        replica nearer than ``d0`` lies within the Euclidean radius ``rho = s_max,i * d0`` (the bound
+        ``|r| <= s_max * sqrt(r^T M r)`` of :meth:`_home_dists`), i.e. within ``|n_ax| <= (rho +
+        |dr_ax|) / L`` image steps of it; the images of that block are searched and no other can be
+        nearer.  A row whose block is empty (the common case: a mild anisotropy, a point near the
+        seed) keeps the Euclidean image, and an image replaces it only when it is nearer by more than a
+        relative 1e-12 (the rule of :meth:`_home_dists`), so a point for which the Euclidean image is
+        the metric minimum returns ``-round((x - c) / L)`` bit for bit.  Ties between two other images
+        go to the first in lexicographic order of the step ``n``."""
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        L = self._L
+        per = np.asarray(self._periodic)
+        c = self._seeds[i]
+        Mi = self._M[i]
+        s = np.where(per, -np.round((X - c) / L), 0.0)
+        dr = (X + s * L) - c
+        q0 = np.einsum('ni,ij,nj->n', dr, Mi, dr)
+        d0 = np.sqrt(q0)
+        rho = self._s_max_col[i] * d0 * (1.0 + 1e-9)
+        reach = np.floor((rho[:, None] + np.abs(dr)) / L + 1e-9).astype(np.int64)
+        reach[:, ~per] = 0
+        todo = np.flatnonzero(reach.max(axis=1) > 0)
+        if todo.size == 0:
+            return s
+        uniq, inv = np.unique(reach[todo], axis=0, return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        for g, r in enumerate(uniq):
+            rows = todo[inv == g]
+            grid = np.array(np.meshgrid(*[np.arange(-int(r[ax]), int(r[ax]) + 1) for ax in range(3)],
+                                        indexing="ij")).reshape(3, -1).T.astype(np.float64)
+            step = max(1, 2_000_000 // len(grid))
+            for a in range(0, len(rows), step):
+                rr = rows[a:a + step]
+                d = dr[rr][:, None, :] + grid[None, :, :] * L
+                q = np.einsum('cbi,ij,cbj->cb', d, Mi, d)
+                best = np.argmin(q, axis=1)
+                dt = np.sqrt(q[np.arange(len(rr)), best])
+                better = dt < d0[rr] * (1.0 - 1e-12)
+                s[rr[better]] += grid[best[better]]
+        return s
+
+    def _own_image_wdist(self, X: np.ndarray, i: int, d_i: np.ndarray,
+                         d_other: np.ndarray) -> np.ndarray:
+        """Metric distance to the second-nearest periodic image of seed i, in grain i's own metric,
+        exact wherever it is below ``d_other`` (``+inf`` where it provably is not).
+
+        Bound: ``|r| <= s_max * sqrt(r^T M r)`` (:meth:`_home_dists`).  The nearest image ``r_1`` has
+        ``|r_1| <= s_max * d_i``, and every other image ``r_1 + n L`` (``n != 0`` on the periodic
+        axes) is at Euclidean length ``>= L_min - s_max * d_i``, hence at metric distance
+        ``>= (L_min - s_max * d_i) / s_max``: where that is ``>= d_other`` the own image cannot undercut
+        the other grains and ``+inf`` is returned (the margin keeps its bits).  Elsewhere every image
+        nearer than ``D = min(d_other, D27)`` is searched, ``D27`` the second-smallest distance over the
+        27 images about the Euclidean minimum image (an upper bound of the true second distance): an
+        image within ``D`` lies within the Euclidean radius ``s_max * D``, i.e. within ``|n_ax| <=
+        (s_max * D + |dr_ax|) / L_ax`` steps of the minimum image, and the second-smallest distance over
+        that block is the true one whenever it is below ``D``."""
+        X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
+        out = np.full(len(X), np.inf)
+        per = np.asarray(self._periodic, dtype=bool)
+        if not per.any() or len(X) == 0:
+            return out
+        L = self._L
+        s_max = float(self._s_max_col[i])
+        Mi = self._M[i]
+        l_min = float(np.min(L[per]))
+        lower = (l_min - s_max * np.asarray(d_i, dtype=np.float64)) / s_max
+        todo = np.flatnonzero(lower < d_other)
+        if todo.size == 0:
+            return out
+        dr = X[todo] - self._seeds[i][None, :]
+        for ax in range(3):
+            if per[ax]:
+                dr[:, ax] -= np.round(dr[:, ax] / L[ax]) * L[ax]
+        steps = [np.arange(-1, 2) if per[ax] else np.zeros(1) for ax in range(3)]
+        g27 = np.array(np.meshgrid(*steps, indexing="ij")).reshape(3, -1).T.astype(np.float64)
+        d27 = np.empty((len(todo), len(g27)))
+        for a in range(0, len(todo), _CHUNK):
+            r = dr[a:a + _CHUNK][:, None, :] + g27[None, :, :] * L
+            d27[a:a + _CHUNK] = np.sqrt(np.einsum('cbi,ij,cbj->cb', r, Mi, r))
+        d27.sort(axis=1)
+        second = d27[:, 1]
+        D = np.minimum(np.asarray(d_other, dtype=np.float64)[todo], second)
+        reach = np.floor((s_max * D[:, None] * (1.0 + 1e-9) + np.abs(dr)) / L + 1e-9).astype(np.int64)
+        reach[:, ~per] = 0
+        reach[:, per] = np.maximum(reach[:, per], 1)
+        far = np.flatnonzero(reach.max(axis=1) > 1)
+        if far.size:
+            uniq, inv = np.unique(reach[far], axis=0, return_inverse=True)
+            inv = np.asarray(inv).reshape(-1)
+            for g, rch in enumerate(uniq):
+                rows = far[inv == g]
+                grid = np.array(np.meshgrid(*[np.arange(-int(rch[ax]), int(rch[ax]) + 1)
+                                              for ax in range(3)], indexing="ij")
+                                ).reshape(3, -1).T.astype(np.float64)
+                step = max(1, 2_000_000 // len(grid))
+                for a in range(0, len(rows), step):
+                    rr = rows[a:a + step]
+                    r = dr[rr][:, None, :] + grid[None, :, :] * L
+                    q = np.sort(np.einsum('cbi,ij,cbj->cb', r, Mi, r), axis=1)
+                    second[rr] = np.sqrt(q[:, 1])
+        out[todo] = second
         return out
 
     def gb_shell_lower_bound(

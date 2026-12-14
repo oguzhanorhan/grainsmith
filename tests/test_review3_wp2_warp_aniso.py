@@ -433,9 +433,26 @@ def _brute_columns(at, X, reach=6):
     return out
 
 
-def _brute_margin(cols, i):
-    """margin(x, i) = (min_{j != i} d_j - d_i) / 2 from exact columns."""
+def _brute_own_second(at, X, i, reach=6):
+    """Reference: metric distance to the SECOND-nearest image of grain i's own seed over
+    (2*reach+1)^3 shifts (periodic axes), its own loop and image set."""
+    opts = [range(-reach, reach + 1) if at._periodic[a] else [0] for a in range(3)]
+    ts = np.array(list(itertools.product(*opts)), dtype=np.float64)
+    c = at._seeds[i][None, :] + ts * at._L[None, :]
+    out = np.empty(len(X))
+    for s in range(0, len(X), 250):
+        dr = X[s:s + 250, None, :] - c[None, :, :]
+        q = np.sort(np.einsum('cbi,ij,cbj->cb', dr, at._M[i], dr), axis=1)
+        out[s:s + 250] = np.sqrt(q[:, 1]) if q.shape[1] > 1 else np.inf
+    return out
+
+
+def _brute_margin(cols, i, own_second=None):
+    """margin(x, i) = (min(min_{j != i} d_j, d_i^(2)) - d_i) / 2 from exact columns, ``d_i^(2)`` the
+    distance to grain i's own second-nearest image (YO-12(b)); without it, the other grains only."""
     other = np.delete(cols, i, axis=1).min(axis=1)
+    if own_second is not None:
+        other = np.minimum(other, own_second)
     return (other - cols[:, i]) / 2.0
 
 
@@ -520,7 +537,9 @@ def test_aniso_margin_of_every_grain_is_exact_for_n_ge_3(L, n, ar, seed, periodi
     ref = _brute_columns(at, pts)
     win = np.argmin(ref, axis=1)
     m = np.stack([at.margin(pts, i) for i in range(n)], axis=1)
-    m_ref = np.stack([_brute_margin(ref, i) for i in range(n)], axis=1)
+    # the competitors include the grain's own other periodic images (YO-12(b)): in these thin boxes the
+    # elongated cells meet their own images
+    m_ref = np.stack([_brute_margin(ref, i, _brute_own_second(at, pts, i)) for i in range(n)], axis=1)
     np.testing.assert_allclose(m, m_ref, rtol=0.0, atol=1e-9)
     # margin > 0 only in the owning grain (ties aside), <= 0 elsewhere
     gap = np.sort(ref, axis=1)

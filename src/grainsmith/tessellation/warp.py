@@ -281,7 +281,11 @@ def estimate_hurst(
     log_k: list[float] = []
     log_p: list[float] = []
     for b in range(n_bins):
-        sel = band & (k_mag >= edges[b]) & (k_mag < edges[b + 1])
+        # shells are half-open [edge_b, edge_b+1) except the last, which is closed at
+        # k_hi: ``band`` is closed there, so a mode exactly on the upper edge (a box
+        # that holds a whole number of l_min wavelengths) belongs to the last shell
+        upper = (k_mag <= edges[b + 1]) if b == n_bins - 1 else (k_mag < edges[b + 1])
+        sel = band & (k_mag >= edges[b]) & upper
         if not np.any(sel):
             continue
         log_k.append(np.log(float(np.mean(k_mag[sel]))))
@@ -628,52 +632,125 @@ class WarpTessellation(Tessellation):
             log.info("WarpTessellation: G5 OK — all grains singly connected.")
 
     def _compute_grad_max(self, taper_len: float | None = None) -> float:
-        """Compute max‖∇u‖₂ via finite differences on the grid.
+        """Upper bound of max‖∇u‖₂ (Frobenius norm of the Jacobian) over every point of the
+        field the tessellation evaluates (``_displacement``): the trilinear interpolant
+        of the grid, with the wall-normal component tapered on free axes.
 
-        ``taper_len=None`` measures the raw grid field.  With a taper length
-        ``D`` (free axes, module docstring) the Jacobian of the field actually
-        used, ``u_a(x)·w(x_a)`` on every free axis ``a``, is measured by the
-        product rule on the same stencils:
-        ∂_b(u_a w) = w ∂_b u_a + u_a w' δ_ab, with w and w' sampled at the
-        voxel centres.
+        Untapered (``taper_len=None``) the value is the exact supremum.  Inside one cell
+        the interpolant is trilinear, so every Jacobian entry ∂_b u_α is a multi-affine
+        function of the three cell fractions (affine in each, constant in the one along
+        ``b``) whose corner values are the FORWARD differences ``(u_{j+1} − u_j)/h_b``
+        along the cell edges.  ‖∇u‖ is convex in each fraction separately, so its
+        maximum over the cell is reached at a cell vertex, where the three columns are
+        the differences along the three edges that meet there.  The maximum over all
+        cells and vertices is therefore what is returned: a central difference
+        ``(u_{j+1} − u_{j−1})/2h`` is the mean of two of these edge differences, so it
+        under-estimates (by ``cos(kh/2)`` for a plane wave) and is blind to a pattern
+        that alternates from voxel to voxel (λ = 2h).
 
-        The per-axis stencil matches _interpolate_u's boundary handling so the
-        guard measures the gradient of the field actually evaluated at query
-        time: a PERIODIC axis uses the wrap-around (np.roll) central difference,
-        while a FREE axis uses one-sided differences at the first/last layer
-        (np.gradient), because the interpolant clamps there.  Rolling a free
-        axis instead measures a spurious wrap-around jump across the wall and
-        can miss a genuine gradient spike at the free surface, silently passing
-        a non-bijective warp (G6).
+        With a taper length ``D`` (free axes, module docstring) the field actually
+        used is ``û_a(x)·w(x_a)`` on every free axis ``a`` (``w`` the wall taper at the
+        continuous position ``x_a``), and ∂_b(û_a w) = w ∂_b û_a + δ_ab û_a w'.  In each
+        cell the entries are bounded by ``W|∂_b û_a| + δ_ab Û DW`` with ``W`` = max |w|,
+        ``DW`` = max |w'| over the cell's interval on that axis and ``Û`` = max |u_a| over
+        the cell's eight corner values (the interpolant is a convex combination of them);
+        this bound is again convex in each fraction, so the vertex maximum is a
+        certificate for the whole cell (it can exceed the exact supremum where the peaks
+        of ``û_a`` and ``w'`` do not coincide).
+
+        The per-axis geometry matches ``_interpolate_u``: a PERIODIC axis wraps around
+        (cell ``j`` joins nodes ``j`` and ``j+1 mod N``); a FREE axis clamps, i.e. the
+        interpolant is constant on ``[0, h/2]`` and ``[L − h/2, L]``, which is a cell
+        between a node and a replicated ghost node (zero edge difference along the axis,
+        but the taper still acts there).  Rolling a free axis instead would measure a
+        spurious wrap-around jump across the wall (G6).
         """
         N = self._grid_shape
         L = self._L
-        h = [L[ax] / N[ax] for ax in range(3)]
-        w_prof: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        per = self._periodic
+        h = [float(L[ax]) / N[ax] for ax in range(3)]
+        n_cell = [N[ax] if per[ax] else N[ax] + 1 for ax in range(3)]
+
+        def node_of(ax: int, j: np.ndarray) -> np.ndarray:
+            """Grid node read by the (cell-aligned) node number ``j`` of axis ``ax``."""
+            if per[ax]:
+                return j % N[ax]
+            return np.clip(j - 1, 0, N[ax] - 1)          # ghost nodes repeat the edge node
+
+        # per-cell taper bounds (W, DW) along every tapered axis
+        taper: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         if taper_len is not None:
-            for a in range(3):
-                if not self._periodic[a]:
-                    xc = (np.arange(N[a]) + 0.5) * h[a]
-                    w, dw = _wall_taper(xc, float(L[a]), taper_len, slope=True)
-                    shape = [1, 1, 1]
-                    shape[a] = -1
-                    w_prof[a] = (w.reshape(shape), dw.reshape(shape))
-        grad2 = np.zeros(N, dtype=np.float64)
-        for alpha in range(3):
-            u = self._field[alpha]
             for ax in range(3):
-                if self._periodic[ax]:
-                    d = (np.roll(u, -1, axis=ax)
-                         - np.roll(u, 1, axis=ax)) / (2 * h[ax])
-                else:
-                    d = np.gradient(u, h[ax], axis=ax)
-                if alpha in w_prof:
-                    w_a, dw_a = w_prof[alpha]
-                    d = d * w_a
-                    if ax == alpha:
-                        d = d + u * dw_a
-                grad2 += d**2
-        return float(np.max(np.sqrt(grad2)))
+                if not per[ax]:
+                    taper[ax] = self._taper_cell_bounds(
+                        h[ax], N[ax], float(L[ax]), float(taper_len))
+
+        rows = max(1, 2_000_000 // max(1, n_cell[1] * n_cell[2]))   # cells of axis 0 per slab
+        best = 0.0
+        for c0 in range(0, n_cell[0], rows):
+            n0 = min(rows, n_cell[0] - c0)
+            cells = (n0, n_cell[1], n_cell[2])
+            ix = np.ix_(node_of(0, np.arange(c0, c0 + n0 + 1)),
+                        node_of(1, np.arange(n_cell[1] + 1)),
+                        node_of(2, np.arange(n_cell[2] + 1)))
+            # acc[o] : Σ_{α,b} E_{αb}² at vertex o = (o0, o1, o2) of every cell of the slab
+            acc = {o: np.zeros(cells) for o in np.ndindex(2, 2, 2)}
+            for alpha in range(3):
+                U = self._field[alpha][ix]                       # nodes of the slab, (n0+1, ., .)
+                if alpha in taper:
+                    W_a, DW_a = taper[alpha]
+                    shp = [1, 1, 1]
+                    shp[alpha] = -1
+                    sl = slice(c0, c0 + n0) if alpha == 0 else slice(None)
+                    W_c = W_a[sl].reshape(shp)
+                    DW_c = DW_a[sl].reshape(shp)
+                    Uabs = np.abs(U)
+                    U_hat = np.maximum.reduce([
+                        Uabs[o0:o0 + cells[0], o1:o1 + cells[1], o2:o2 + cells[2]]
+                        for o0, o1, o2 in np.ndindex(2, 2, 2)])
+                for b in range(3):
+                    G = np.diff(U, axis=b) / h[b]                # edge differences along b
+                    others = [c for c in range(3) if c != b]
+                    for oc, od in np.ndindex(2, 2):
+                        sel = [slice(None)] * 3
+                        sel[others[0]] = slice(oc, oc + cells[others[0]])
+                        sel[others[1]] = slice(od, od + cells[others[1]])
+                        T = G[tuple(sel)]
+                        if alpha in taper:
+                            E = W_c * np.abs(T)
+                            if b == alpha:
+                                E = E + U_hat * DW_c
+                            T2 = E * E
+                        else:
+                            T2 = T * T
+                        for ob in (0, 1):
+                            o = [0, 0, 0]
+                            o[b], o[others[0]], o[others[1]] = ob, oc, od
+                            acc[tuple(o)] += T2
+            best = max(best, max(float(a.max()) for a in acc.values()))
+        return float(np.sqrt(best))
+
+    @staticmethod
+    def _taper_cell_bounds(
+        h: float, n: int, length: float, taper_len: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``(W, DW)`` over the cells of a free axis (``_compute_grad_max``): for each
+        interval between consecutive (ghost-padded) voxel centres an upper bound of
+        ``max |w|`` and of ``max |w'|`` of the wall taper ``w``.
+
+        Each interval is sampled at 1025 points and the sampled maximum is raised by
+        ``(spacing/2) · sup|derivative|``: ``|w'| ≤ 3/D`` and ``|w''| ≤ 16.5/D²`` (the
+        taper is a product of two C¹ smoothsteps of slope ≤ 1.5/D and curvature ≤ 6/D²),
+        so both bounds hold on the whole interval, not only at the samples.
+        """
+        xp = (np.arange(n + 2) - 0.5) * h                    # padded node positions, -h/2 … L + h/2
+        t = np.linspace(0.0, 1.0, 1025)
+        x = xp[:-1, None] + (xp[1:, None] - xp[:-1, None]) * t[None, :]      # (n + 1, 1025)
+        w, dw = _wall_taper(x, length, taper_len, slope=True)
+        spacing = h / 1024.0
+        W = np.minimum(1.0, np.max(np.abs(w), axis=1) + 0.5 * spacing * 3.0 / taper_len)
+        DW = np.max(np.abs(dw), axis=1) + 0.5 * spacing * 16.5 / taper_len**2
+        return W, DW
 
     def _interpolate_u(self, X: np.ndarray) -> np.ndarray:
         """Trilinear interpolation of u at lab positions X (any frame).

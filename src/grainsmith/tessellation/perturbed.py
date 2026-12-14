@@ -35,12 +35,13 @@ Non-adjacent (non-competing) grains can safely SHARE one underlying field
 plausibly cross, so two grains that never compete are unaffected by
 sharing noise. This is graph coloring: a conservative "conflict graph"
 (the UNION of the flat-Voronoi ridge pairs, see :func:`_flat_conflict_edges`,
-and a generous circumradius-overlap test) is greedy-colored (Welsh–Powell
-order), and each color gets its own synthesized field. Sharing a field between two ADJACENT grains would
-silently degenerate their shared boundary to the flat bisector (the
-shared term cancels algebraically in the argmin difference) — this is why
-the conflict graph must be a proven superset of true adjacency, not a
-convenient guess.
+a generous circumradius-overlap test and the third-grain contact bound of
+:func:`_contact_bound_edges`) is greedy-colored (Welsh–Powell order), and
+each color gets its own synthesized field. Sharing a field between two
+ADJACENT grains would silently degenerate their shared boundary to the flat
+bisector (the shared term cancels algebraically in the argmin difference) —
+this is why the conflict graph must be a proven superset of true adjacency,
+not a convenient guess.
 
 Guards
 ------
@@ -105,6 +106,7 @@ from scipy.spatial import cKDTree
 
 from grainsmith.constants import ETA_CLIP, PERTURBED_DISTANCE_SAFETY, VOXEL_GRID_MAX
 from grainsmith.errors import ConfigError, TessellationError
+from grainsmith.tessellation._own_image import second_image_distance
 from grainsmith.tessellation.base import Tessellation
 from grainsmith.tessellation.warp import synthesize_grf
 from grainsmith.tessellation.weighted import _periodic_translations
@@ -143,8 +145,8 @@ def _flat_conflict_edges(
 
     The ridge pairs are a SUPERSET of the true face adjacency: besides every
     face-sharing pair they hold pairs that only meet in the truncated outer
-    shell of the replica set (no shared face; before WP-3c these were also
-    returned by ``FlatTessellation.adjacency``).  The circumradius-overlap
+    shell of the replica set (no shared face; ``FlatTessellation.adjacency``
+    no longer returns them).  The circumradius-overlap
     term of :func:`build_conflict_graph` alone already contains every true
     face pair (a face shared through any periodic image implies a
     minimum-image seed distance <= r_i + r_j; checked on 12 965 pairs), so
@@ -169,6 +171,75 @@ def _min_image_dist_matrix(
     return np.sqrt((diff**2).sum(axis=2))
 
 
+def _first_order_conflict_edges(
+    seeds: np.ndarray,
+    L: np.ndarray,
+    periodic: list[bool],
+    flat_radii: np.ndarray,
+    a_max: float,
+    D: np.ndarray,
+) -> set[tuple[int, int]]:
+    """The flat ridge pairs plus the circumradius-overlap test dilated by
+    ``4·a_max·ETA_CLIP`` (``D`` is the minimum-image seed distance matrix).
+    This is the graph every colouring published so far was computed from;
+    it is kept exactly so those colourings stay bit-identical (see
+    :func:`color_conflict_graph`)."""
+    edges = _flat_conflict_edges(seeds, L, periodic)
+    margin = 4.0 * a_max * ETA_CLIP
+    thresh = flat_radii[:, None] + flat_radii[None, :] + margin
+    hits = np.argwhere(np.triu(D <= thresh, k=1))
+    edges.update((int(i), int(j)) for i, j in hits)
+    return edges
+
+
+def _contact_bound_edges(
+    D: np.ndarray, flat_radii: np.ndarray, a_max: float
+) -> set[tuple[int, int]]:
+    """Pairs that can touch through a third grain whose flat cell is larger than theirs.
+
+    Write ``E = ETA_CLIP`` and ``v_g(x) = d(x, s_g) − A·η_g(x)`` with
+    ``|η_g| ≤ E``, so that ``|d_g(x) − v_g(x)| ≤ A·E``. Grains *i* ≠ *j* touch
+    at *x* only if ``v_i(x) = v_j(x) ≤ v_g(x)`` for every grain *g*. Let *k*
+    be the flat owner of *x*: ``d_k(x) = min_g d_g(x) ≤ r_k`` (its flat cell
+    has bounding radius ``r_k``). Then ``d_i(x) ≤ d_k(x) + 2AE`` and likewise
+    for *j*, and the triangle inequality (``D`` is the minimum-image metric)
+    gives
+
+        ``D_ik ≤ 2·r_k + 2AE``,   ``D_jk ≤ 2·r_k + 2AE``,   ``D_ij ≤ 2·r_k + 4AE``.
+
+    For ``k ∈ {i, j}`` this is ``D_ij ≤ 2·r_k + 2AE``. The circumradius test
+    ``D_ij ≤ r_i + r_j + 4AE`` is the case ``r_k = (r_i + r_j)/2`` and misses
+    pairs whose contact lies in a flat cell larger than either of their own.
+    The bound holds for every amplitude ``A ≤ a_max``, which is what the
+    conflict graph promises."""
+    two_ae = 2.0 * a_max * ETA_CLIP
+    n = len(flat_radii)
+    reach = D <= (2.0 * flat_radii + two_ae)[None, :]          # reach[i, k]: D_ik <= 2 r_k + 2AE
+    edges: set[tuple[int, int]] = set()
+    for k in range(n):
+        idx = np.flatnonzero(reach[:, k])
+        if len(idx) < 2:
+            continue
+        sub = D[np.ix_(idx, idx)] <= 2.0 * flat_radii[k] + 2.0 * two_ae
+        a, b = np.nonzero(np.triu(sub, k=1))
+        edges.update(zip(idx[a].tolist(), idx[b].tolist(), strict=True))
+    return edges
+
+
+def _conflict_edge_sets(
+    seeds: np.ndarray,
+    L: np.ndarray,
+    periodic: list[bool],
+    flat_radii: np.ndarray,
+    a_max: float,
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+    """``(first_order, all_edges)`` — the pre-existing graph and its superset
+    that also holds the third-grain contact bound (:func:`_contact_bound_edges`)."""
+    D = _min_image_dist_matrix(seeds, L, periodic)
+    first_order = _first_order_conflict_edges(seeds, L, periodic, flat_radii, a_max, D)
+    return first_order, first_order | _contact_bound_edges(D, flat_radii, a_max)
+
+
 def build_conflict_graph(
     seeds: np.ndarray,
     L: np.ndarray,
@@ -177,23 +248,19 @@ def build_conflict_graph(
     a_max: float,
 ) -> set[tuple[int, int]]:
     """Conservative conflict graph over grains: the union of (1) the
-    actual flat-Voronoi adjacency and (2) a circumradius-overlap test
+    actual flat-Voronoi adjacency, (2) a circumradius-overlap test
     dilated by ``4·a_max·ETA_CLIP`` — the worst-case boundary
     displacement any config-legal amplitude (up to the seed-containment
-    ceiling ``a_max``) could produce. Built as a pure function of
+    ceiling ``a_max``) could produce — and (3) the third-grain contact
+    bound ``D_ij ≤ 2·r_k + 4·a_max·ETA_CLIP`` of :func:`_contact_bound_edges`,
+    which covers a contact that lies in a flat cell larger than the cells
+    of the two grains themselves. Built as a pure function of
     (seeds, box, guard ceiling) — independent of the run's actual
-    ``amplitude``/``hurst``/``spectrum`` — so it is safe (a superset of
-    the TRUE measured adjacency) for any amplitude the config could
-    legally request, and reusable unchanged across a parameter sweep at
-    fixed geometry. Verified against the measured adjacency of an actual
-    synthesized tessellation at the guard ceiling (zero missed edges)."""
-    edges = _flat_conflict_edges(seeds, L, periodic)
-    D = _min_image_dist_matrix(seeds, L, periodic)
-    margin = 4.0 * a_max * ETA_CLIP
-    thresh = flat_radii[:, None] + flat_radii[None, :] + margin
-    hits = np.argwhere(np.triu(D <= thresh, k=1))
-    edges.update((int(i), int(j)) for i, j in hits)
-    return edges
+    ``amplitude``/``hurst``/``spectrum`` — so it is a superset of every
+    pair that can touch for any amplitude the config could legally
+    request, and reusable unchanged across a parameter sweep at fixed
+    geometry."""
+    return _conflict_edge_sets(seeds, L, periodic, flat_radii, a_max)[1]
 
 
 def greedy_color_grains(n_grains: int, conflict_edges: set[tuple[int, int]]) -> np.ndarray:
@@ -221,6 +288,51 @@ def greedy_color_grains(n_grains: int, conflict_edges: set[tuple[int, int]]) -> 
             c += 1
         color[v] = c
     return color
+
+
+def repair_coloring(color: np.ndarray, conflict_edges: set[tuple[int, int]]) -> np.ndarray:
+    """Minimal deterministic repair of a colouring against a larger graph.
+
+    Returns *color* unchanged (a copy) when no edge joins two grains of one
+    colour. Otherwise the offending edges are visited in sorted order and,
+    for each one that is still monochromatic, the endpoint with fewer
+    neighbours (the larger index on a tie) takes the lowest colour that none
+    of its neighbours uses. That colour is free at every edge of the moved
+    grain, so each step removes at least one conflict and none is created;
+    all other grains keep their colour. No RNG is involved."""
+    color = np.array(color, dtype=np.int32, copy=True)
+    neighbors: dict[int, set[int]] = {}
+    for i, j in conflict_edges:
+        neighbors.setdefault(i, set()).add(j)
+        neighbors.setdefault(j, set()).add(i)
+    for i, j in sorted(e for e in conflict_edges if color[e[0]] == color[e[1]]):
+        if color[i] != color[j]:
+            continue
+        v = min((i, j), key=lambda u: (len(neighbors[u]), -u))
+        used = {int(color[u]) for u in neighbors[v]}
+        c = 0
+        while c in used:
+            c += 1
+        color[v] = c
+    return color
+
+
+def color_conflict_graph(
+    n_grains: int,
+    first_order_edges: set[tuple[int, int]],
+    conflict_edges: set[tuple[int, int]],
+) -> np.ndarray:
+    """Colouring of *conflict_edges* that keeps the established colouring.
+
+    The Welsh–Powell colouring of ``first_order_edges`` (the graph earlier
+    releases coloured) is taken first; only if it joins two grains of one
+    colour across an edge of the larger ``conflict_edges`` are those grains
+    re-coloured (:func:`repair_coloring`). Wherever the established colouring
+    is already proper on the larger graph (in particular whenever the
+    first-order graph is already complete, as it is for the small shipped
+    examples) the result is identical to it, so the field assignment and the
+    random stream consumed downstream do not change."""
+    return repair_coloring(greedy_color_grains(n_grains, first_order_edges), conflict_edges)
 
 
 # ---------------------------------------------------------------------------
@@ -1001,10 +1113,12 @@ class PerturbedDistanceTessellation(Tessellation):
         flat_radii = np.array(
             [flat_tess.bounding_radius(i) for i in range(self._n)], dtype=np.float64
         )
-        conflict_edges = build_conflict_graph(
+        first_order_edges, conflict_edges = _conflict_edge_sets(
             self._seeds, self._L, self._periodic, flat_radii, a_max
         )
-        self._color_of_grain = greedy_color_grains(self._n, conflict_edges)
+        self._color_of_grain = color_conflict_graph(
+            self._n, first_order_edges, conflict_edges
+        )
         n_colors = int(self._color_of_grain.max()) + 1 if self._n else 0
         self._n_colors = n_colors + 2  # cheap slack (a fixed margin
         # against the greedy heuristic being non-optimal on a particular
@@ -1771,7 +1885,9 @@ class PerturbedDistanceTessellation(Tessellation):
 
     def margin(self, X: np.ndarray, i: int) -> np.ndarray:
         """Signed boundary distance for grain i: half the perturbed-
-        distance deficit to the nearest COMPETING grain, matching
+        distance deficit to the nearest COMPETING replica -- another grain,
+        or the grain's own other periodic image, which the atom fill cuts
+        the grain against (:meth:`_own_image_term`) -- matching
         weighted.py's convention (Å-scaled, positive inside, zero on the
         boundary) — validated against dense brute force to float64
         roundoff, INCLUDING the case where grain i is the globally
@@ -1801,10 +1917,17 @@ class PerturbedDistanceTessellation(Tessellation):
     def _margin_analytic(self, X: np.ndarray, i: int) -> np.ndarray:
         """Pre-repair (analytic) margin — see :meth:`margin`.
 
-        A row without a competing candidate (its only candidates belong to
-        grain *i*, or none at all: non-finite coordinates) has no finite
-        margin; both the NumPy and the numba path raise
-        :class:`TessellationError` rather than return ``+inf``."""
+        The competitors are every replica but the nearest replica of grain
+        *i*: the other grains (half the perturbed-distance deficit) and the
+        grain's own other periodic images (:meth:`_own_image_term`), whose
+        boundary with the home replica is the flat bisector because both
+        carry the same field value.  ``min`` of the two, so a value the own
+        image does not undercut keeps its bits.
+
+        A row without a competing candidate (non-finite coordinates; a lone
+        grain in a box without a periodic axis) has no finite margin; both
+        the NumPy and the numba path raise :class:`TessellationError`
+        rather than return ``+inf``."""
         n_pts = len(X)
         if n_pts == 0:
             return np.empty(0, dtype=np.float64)
@@ -1812,6 +1935,12 @@ class PerturbedDistanceTessellation(Tessellation):
         # η is periodic): fold the periodic axes into [0, L) before the replica-tree
         # queries, otherwise an unwrapped point sees a truncated competitor set.
         X = self._wrap_periodic(X)
+        own = self._own_image_term(X, i)
+        if self._n == 1:
+            # no other grain: the boundary of the home cell is the own-image bisector
+            if not np.isfinite(own).all():
+                raise self._no_competitor_error()
+            return own
 
         A = self._amplitude
         search_pad = 2.0 * A * ETA_CLIP + 1e-9
@@ -1835,7 +1964,7 @@ class PerturbedDistanceTessellation(Tessellation):
                 # K2 leaves best=+inf when a row has no competing candidate; the
                 # NumPy path raises for the same condition.
                 raise self._no_competitor_error()
-            return out
+            return np.minimum(out, own)
 
         row_all: list[np.ndarray] = []
         gid_all: list[np.ndarray] = []
@@ -1880,7 +2009,26 @@ class PerturbedDistanceTessellation(Tessellation):
                         self._color_of_grain, self._fields, L, periodic,
                         self._grid_shape)
         val_i = d_i - self._amplitude * eta_i
-        return (val_other - val_i) / 2.0
+        return np.minimum((val_other - val_i) / 2.0, own)
+
+    def _own_image_term(self, X: np.ndarray, i: int) -> np.ndarray:
+        """Half the gap between the second-nearest and the nearest image of grain *i*'s own seed,
+        ``(d2 - d1) / 2`` (Euclidean, ``+inf`` without a periodic axis): the margin of the
+        boundary between the grain and its own periodic image.
+
+        The atom fill cuts the grain there (:meth:`owns` lets the identity replica beat every
+        replica, the own images included), and the field term ``A * eta`` is the same for every
+        replica of one grain at one point, so the deficit to the own image is the Euclidean one
+        and that boundary is the bisector of the two images.  ``d1`` is the minimum-image distance
+        that ``val_i`` uses; ``d2`` is exact in the orthogonal box
+        (:func:`~grainsmith.tessellation._own_image.second_image_distance`)."""
+        diff = X - self._seeds[i][None, :]
+        for ax in range(3):
+            if self._periodic[ax]:
+                diff[:, ax] -= np.round(diff[:, ax] / self._L[ax]) * self._L[ax]
+        d1 = np.linalg.norm(diff, axis=1)
+        d2 = second_image_distance(X, self._seeds[i], self._L, self._periodic)
+        return (d2 - d1) / 2.0
 
     def gb_shell_lower_bound(
         self, pos: np.ndarray, grain: np.ndarray, cutoff: float,

@@ -322,7 +322,24 @@ def test_y4_margin_sign_agrees_with_repaired_ownership():
     assert bad == 0, f"{bad} (point, grain) pairs where margin's sign contradicts grain_of"
 
 
+def _brute_own_gap(tess, X, i, reach=2):
+    """(d2 - d1) over the periodic images of grain i's own seed (dense enumeration): the deficit to
+    the grain's own second-nearest image (the field term is the same for every image of one grain)."""
+    L, per = tess._L, tess._periodic
+    steps = [np.arange(-reach, reach + 1) if per[ax] else np.zeros(1) for ax in range(3)]
+    S = np.array(np.meshgrid(*steps, indexing="ij")).reshape(3, -1).T * L
+    Xw = np.array(X, dtype=np.float64, copy=True)
+    for ax in range(3):
+        if per[ax]:
+            Xw[:, ax] = np.mod(Xw[:, ax], L[ax])
+    d = np.sort(np.linalg.norm(Xw[:, None, :] - (tess._seeds[i] + S)[None, :, :], axis=2), axis=1)
+    return d[:, 1] - d[:, 0]
+
+
 def test_y4_margin_outside_repaired_voxels_is_the_analytic_value():
+    """Outside the repaired voxels the margin is the analytic value: half the deficit to the nearest
+    competing replica, i.e. the nearest other grain or the grain's own other periodic image, which the
+    fill cuts the grain against (YO-12(b): the own image was left out before)."""
     parent, box = _g5_parent()
     X = np.random.default_rng(12).random((1500, 3)) * box
     h = np.asarray(parent._override_h)
@@ -332,7 +349,8 @@ def test_y4_margin_outside_repaired_voxels_is_the_analytic_value():
     assert free.sum() > 1000
     vals = _brute_vals(parent, X)
     for i in range(parent.n_grains):
-        ref = (np.delete(vals, i, axis=1).min(axis=1) - vals[:, i]) / 2.0
+        ref = np.minimum(np.delete(vals, i, axis=1).min(axis=1) - vals[:, i],
+                         _brute_own_gap(parent, X, i)) / 2.0
         np.testing.assert_allclose(parent.margin(X, i)[free], ref[free], atol=1e-10, rtol=0)
 
 
