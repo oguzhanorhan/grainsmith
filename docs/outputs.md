@@ -43,7 +43,15 @@ rest are fixed.
 | `run.log` | provenance | fixed | always |
 | `MANIFEST.txt` | provenance | fixed | always (SHA-256 of every output) |
 
-`edges.dat` is written for flat geometry, `gb_points.dat` for curved.
+`edges.dat` is written for flat geometry, `gb_points.dat` for curved. On a twin run `edges.dat` draws the
+grain-boundary network (the faces between two pieces of one lattice-continuous crystal are not drawn).
+
+`boundaries.ply` is a visualisation mesh: the marching-cubes surface of every grain pair on the
+non-periodic grid of voxel centres. It is not wrapped, so it is open at the periodic seams: a strip of one
+voxel edge `h` is missing there and a sheet that coincides with a box face is not captured (a planar sheet
+across a box of edge `L` meshes to `(L − h)²` per sheet instead of `L²`, 9.75 % short at `L/h = 20`).
+`boundaries.csv` and the grain-boundary areas of the analysis carry the periodic area; take areas from them,
+not from the mesh.
 
 ## Atomistic models
 
@@ -53,12 +61,15 @@ can colour by molecule = grain); in a **twin run** (`twins:`) the molecule id is
 twin code `mol = parent grain number × 1000 + twin index` instead (see *Per-atom twin
 identification* below; the data-file header comment states which convention applies).
 A `Masses` section is written (from
-`output.lammps.masses` or `constants.ATOMIC_MASSES`). Gate **G10** re-parses this
-file to guarantee round-trip integrity.
+`output.lammps.masses` (each a finite, positive mass in amu) or `constants.ATOMIC_MASSES`). The first line is one
+comment line (a line break in `meta.title` is folded into spaces). Gate **G10** re-parses this
+file to guarantee round-trip integrity: counts, box, Masses, types, ids and finite coordinates inside the box
+(see G10 in [gates.md](gates.md)).
 
 **`polycrystal.extxyz`** — extended XYZ. Per-atom columns: `species x y z grain`
 (+ `gb_margin` when `analysis.per_atom_margin: true` — signed distance to the
-nearest GB in Å). The header `Lattice`/`Properties` line follows the extxyz
+boundary of the grain's home cell in Å: the interface with another grain, or with the grain's own
+periodic image where it reaches around a periodic axis). The header `Lattice`/`Properties` line follows the extxyz
 convention (OVITO/ASE-readable). In a twin run (`twins:`) the integer columns `parent_grain`
 and `twin_id` are appended after `grain` / `gb_margin`; `grain` keeps its meaning (the piece
 id). There is no string column in the extxyz file (OVITO 3.15.5 skips string columns with a
@@ -160,11 +171,27 @@ two grains, P = 1, 2). A run without `twins:` is unchanged (`mol = grain_id + 1`
 For a twin piece `seed_x/y/z` is its **lattice origin** c (atom = c + R·lattice),
 not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.
 `boundaries.csv` gains: `coherent` (every contact of the pair is a coherent
-{111} twin), `coherent_area_A2`, `boundary_type` (type of the pair's largest contact:
+{111} twin), `coherent_area_A2`, `boundary_type` (type of the pair's largest grain-boundary contact:
 `coherent_twin` | `incoherent_S3` | `S9` | `S27a` | `S27b` | `own_image` | `random` |
-`identity_perfect` | `identity_inherited` | `identity_new_misfit`) and `sigma_exact`
+`identity_inherited` | `identity_new_misfit`) and `sigma_exact`
 (strict Σ: within 1e-6° of the EXACT CSL rotation — Σ9 uses arccos(7/9) = 38.9424° —
 `3` | `9` | `27a` | `27b` | empty; `csl_sigma` keeps the Brandon assignment).
+
+**Perfect contacts are no boundaries.** Two pieces of one orientation whose lattices continue each other
+(contact type `identity_perfect`: e.g. a periodic box face cutting one crystal, or a cut that a twin family
+leaves inside a matrix band) are one crystal, and the contact between them is no interface. On the polytope
+path such a contact is not a face of the boundary view of the tessellation (`cells`; the polytope of a piece,
+`piece_cells`, keeps it for the surface and the margin of the piece), so it is not a row of `boundaries.csv`,
+and it enters none of the statistics built from the rows: `boundaries` (`n_boundaries`, total area,
+`S_V_per_A`), `gb_character`, `csl` and `mdf` (a 0° bin would otherwise appear). A pair that meets through
+a perfect contact and through a boundary keeps its row, with the area, the type and the coherent share of
+the boundary contacts only; a pair that meets only through perfect contacts has no row. (The sample-based
+engine of curved envelopes still lists such a pair in its adjacency, so it keeps a row labelled
+`identity_perfect`; there a perfect contact exists only where a box vector is a vector of the piece lattice,
+a box-aligned orientation in a commensurate box, and a random orientation never has one.) `grains.csv`
+`n_neighbors` counts the pieces that share a boundary, not a perfect contact. `twins_contacts.csv` lists
+every contact, perfect ones included, with its type. The contacts `identity_inherited` and `identity_new_misfit` (same orientation, but a translation
+defect) are boundaries and stay.
 
 **`twins_report.csv` / `twins_report.md`** — every diagnostic of the construction: targets
 vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
@@ -182,7 +209,9 @@ polytope path; plane/envelope sample group on the sample path): piece ids, area,
 normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations.
 
 **`vertices.csv`** (flat and power/Laguerre geometry only) — Voronoi vertices
-(legacy `dump.dat` parity): vertex coordinates and the grains meeting there.
+(legacy `dump.dat` parity): vertex coordinates and the grains meeting there. In a twin run
+the rows are the vertices of the polytope of every piece, so a piece lists the piece of
+its own crystal that it meets through a perfect contact among its adjacent grains.
 
 **`gb_curvature.csv`** (`analysis.gb_curvature`) — one row per retained local
 curvature sample on a grain-boundary (curved geometry) or per exact face
@@ -286,7 +315,9 @@ count, a fifth column, `atom_fraction` (each grain's share of the exported
 structure's atoms), is added, and the header explains why it differs from
 `weight` — the atomistic discretisation floor gate **G26** measures. With no
 atom block, or an all-zero atom count, the file stays the original four
-columns, byte for byte.
+columns, byte for byte. The MTEX one-liner in the header loads the file under
+the name it was written with: `odf_mtex.txt`, or `odf_mtex_<name>.txt` for the
+file of phase `<name>` in a multiphase run.
 
 **`summary.csv`** — long format `section,key,value`: `meta` (title, version,
 timestamp, the two full 64-hex digests `config_sha256` and `provenance_sha256`,
@@ -430,11 +461,18 @@ angles — directly comparable to an experimental EBSD map.
   distinct neighbour grains (`grains.csv` `n_neighbors`) stands in for F — an estimator that approximates F
   from below. `grains.csv` keeps its `n_neighbors` column (distinct neighbours) unchanged.
 - `boundaries`: `n_boundaries`, total GB area, surface density `S_V_per_A`.
-- `triple_junctions`: total TJ length and line density `L_V_per_A2`. Flat/power: exact cell-face edges
-  (two different edges that join the same two wrapped nodes on opposite sides of a small periodic box are
-  both counted). Twin runs (`twins:`): the physical length of the triple lines of the crystal domains
-  reported by the commensurate twin builder, not the edges of the pieces (which would add ghost lines
-  wherever a periodic box face cuts one crystal into pieces).
+- `triple_junctions`: total TJ length and line density `L_V_per_A2`. Flat/power: the exact cell-face edges
+  where at least three distinct grains meet. An edge is identified by the clusters of its wrapped end points
+  (vertices closer than the vertex tolerance `EULER_TOL × max L` of G4 are one point, wherever a rounding grid
+  would split them) and its wrapped midpoint: copies of one edge seen from different cells and periodic frames
+  count once, while two different edges that join the same two wrapped nodes on opposite sides of a small
+  periodic box are both counted. Twin runs (`twins:`, polytope path, random TRDs and commensurate builds
+  alike): the physical length of the junction lines that the twin builder reports, not the edges of the pieces
+  (which would add ghost lines wherever a periodic box face cuts one crystal into pieces, and drop the part of
+  a line that two neighbouring TRDs cut at different points). A line counts where at least three distinct
+  pieces meet (three crystal domains where perfect contacts join pieces); a view whose two neighbours are two
+  images of one piece, or the piece itself, is a kink of a two-grain boundary, not a junction, and a line where
+  four or more pieces meet is one line, counted once.
 - `gb_character`: tilt/twist/mixed/undefined area fractions.
 - `csl` (if `analysis.csl`): `area_fraction_sigma3`, `area_fraction_non_csl`.
 - `mdf`: `mean_misorientation_deg`, `lagb_area_fraction`.
@@ -533,7 +571,8 @@ At verbosity 3 the pipeline dumps extra per-run diagnostics into
   `MANIFEST.txt`, and `grainsmith verify` never needs them.
 - **`run.log`** — the INFO/DEBUG log (verbosity from `meta.verbose`); ASCII-safe
   for Windows cp1254 consoles. It is the one output whose content is wall-clock
-  by design, so `MANIFEST.txt` lists it *without* a digest.
+  by design, so `MANIFEST.txt` lists it *without* a digest (the only entry that may be: `grainsmith verify`
+  reports a digest-less line for any other file as a mismatch).
 - **`MANIFEST.txt`** — SHA-256 and byte size of every output file this run wrote,
   for integrity/FAIR. Its comment header repeats the run's provenance line and
   then the two full-length (64-hex) digests and the payload schema id:

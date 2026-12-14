@@ -146,7 +146,13 @@ explicit block.
   amplitude is hard-capped at `min_seed_distance / 4` (so a displaced point never
   crosses into a non-neighbouring cell), and the field gradient is bounded by
   `WARP_GRAD_MAX = 0.5` (`max‖∇u‖ < 0.5`). Requesting a larger `amplitude` than
-  the cap raises at construction.
+  the cap raises at construction. `max‖∇u‖` is the exact supremum of the Frobenius
+  norm of the Jacobian of the trilinear interpolant the tessellation evaluates
+  (forward edge differences at the cell vertices, where the maximum lies), not a
+  central-difference sample, which under-estimates it by a few per cent and cannot
+  see a voxel-to-voxel alternation. Where ‖u‖ saturates at the cap the gradient
+  scales with `A_clip / ℓ` (`A_clip = min_seed_distance / 4`) whatever the
+  `amplitude`: a shorter `correlation_length` is what trips the guard.
 - **Free surfaces.** On a non-periodic axis the wall-normal component of `u` is
   tapered to zero at the free walls over `D = max(ℓ, 2·max‖u‖)` (C¹ smoothstep), so
   a warped grain never leaves the box and the free surface is not moved; the
@@ -154,15 +160,26 @@ explicit block.
   run is unchanged). G6 is evaluated on the tapered field, and the taper length
   is recorded in `diagnostics/warp_field_stats.dat` (`wall_taper_length`, verbose
   ≥ 3, only when a free axis exists).
+- **`margin` is a proxy.** The signed boundary distance of a warped grain is the margin of the base cell
+  evaluated at the warped point `x + u(x)`: monotone and exact up to the local metric distortion
+  (`‖∇u‖ < 0.5`), with the right sign everywhere, but not a certified Euclidean distance to the warped
+  boundary and not proven 1-Lipschitz in the unwarped coordinate. The warp therefore offers no certified
+  shell bound to the overlap search (the search covers every atom), and `gb_margin` and the doping
+  shell read the proxy. The boundary with the grain's own periodic image is the one of the base margin.
 
 ```yaml
 # examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
-box: {lengths: [80.0, 80.0, 80.0]}
-grains: {number: 12}
+box: {lengths: [480.0, 480.0, 480.0]}
+grains: {number: 8}
 boundaries:
   geometry: curved
-  curved: {method: warp, amplitude: 4.0, correlation_length: 15.0}
+  curved: {method: warp, amplitude: 25.0, correlation_length: 130.0}
 ```
+
+For this box and grain count the cap is `min_seed_distance / 4 = 37.2 Å` and `ℓ = 130 Å` gives
+`max‖∇u‖ = 0.473`; `ℓ = 120 Å` gives 0.508 and aborts at G6. The G6 value depends on the box, the grain
+count, the seed and `ℓ`, so the table defaults above (`amplitude: 4.0`, `correlation_length: 15.0`) are not
+admissible in every box: in an 80 Å box with 12 grains six of seven seeds tried exceed the limit.
 
 ## 4. Self-affine spectrum — why `warp` cannot use it (the rough-boundary backend lives in §4b)
 
@@ -203,13 +220,25 @@ lives entirely in §4b, since `perturbed_distance` is its only consumer.
 ## 4b. Perturbed-distance — genuinely self-affine grain boundaries
 
 **What it does.** `method: perturbed_distance` replaces the flat-Voronoi
-membership test itself with a perturbed-distance argmin, using an
-**independent per-grain scalar field** `η_i` rather than a single shared
-displacement field:
+membership test itself with a perturbed-distance argmin, using a scalar field
+`η_i` per grain (grains that cannot touch share one, see below) rather than a
+single shared displacement field:
 
 $$
 \mathrm{grain\_of}(x) = \operatorname*{argmin}_i \left[ d_{\mathrm{pbc}}(x, s_i) - \mathrm{amplitude} \cdot \eta_i(x) \right]
 $$
+
+**Fields and the conflict graph.** One field is synthesized per colour of a greedy colouring of a
+conflict graph over the grains, and every grain of one colour shares that field. Two grains that can touch
+must never share one: the shared term would cancel in the argmin difference and their boundary would
+degenerate to the flat bisector. The conflict graph is therefore a superset of every pair that can touch,
+for any amplitude up to the seed-containment ceiling: the flat face-sharing pairs, the circumradius-overlap
+pairs (`D_ij ≤ r_i + r_j + 4·a_max·ETA_CLIP`), and the pairs that can touch inside the flat cell of a
+third grain `k` larger than their own (`D_ik, D_jk ≤ 2 r_k + 2·a_max·ETA_CLIP` and
+`D_ij ≤ 2 r_k + 4·a_max·ETA_CLIP`). The colouring of the first two sets is kept, and only the grains that
+the third set puts in conflict are recoloured (a deterministic repair, no random numbers), so a
+configuration whose first two sets are already complete (the shipped examples) is unchanged; a larger
+grain count can need a few more colours, hence more fields.
 
 Each `η_i` is drawn from the same `synthesize_grf` machinery `warp` uses for
 its displacement field (`tessellation/warp.py`, shared verbatim) with either
@@ -457,6 +486,20 @@ sampled). See the [configuration reference](config_reference.md) for the full
 over-counts boundary voxels by a `√3` geometric factor; the analysis accounts for
 this. The `analysis.voxel_grid` resolution is capped at
 `VOXEL_GRID_MAX = 384³`.
+
+- **Distance margin.** The margin of an imported grain is a signed Euclidean distance transform between voxel
+  centres, so boundary positions are quantised to the grid: the bias is of the order of the voxel edge `h`
+  (at most about `h`; half a voxel for an axis-aligned boundary). It serves the overlap policies, the doping
+  classification and `gb_margin`; it is not a sub-voxel distance, and it is not differentiable into a
+  curvature: `analysis.gb_curvature` is refused for an imported field (Rule 25, and the analysis API refuses
+  too).
+- **Atoms on a window edge.** Ownership is the label match inside a per-axis window around the centroid of
+  the grain. Atoms exactly on a periodic window edge or on a free wall of the imported grid are owned once,
+  with the band `SINGLE_WINDOW_TOL` of the box edge (on a free axis both wall planes are kept). Atoms exactly
+  on a label boundary between two grains of a fully commensurate lattice may still be lost or doubled: which
+  grain wins a voxel tie is decided by the grid, not by the lattice.
+- **Digest.** The SHA-256 of the label file is resolved into the configuration and re-checked after the file
+  is read (G1).
 
 ```yaml
 # examples/voxel_import/fe_voxel_import.yaml — import a label field

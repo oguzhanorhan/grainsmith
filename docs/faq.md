@@ -25,7 +25,11 @@ set" means the manual trio is incomplete (no `cif` present either). See
 error — only a logged WARNing; spglib's detection is always authoritative.
 Partial or mixed site occupancy in a CIF raises a clear ConfigError (use the
 manual `wyckoff_sites` path with an explicit `{element: {...}, ...}` dict
-instead).
+instead). A CIF that lists a *primitive* cell of a centred lattice (a Materials
+Project fcc / bcc export, a 60° rhombohedral cell of a cubic crystal) is also a
+ConfigError: grainsmith needs the conventional standard cell, and `symprec` cannot
+repair it — convert it as the message says (pymatgen
+`get_conventional_standard_structure()`, `spglib.standardize_cell(..., to_primitive=False)`).
 
 **G2 round-trip failed (wrong space group).** The expanded motif did not
 reproduce the requested ITA number. Causes: wrong Wyckoff `coords`, a *free*
@@ -36,7 +40,9 @@ the orbit.
 
 **G6 warp bijectivity (clip/gradient).** The warp amplitude is too large for the
 length scale. Reduce `boundaries.curved.amplitude` (hard cap:
-≤ `min_seed_distance`/4), or increase `correlation_length`. `warp` only ever
+≤ `min_seed_distance`/4), or increase `correlation_length` (once ‖u‖ saturates at the cap the
+gradient scales with cap/ℓ whatever the amplitude, so a shorter ℓ is what trips it; G6 measures the
+exact supremum of the interpolated field's gradient). `warp` only ever
 accepts `spectrum: gaussian` — a `ConfigError` (`method 'warp' does not accept
 spectrum 'self_affine'`) means you want `boundaries.curved.method:
 perturbed_distance` instead, the only method the `self_affine`

@@ -112,7 +112,7 @@ subpackages** plus a set of loose top-level modules and the `ui/` web backend.
 | Config | `config/` (`schema`, `resolve`, `introspect`) | pydantic schema, YAML→resolved config, schema introspection |
 | Crystal | `crystal/` (`cell`, `cif`, `spacegroup`, `pointgroup`, `verify`) | lattice geometry, CIF import, Wyckoff expansion via spglib, space-group verification |
 | Orientation | `orientation/` (`quaternion`, `misorientation`, `odf`, `mdf`, `samplers`, `descriptors`) | orientation algebra, volume-weighted texture control, disorientation-angle shaping |
-| Tessellation | `tessellation/` (`flat`, `power`, `sdot`, `warp`, `weighted`, `voxel`, `voxel_import`, `perturbed`, `single`, `base`) | all grain-partition backends |
+| Tessellation | `tessellation/` (`flat`, `power`, `sdot`, `warp`, `weighted`, `voxel`, `voxel_import`, `perturbed`, `single`, `base`; shared helpers `_local_owns`, `_own_image`, `_shell_knn`; the coherent-twin engine in `twins/`) | all grain-partition backends |
 | Atoms | `atoms/` (`fill`, `overlap`, `doping`) | per-grain lattice fill, PBC-aware overlap removal, dopant insertion |
 | Analysis | `analysis/` (`grains`, `boundaries`, `statistics`, `curvature`) | grain/boundary reports, publication statistics, GB curvature |
 | I/O | `io/` (`lammps`, `xyz`, `reports`, `texture`, `methods`, `gnuplot`, `mesh`, `publication`, `common`) | every output writer + LAMMPS parse-back |
@@ -156,10 +156,10 @@ foundation. A test compares this table with a fresh AST extraction.
 | **foundation** | - | - | - | 2 | - | - | 1 | 1 | 1 |
 | **crystal** | 7 | - | - | - | - | - | - | - | - |
 | **orientation** | 11 | 1 | - | - | - | - | - | - | - |
-| **tessellation** | 29 | - | 5 | - | - | - | - | - | - |
+| **tessellation** | 30 | - | 5 | - | - | - | - | - | - |
 | **atoms** | 8 | 1 | 2 | 2 | - | - | - | 1 | - |
 | **analysis** | 5 | 1 | 4 | 12 | - | - | - | - | - |
-| **io** | 9 | - | 1 | 8 | 5 | 4 | - | - | 1 |
+| **io** | 9 | - | 1 | 8 | 5 | 5 | - | - | 1 |
 | **config** | 6 | 2 | 2 | 4 | 1 | - | 1 | - | - |
 | **orchestration** | 15 | 4 | 5 | 13 | 5 | 4 | 5 | 3 | - |
 <!-- module-dependencies:end -->

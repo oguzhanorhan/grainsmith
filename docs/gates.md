@@ -3,9 +3,13 @@
 QA gates are the **user interface of the physics constraints**: every gate is a
 construction-time check that either *raises* (hard) or *records a WARN row*
 (warn) in `summary.csv`. A hard gate aborts the run with an actionable message;
-a warn gate completes the run but flags a quality concern. The CLI prints
-`OK: N/N QA gates passed` or `WARN: k/N ... (failed: …)` at the end of
-`generate`.
+a warn gate completes the run but flags a quality concern. At the end of
+`generate` the CLI prints one summary line: `OK: … N/N QA gates passed` when every
+gate passed, `WARN: … k/N QA gates passed [WARN gates: G…]` when a gate recorded a
+failure. A warn-only gate that warned (it returns `passed` with a message that
+starts with `WARN`) does not change the status word: it is listed as
+`[warnings: G…]` after the gate count, so a warning is never hidden behind
+`N/N QA gates passed`.
 
 Each gate's threshold lives in `constants.py` (no bare numeric thresholds
 elsewhere — a project mandate) or in the schema; this page names the constant so
@@ -18,7 +22,7 @@ shipped defaults; thresholds set per-run via the config are noted.
 |---|---|---|---|
 | G1 | config schema + 30 cross-field rules (+ 5 twins rules 31–35 with a `twins:` block, + 5 commensurate-mode rules 36–40) | hard | pydantic `extra='forbid'` + `config/resolve.py` |
 | G2 | spglib symmetry round-trip of the expanded crystal | hard | ITA number must round-trip (`symprec`) |
-| G3 | tessellation volume sum = box volume | hard | flat: `VOL_REL_TOL = 1e-6`; voxel: 1 surface voxel layer |
+| G3 | tessellation volume sum = box volume | hard | `VOL_REL_TOL = 1e-6` × box volume (flat and voxel) |
 | G4 | per-cell Euler characteristic V−E+F = 2 | hard | exact (combinatorial) |
 | G5 | grain connectivity + no empty cells | hard (warn for imports; repair-and-report for `perturbed_distance`) | `voxel_import.strict_connectivity`; `perturbed_distance` → see G19 |
 | G6 | warp bijectivity guards (clip + gradient) | hard (n/a for `perturbed_distance`) | `WARP_GRAD_MAX = 0.5`, `amplitude ≤ min_seed_distance/4` |
@@ -57,14 +61,14 @@ first-peak position, replaces it in the cutoff expression: see G33 and `docs/phy
 
 **Non-finite measurements.** A warn gate whose measurement is NaN or infinite (a diagnostic that
 could not be evaluated) prints `WARN … non-finite measurement (NaN/inf): the diagnostic could not
-be evaluated` — never `ok` (G9, G12, G13, G15, G19, G21, G24, G35). A hard gate with a non-finite
+be evaluated` — never `ok` (G9, G12, G13, G15, G16, G19, G21, G24, G32, G35). A hard gate with a non-finite
 term fails (G27, G34).
 
 ## G1 — Configuration schema + cross-field rules (hard)
 
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
-a misspelt key is an error, not a silent no-op. Beyond single-field validation,
+a misspelt key is an error, not a silent no-op, and no numeric field accepts NaN or ±inf. Beyond single-field validation,
 `config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
 cubic point group*; SDOT feasibility — smallest target volume above the
@@ -85,12 +89,13 @@ message); *30g* the `crystal.amorphous` options (`d_ref`, `random_rotation`) nee
 (its SHA-256 and every existing output stay unchanged). A config with a `twins:` block is
 additionally checked by Rules 31–35
 (Rules 36–40 below): 31 FCC monatomic centrosymmetric crystals only (Fm-3m, one 4a
-site) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
+site written as (0, 0, 0), one element: a mixed `occupancy` is refused) and no multiphase; 32 orthogonal, fully periodic box, ≥ 2 grains, not
 `voxel_import`, curved envelopes need scikit-image and exclude the wedge rule; 33 no
-`mdf_target`, no doping; 34 a lamella must fit inside the mean grain (error) and the
-median thickness should (warning); 35 `f9_target` needs `p_multi > 0` and
+`mdf_target`, no doping; 34 one twin operation must fit inside the mean grain (error: two
+pieces of ≥ `m_min` layers for a `bsp` cut; for a lamella the matrix | twin slab | matrix stack, with a
+twin slab of ≥ max(`s_min`, `m_min`) layers) and the median thickness should (warning); 35 `f9_target` needs `p_multi > 0` and
 `max_generation ≥ 2`, `f3 + f9 ≤ 1`, and a warning if `f3_target` exceeds the estimated
-capacity.
+capacity (the thinnest twin piece in that estimate is max(`s_min`, `m_min`) layers for a lamella, `m_min` for a `bsp` cut).
 The curved-boundary rules act on the RESOLVED block: with `geometry: curved` and no `curved:`
 block the defaults (`warp`, amplitude 4 Å, ℓ 15 Å) are filled in at G1 and checked by Rules 7–9
 (amplitude ≤ `min_seed_distance/4` for `warp`, `weight_sigma ≤ min_seed_distance/6` — Rule 9, also for a
@@ -106,7 +111,7 @@ diagram replaces the base, so `summary.csv` reports `tessellation,base,power`).
 the derived value, so `resolved_config.yaml` re-loads; 37b every box length ≥ 3 d_nn); **38** film stacking
 (38a every separation integer ≥ max(`s_min`, `m_min`), 38b the mod-3 rule Σ_odd − Σ_even ≡ 0); **39** bicrystal (39a plane /
 Σ / tilt axis, 39b lateral multiples, 39c grain widths and translation); **40** periodic twin families (40a
-period divides the image period, thickness a multiple of 3, both slabs ≥ max(`s_min`, `m_min`), offset range; 40b `families` and
+period divides the image period, thickness a multiple of 3, both slabs ≥ max(`s_min`, `m_min`) = lo, so the period is ≥ 3⌈lo/3⌉ + lo (the twin slab is a multiple of 3); offset range; 40b `families` and
 `random_families` are exclusive and do not apply to films).
 Three further checks live in the body of existing rules (no new rule number): **Rule 3** — an
 `orientation.scheme` of `fixed`, `fiber` or `from_list` needs its parameter block (without it the run
@@ -118,7 +123,10 @@ cell) to rtol 1e-9 / atol 1e-9 Å, the tolerance that absorbs last-bit libm diff
 `boundaries.voxel_import` label field) is computed once (streamed in 1 MiB blocks) and written to the
 `sha256` field of its block, so it lands in `resolved_config.yaml`, in `config_sha256` and in
 `provenance_sha256`; a `sha256` that is already present (re-loading a resolved config, or locking an
-input) must equal the file on disk, otherwise G1 names the field, the path and both digests.
+input) must equal the file on disk, otherwise G1 names the field, the path and both digests. The digest is
+also checked when the file is read: a CIF is parsed from the very bytes that were hashed, and the
+`voxel_import` label field is re-hashed after it is read, so a file that changed after resolution is an
+error naming both digests, not a run that no longer matches its `provenance_sha256`.
 **Trips when.** Unknown key, wrong type, out-of-range value, or a violated
 cross-field rule. **What to do.** Read the message — it names the field/rule and
 the offending value. Cross-reference `docs/config_reference.md` for the field's
@@ -157,14 +165,32 @@ right at config-resolution time. Note that the `requested_sg` shown in
 set to the spglib-DETECTED group (a mismatch between the CIF header and
 spglib's detection only WARNs; it is not a G2 failure).
 
+**The CIF must describe the conventional standard cell.** The crystal is built from spglib's
+conventional standard cell, and orientations (Euler angles, `fixed`, imported textures,
+misorientations) refer to the crystal frame of that cell. A CIF that lists a *primitive* cell of a
+centred lattice (a Materials Project fcc / bcc export, the 60° / 109.47° rhombohedral setting of a cubic
+crystal, an I- or C-centred primitive cell, a one-atom P1 file) holds 1/k of the conventional atom
+count (k = 2 for A/B/C/I, 3 for R, 4 for F) and is rejected at configuration resolution with a
+`ConfigError` that gives the atom counts, the volumes and the conversion (pymatgen
+`SpacegroupAnalyzer(structure).get_conventional_standard_structure()`, or
+`spglib.standardize_cell(cell, to_primitive=False)`). It is not re-standardised on the fly, because the
+transformation to the conventional cell can include a rigid rotation of the frame, and no `symprec`
+repairs it. A CIF in primitive rhombohedral axes of an R-centred group (146, 148, 155, 160, 161, 166,
+167) keeps its own message (re-export in hexagonal axes).
+
 ## G3 — Volume sum (hard)
 
 **Checks.** Σ grain volumes must equal the box volume. Flat geometry enforces
 this at construction to `VOL_REL_TOL = 1e-6` (the Qhull pruning certificate);
-curved/voxel geometry compares the voxelized grain-volume sum to the box within
-one surface voxel layer (`gate_g3_voxel`).
-**Trips when.** A tessellation bug or (voxel) too coarse a grid near the box
-surface. **What to do.** For voxel geometry, raise `analysis.voxel_grid`.
+curved/voxel geometry compares the voxelized grain-volume sum to the box volume
+to the same `VOL_REL_TOL × V_box` (`gate_g3_voxel`). Every voxel of the analysis
+grid carries exactly one grain label and has the volume `prod(L / shape)`, so the
+sum equals the box volume to rounding; the grid resolution does not enter the
+tolerance.
+**Trips when.** A tessellation bug, or a label field that lost voxels (a label
+outside `0 … n−1`, a truncated field): a missing voxel layer is a defect however
+thin. **What to do.** Report it with the configuration; a coarser
+`analysis.voxel_grid` is not the cause.
 
 ## G4 — Euler characteristic (hard)
 
@@ -196,13 +222,26 @@ G19 is the actual severity signal to watch.
 
 ## G6 — Warp bijectivity (hard; n/a for `perturbed_distance`)
 
-**Checks.** The domain warp must not fold space: the displacement gradient norm
-stays below `WARP_GRAD_MAX = 0.5` and the per-grain clip `A_clip` keeps cells
-disjoint; the admissible amplitude is tied to `min_seed_distance/4`. Enforced
-at construction (`warp.py`).
-**Trips when.** `amplitude` too large for `correlation_length`.
-**What to do.** Reduce `boundaries.curved.amplitude`, or increase
-`correlation_length`.
+**Checks.** The domain warp must not fold space: max‖∇u‖, the Frobenius norm of
+the displacement Jacobian, stays below `WARP_GRAD_MAX = 0.5` and the per-grain clip
+`A_clip` keeps cells disjoint; the admissible amplitude is tied to
+`min_seed_distance/4`. Enforced at construction (`warp.py`). The gradient is
+measured on the field the tessellation evaluates, the trilinear interpolant of the
+grid, and the value is its exact supremum: inside a cell every Jacobian entry is
+multi-affine in the cell fractions and ‖∇u‖ is convex in each, so the maximum sits
+at a cell vertex, where the three columns are the forward differences of the grid
+along the three edges that meet there. A central difference averages two such edges
+(it under-estimates by cos(kh/2) for a plane wave) and cannot see a pattern that
+alternates from voxel to voxel. On a non-periodic axis the wall-normal component is
+tapered to zero at the free walls and the reported value is a certified upper bound
+for the tapered field (it can exceed the exact supremum where the peaks of `u` and
+of the taper slope do not coincide).
+**Trips when.** `amplitude` too large for `correlation_length`. Where ‖u‖
+saturates at the clip `A_clip = min_seed_distance/4` the gradient scales as
+`A_clip/ℓ` whatever the `amplitude`, so a shorter `correlation_length` is what trips
+the gate (`examples/grain_geometry/fcc_cu_curved_warp.yaml`: ℓ = 130 Å gives
+max‖∇u‖ = 0.473, ℓ = 120 Å gives 0.508 and aborts). **What to do.** Reduce
+`boundaries.curved.amplitude`, or increase `correlation_length`.
 
 **Gaussian spectrum only.** `warp` accepts `spectrum: gaussian` exclusively —
 `spectrum: self_affine` is a hard `ConfigError` for this method (`resolve.py`
@@ -231,7 +270,9 @@ the design note referenced in `docs/physics.md` §5b.
 pair is closer than the overlap `cutoff` (default `0.85*d_nn`); `measured` =
 number of violating pairs. **Trips when.** Overlap removal disabled/too small a
 cutoff, or a fill bug. **What to do.** Enable `boundaries.overlap_removal` or
-raise its `cutoff`.
+raise its `cutoff`. The gate fails closed: a cutoff that is not finite or not
+positive (no pair is "closer than" zero) cannot be evaluated, so the gate fails with
+`refused` and never reads `ok`.
 
 ## G8 — Atom count (warn > 2 %, fail > 5 %)
 
@@ -252,7 +293,9 @@ estimate subtracts that weight and not 1 (otherwise the comparison would mix a w
 unweighted deletion count). Only when D differs from N_deleted does the message end with
 `N_est = rho*V less <D> wall-weighted deletions of <N_deleted> deleted atoms`; every fully periodic
 run and every random-orientation run (no atom exactly on a wall) keeps the plain message, `measured`
-and `passed` bit for bit. **Trips when.** Unexpectedly large GB deletions, a density/occupancy mismatch, or a fill bug. **What to do.**
+and `passed` bit for bit. When a merge moves free-wall atoms to a point off the wall the weighted
+count rises, D is negative, and the message says `N_est = rho*V plus <−D> wall-weighted gain from
+<N_deleted> deleted atoms merged off the free walls`. **Trips when.** Unexpectedly large GB deletions, a density/occupancy mismatch, or a fill bug. **What to do.**
 Inspect the overlap deletion count in `summary.csv`; check occupancy and lattice parameters.
 
 ## G9 — Composition drift (warn)
@@ -265,9 +308,19 @@ alloys anyway) and prefer `delete_shallower`; report the drift in the paper.
 
 ## G10 — LAMMPS round-trip (hard)
 
-**Checks.** The written LAMMPS data file is re-parsed and must reproduce the atom
-count and in-box coordinates. **Trips when.** A writer/precision bug.
-**What to do.** File a bug — this gate guards output integrity.
+**Checks.** The written LAMMPS data file is re-parsed and must reproduce the system
+it was written from. `output.lammps.g10_readback: full` re-parses every atom row;
+`sampled` (default) reads the header and the first and last
+`g10_readback_sample` rows; `off` skips the read-back. The re-read must give: the atom
+and type counts; the box bounds (and the `xy xz yz` tilt of a restricted-triclinic
+box); the **Masses** section equal to the masses the writer derives from
+`output.lammps.masses` (or the element table); contiguous atom ids and, for
+`atom_style: molecular`, the molecule ids; for every row the type id of its species;
+and **finite coordinates inside the box** (the orthogonal bounds to 1e-6 Å, or the
+`[0, 1)` fractional cell of a triclinic box), so a NaN or an atom outside the box
+never reads as inside. A header line that is neither a comment nor a count, bounds or
+tilt line is also a failure: LAMMPS cannot read it. **Trips when.** A writer/precision
+bug. **What to do.** File a bug — this gate guards output integrity.
 
 ## G11 — Grain-volume targeting (hard)
 
@@ -294,7 +347,8 @@ VOLUME-weighted ODF is not — see `docs/physics.md` §4).
 ## G13 — Self-affine Hurst (warn; `perturbed_distance` only)
 
 **Checks.** The Hurst exponent back-estimated from the generated per-color η
-field(s) (radial PSD log-log fit) must be within `HURST_G13_TOL = 0.15` of the
+field(s) (radial PSD log-log fit over geometric shells of `[2π/l_max, 2π/l_min]`,
+the last shell closed at the upper band edge) must be within `HURST_G13_TOL = 0.15` of the
 target `hurst`. **Trips when.** The scale-free band is too narrow (a constant
 finite-band/finite-size bias of ~0.1 is expected, measured — which is why
 this gate is warn). **What to do.** Widen the band (`l_min`↓, `l_max`↑ within
@@ -338,7 +392,9 @@ level-set samples dropped as degenerate (gradient magnitude `|∇φ| < 0.1`,
 `CURV_GRAD_MIN`) during central-difference curvature evaluation must be
 ≤ `CURV_G16_DROP_TOL = 0.05` (5 %). Flat geometries and single-crystal /
 no-boundary runs compute no curvature samples and report `0/0` (trivially
-ok). **Trips when.** The analysis-grid voxel spacing is too coarse relative
+ok). Counts that cannot come from a measurement (a negative count, or more dropped
+than evaluated) are not turned into a fraction: the gate reports a non-finite
+measurement (`WARN … could not be evaluated`), never `ok`. **Trips when.** The analysis-grid voxel spacing is too coarse relative
 to the boundary curvature, or samples fall near a triple junction/void where
 the level set is ill-conditioned. **What to do.** Raise `analysis.voxel_grid`
 for a finer level-set sampling.
@@ -353,7 +409,9 @@ compared to the target `enrichment`; WARN when off by more than 15 % relative,
 or when it cannot be measured (`E=n/a`, e.g. an empty shell or bulk
 population). A target of 0 (the schema requires `enrichment > 0`; only a direct call of the
 gate can pass 0) has no relative deviation: the gate WARNs and the message says
-`relative deviation undefined: target enrichment is 0`. **Trips when.** The Bernoulli placement noise pushes a small
+`relative deviation undefined: target enrichment is 0`; a negative target is the same
+case (`… is negative`), so a deviation that would divide by a non-positive target never
+reads `ok`. **Trips when.** The Bernoulli placement noise pushes a small
 dopant count off target, or the shell/bulk split is too small to measure E
 reliably. **What to do.** Increase `grains.number` (more candidate sites) or
 accept the statistical noise — G17 is diagnostic only, mirroring G9's honesty
@@ -977,6 +1035,13 @@ an OLDER plane normal can be smaller after an oblique cut (a wedge tip): it is r
 wedge rule `twins.wedge_rule` limits it. **Trips when** a lamella has s < `s_min` or a piece
 violates `m_min` at creation. **What to do.** Internal error; report with the seed.
 
+**Separation search.** The build-time check and the final measurement see the same violations. The
+partner of a plane is searched over every box translation under which a partner can overlap its
+face, a range derived from the extent of the faces (not a fixed number of images), so the result does not
+depend on the frame of the spanning tree in which the pieces of a crystal domain sit; among coplanar
+faces that differ in the mirror parity the thinnest overlapping pair counts (the parity moves the
+separation by one layer).
+
 **Commensurate mode.** `s ≥ s_min` is evaluated on the FINAL geometry from the true mirror-layer
 separations read from the contacts (a stack that closes periodically only on the other mirror-layer parity at
 the boundary would show a separation shifted by one layer and is refused as specified). `m_min` at creation is
@@ -1023,7 +1088,8 @@ boundary of misfit ε0 = s − (nearest lattice vector), |ε0| ≤ a/2. This exi
 model too (twinning can only inherit it). Levels: **OK** (no self-touching TRD), **INFO**
 (own-image area share ≤ 2e-3 = the f3 stop tolerance), **WARN** (> 2e-3), **SEVERE** (WARN and the
 self-touching TRDs hold ≥ 50 % of the volume). A self-join face deletes ≈ 0.089 atoms/Å²
-(same as a random HAGB). `summary.csv` carries `selfjoin_*` (counts, volume/area share,
+(same as a random HAGB). A diagnostic that is not finite (area or volume share, area-weighted ε0) is
+reported as `WARN … non-finite measurement`, never as level OK. `summary.csv` carries `selfjoin_*` (counts, volume/area share,
 area-weighted ε0 and its normal/in-plane parts, predicted deleted-atom fraction).
 **What to do.** Use more or smaller grains (the effect falls as 0.36 / 0.14 / 0.012 / 0.0001 of
 the boundary area for N = 2 / 4 / 10 / 30 TRDs).
@@ -1069,7 +1135,9 @@ glass does not have (A3: S(G) larger by a factor equal to the number of cell cop
 **Trips when.** Any amorphous grain is as large as the glass cell's shortest lattice vector;
 the message names the worst grain, its diameter, and the cell size that would pass.
 **What to do.** Provide a larger glass cell (grains must be smaller than the cell), or use more,
-smaller grains. The gate runs before any atom is generated.
+smaller grains. The gate runs before any atom is generated. A threshold that is not finite and
+positive (infinity would pass every grain, zero divides by zero) cannot be evaluated: the gate fails
+with `refused`.
 
 ## G35 — g(r) of the output amorphous grains vs the input glass (warn-only)
 

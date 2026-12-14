@@ -56,8 +56,11 @@ grainsmith generate examples/basics/b2_nial_flat.yaml    # full run → ./out_*/
 grainsmith verify ./out_b2_flat                          # re-check the outputs' digests
 ```
 
-`generate` prints `OK: N/N QA gates passed` (or `WARN: …` with the failed warn
-gates). Then read `summary.csv` first, then `grains.csv` / `boundaries.csv`, and
+`generate` prints one summary line, `OK: … N/N QA gates passed`; the status word is
+`WARN` and the line ends the gate count with `[WARN gates: G…]` only when a gate recorded a
+failure. A warn-only gate that warned does not change the status word: it is listed as
+`[warnings: G…]` after the gate count (`OK: … 12/12 QA gates passed [warnings: G9]`), so a warning is
+never hidden behind the count. Then read `summary.csv` first, then `grains.csv` / `boundaries.csv`, and
 visualize with `gnuplot view.plt` → `view.png` or by loading `polycrystal.data`
 in OVITO (colour by molecule-id = grain).
 
@@ -110,6 +113,15 @@ unaffected by which input form was used. `crystal.cif` requires the optional
 `ase` extra (`pip install ".[cif]"`); only full site occupancy is supported
 (partial/mixed occupancy needs the manual `wyckoff_sites` path with an
 explicit occupancy dict).
+
+The CIF must describe the **conventional standard cell**. The crystal is built from spglib's conventional
+cell and orientations refer to its frame, so a CIF that lists a *primitive* cell of a centred lattice (a
+Materials Project fcc / bcc export, the 60° / 109.47° rhombohedral setting of a cubic crystal, an I- or
+C-centred primitive cell, a one-atom P1 file) is rejected at G1 with the conversion recipe (pymatgen
+`SpacegroupAnalyzer(structure).get_conventional_standard_structure()`, or
+`spglib.standardize_cell(cell, to_primitive=False)`); it is not re-standardised for you, since that can
+rotate the crystal frame, and no `symprec` repairs it. A primitive rhombohedral cell of an R-centred group
+keeps its own message (re-export in hexagonal axes).
 
 Traceability: the detected space-group number + Hermann–Mauguin symbol, the
 `symprec` used, and the per-site Wyckoff letters are written to
@@ -295,8 +307,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
 ## The four subcommands
 
 - **`grainsmith info --sg <N> [--setting S] [--site "x,y,z"]`** — inspect a space
-  group: point group, and (with `--site`) the Wyckoff orbit of a position. No
-  config needed.
+  group: point group, and (with `--site`) the Wyckoff orbit of a position (three finite
+  numbers; `nan` and `inf` are refused). No config needed.
 - **`grainsmith validate <config.yaml>`** — run only the cheap gates G1 (schema +
   cross-field rules) and G2 (crystal symmetry round-trip). Use it to check a
   config before a long run.
@@ -307,8 +319,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
   sets the thread count for the overlap-removal neighbour search and gate G7's
   fresh query; outputs are bit-identical for every `--jobs` value (see
   *Determinism*).
-  `--max-rss` sets a soft WARN ceiling (GB) for the best-effort total-RSS
-  monitor (needs the optional `psutil` extra); it only logs a warning and never
+  `--max-rss` sets a soft WARN ceiling (GB, a positive finite number) for the best-effort
+  total-RSS monitor (needs the optional `psutil` extra); it only logs a warning and never
   changes the output (see *Performance notes*).
 - **`grainsmith verify <outdir> [--strict] [--expect-version X.Y.Z] [--quiet]`**
   — check an output directory against its own `MANIFEST.txt`: recompute every
@@ -412,7 +424,8 @@ reproduced later.
 `SOURCE_DATE_EPOCH` is the standard [reproducible-builds][rb] environment
 variable: an integer count of seconds since the Unix epoch, interpreted as UTC.
 When it is set, grainsmith stamps that instant into every provenance header
-instead of the wall clock. An unparseable value is an error, not a silent
+instead of the wall clock. An unparseable value, a negative one, or one beyond 253402300799
+(9999-12-31T23:59:59Z, the last second a timestamp can be formatted for) is an error, not a silent
 fallback.
 
 It does **not** freeze the two row families in `summary.csv` that are a
@@ -494,6 +507,10 @@ checks that the version agrees across `MANIFEST.txt`, `resolved_config.yaml`,
 `summary.csv` and `microstructure.json`. It exits **0** when everything checks
 out, **1** on any mismatch, and **2** when the directory cannot be verified at
 all (no `MANIFEST.txt`, or an unreadable one).
+
+`run.log` is the only file `MANIFEST.txt` may list without a digest (its log handler is still open
+when the manifest is written); a digest-less line for any other file is a mismatch, because it would let
+that file be edited unnoticed.
 
 Files left over in a reused output directory are reported as a warning, not a
 failure, because `MANIFEST.txt` deliberately lists only the files *this* run

@@ -116,6 +116,11 @@ by tiling each grain's compact home cell, with no wrap-and-dedupe.
 Two grains are adjacent (a row of `boundaries.csv`, counted in `n_neighbors`) only if their cells
 share a face of positive area — read from the home cells themselves, so the truncated outer shell of the
 replica set adds no pair; a box wall and a grain's own periodic image are not pairs.
+The `owns()` tie rule is exact also where more than four cells meet in one point or along one edge
+(cospherical seeds: cubic, body- and face-centred arrangements, any regular lattice of seeds): two cells that
+share only a vertex or an edge are both within the tie band of that point, so the set of competitors of a
+cell holds every replica tied with its own at one of its vertices and not only its face neighbours, and
+the point is claimed by exactly one cell.
 
 **Power / Laguerre diagram + SDOT.** To prescribe grain *volumes*, grainsmith fits
 power-diagram weights by **semi-discrete optimal transport**: damped Newton on
@@ -404,7 +409,9 @@ direct numerical check makes this concrete: box-counting 2D sections of an
 ACTUAL `WarpTessellation` object (its own trilinear field interpolation
 and clip logic — not a hand-rolled stand-in) built while `WarpTessellation`
 still accepted `spectrum: self_affine`, on a 460 Å / 10-grain box, run at
-TWO amplitudes (both measured directly from the real class):
+TWO amplitudes (both measured directly from the real class, with the
+central-difference estimate of max‖∇u‖ that G6 used at the time; G6 now takes the exact supremum of the
+interpolated field, a few per cent higher):
 at `amplitude = 0.4 Å`, `l_min/l_max = 12/30 Å` (max‖∇u‖ up
 to 0.469, under the G6 guard's 0.5 limit) — sub-pixel at this check's
 200×200 section sampling (2.3 Å/px) — `D_b ≈ 1.017`–`1.018` at H = 0.5,
@@ -442,10 +449,18 @@ $$
 \mathrm{grain\_of}(x) = \operatorname*{argmin}_i \left[ d_{\mathrm{pbc}}(x, s_i) - A \cdot \eta_i(x) \right]
 $$
 
-where each grain draws an **independent** scalar field `η_i` from the same
+where each grain carries a scalar field `η_i` from the same
 `synthesize_grf` machinery Section 5 uses (`spectrum`/`hurst`/`l_min`/`l_max`
 are the identical schema keys, reused verbatim — only the field is now
-scalar-per-grain rather than a shared 3-component displacement). The zero
+scalar per grain rather than a shared 3-component displacement). The fields are
+independent realisations, one per colour of a colouring of a conflict graph: grains
+that can never touch share one, while two grains that can touch never do (a shared
+term would cancel in the argmin difference and flatten their boundary to the bisector).
+The conflict graph is a superset of every pair that can touch for any amplitude up
+to the seed-containment ceiling: besides the flat neighbours and the circumradius test it
+holds the pairs that can meet inside the flat cell of a third, larger grain `k`
+(`D_ik, D_jk ≤ 2 r_k + 2·a_max·ETA_CLIP` and `D_ij ≤ 2 r_k + 4·a_max·ETA_CLIP`, with `D` the
+minimum-image seed distance and `r` the bounding radius of the flat cell). The zero
 level set `d(x,s_i) − A η_i(x) = d(x,s_j) − A η_j(x)` is an implicit surface
 whose roughness is inherited directly from `η_i − η_j`, with no bijectivity
 constraint to preserve the flat bisector's topology — so its box-counting
@@ -679,8 +694,12 @@ relationships is planned future work.
   met through two periodic images counts twice; self-image and wall faces do not count) — exact on
   flat/power geometry. On voxel geometry the number of distinct neighbours stands in for F (an estimator,
   F from below). L_V on a flat tessellation counts every distinct edge of the periodic cell complex
-  (including two edges that join the same wrapped nodes on opposite sides of a small box); twin runs use
-  the physical triple-line length of the crystal domains.
+  where at least three grains meet; an edge is identified by the clusters of its wrapped end points
+  (vertices closer than the G4 vertex tolerance are one point, however a rounding grid would split them)
+  and its wrapped midpoint, so two edges that join the same wrapped nodes on opposite sides of a small box
+  are both counted and the copies of one edge count once. Twin runs use the physical length of the
+  junction lines that the twin builder reports: lines where at least three distinct pieces meet (three
+  crystal domains where perfect contacts join pieces), a line shared by four or more pieces counted once.
 - **Voxel volume of pieces thinner than a voxel.** The voxel volume of a grain is a count of voxel
   centres, so a piece thinner than one voxel (a thin twin lamella of a few {111} layers, a tiny twin
   piece; 18 Å voxels at a 360 Å box) can be assigned volume 0 in `grains.csv` although it owns atoms.
@@ -862,7 +881,9 @@ origin `c + 2(m₂−m₁) d111 n`); `bsp` mode with one.
    from a TRD/own-image face and the lattice offset is a lattice vector; its misfit equals the
    pre-existing self-join misfit ε0 of the untwinned periodic box, so no new defect type is
    created). `reject` refuses every identity contact and freezes TRDs that touch their own
-   periodic image.
+   periodic image. A **perfect** contact joins two pieces of one crystal and is no interface: it is
+   not a row of `boundaries.csv` and enters none of the boundary statistics (S_V, `gb_character`,
+   `csl`, the MDF); `twins_contacts.csv` still lists it.
 2. *Registry (3-D)* — every new strict-Σ3 contact with a {111} plane in both lattices must have
    the plane at a half-integer layer of both lattices **and** lattice b = mirror image of lattice a
    through the adjacent layer plane up to a FCC vector and a cubic symmetry. The 1-D layer test
@@ -887,7 +908,7 @@ strict-Σ3 fraction (strict also counts twin-related own-image faces that are no
 variant — the non-parallel crossing that makes Σ9 (and, one generation further, Σ27a/b);
 `twinned_fraction` φ selects the TRDs that may carry twins; `thickness` is a log-normal law with
 a hard floor at `m_min`. Σ27 is measured, not targeted. **Capacity** is limited by geometry:
-`f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min = m_min d111),
+`f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min the thinnest piece an operation makes: m_min d111 for a `bsp` cut, max(s_min, m_min) d111 for a lamella, whose twin slab it is),
 η = `twins.capacity_eta` (pre-check warning and report only). Default 0.515: least-squares fit to the
 capacity builds of the production code (polytope engine, flat + power, 10 TRDs, 120/180/360 Å,
 n = 23; CPC-revision validation campaign `hplus_sizelaw_eta_fits.csv`). η is not a universal
@@ -973,7 +994,7 @@ and verified by the contact audit, by atom-level common-neighbour analysis and b
 4. *Periodic twin families.* A single lamella is not invariant under the box translations (its plane has images
    n·t apart; a truncated slab would end on a box face as an incoherent facet). The exact periodic object is the
    family of all images: period P | P_n with `P_n = gcd_i |n·t_i| / d111` layers (the image period generated by the
-   periodic box vectors), lamella thickness h ≡ 0 (mod 3), `h ≥ s_min`, `P − h ≥ s_min`. All plane images fall on
+   periodic box vectors), lamella thickness h ≡ 0 (mod 3), `h ≥ max(s_min, m_min)`, `P − h ≥ max(s_min, m_min)` (so `P ≥ 3⌈lo/3⌉ + lo` with `lo = max(s_min, m_min)`). All plane images fall on
    atomic layers iff the projections n·t_i/d111 are integers; for generation-g planes of a cubic box this holds
    for every variant iff 3^(g−1) divides the number of cells (generation 2: n = 18, 27, …).
 5. *Bicrystal (symmetric tilt [001]).* Grain 2 is grain 1 rotated by 180° about the boundary normal (a mirror
