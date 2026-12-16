@@ -110,9 +110,14 @@ def test_o1_curved_without_block_is_checked_by_rule_7():
 
 
 def test_o1_curved_without_block_resolves_the_parameters_the_run_uses():
+    from grainsmith import constants
+
     cfg = resolve_config(_raw(boundaries={"geometry": "curved"}))
     assert cfg.boundaries.curved is not None
-    assert cfg.boundaries.curved == CurvedBoundaryConfig()
+    assert cfg.boundaries.curved == CurvedBoundaryConfig(
+        correlation_length=constants.WARP_DEFAULT_CORRELATION_LENGTH_A,
+    )
+    assert cfg.boundaries.curved.correlation_length == constants.WARP_DEFAULT_CORRELATION_LENGTH_A
     assert cfg.boundaries.curved.method == "warp"
     # and the pipeline's own fallback is the same object-equal block
     assert P._curved_cfg(cfg) == cfg.boundaries.curved

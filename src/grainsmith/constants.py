@@ -121,6 +121,24 @@ A Gaussian-smoothed displacement field with max gradient < 0.5 guarantees
 injectivity of x ↦ x + u(x) (by the Banach fixed-point argument on R³).
 """
 
+WARP_DEFAULT_CORRELATION_LENGTH_A: float = 80.0
+"""Default Gaussian correlation length ℓ (Å) resolved at G1 when
+``boundaries.geometry == 'curved'`` uses ``method: warp`` and
+``correlation_length`` is unset (including a bare ``geometry: curved`` block).
+
+With the 4.0 Å RMS default amplitude, the field is rescaled so that
+``max‖u‖ = min(A_clip = min_seed_distance/4, natural max ≈ 22–25 Å)`` and
+``max‖∇u‖ ≈ (1.1–1.8) · max‖u‖ / ℓ``.  Measured with 10 seeds per point across
+60–480 Å cubic periodic boxes (N = 6–64) and [160, 160, 60] / [360, 360, 80]
+film boxes with one free axis (N = 6–27), the fraction of points failing G6
+(``max‖∇u‖ < WARP_GRAD_MAX = 0.5``) was 89 % at ℓ = 15 Å, 41 % at ℓ = 40 Å,
+6.8 % at ℓ = 50 Å, and 0 % at ℓ = 60 and 80 Å; at ℓ = 80 Å the worst
+``max‖∇u‖`` over all those boxes and over 925, 1000, and 1500 Å boxes
+(N = 12–256) was 0.410.  Applied to ``method: warp`` only at resolution time so
+non-warp curved configs keep the schema field default of 15.0 Å and identical
+resolved hashes.
+"""
+
 # ---------------------------------------------------------------------------
 # GB character classification
 # ---------------------------------------------------------------------------

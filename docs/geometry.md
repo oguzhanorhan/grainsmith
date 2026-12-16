@@ -125,10 +125,12 @@ targets. Straight Voronoi faces become gently curved surfaces, mimicking the wav
 grain boundaries seen in real microstructures — without changing grain topology
 or adjacency.
 
-With `geometry: curved` and no `curved:` block the defaults of the table below
-are used (method `warp`, `amplitude: 4.0`, `correlation_length: 15.0`); they are
+With `geometry: curved` and no `curved:` block (or a `method: warp` block that
+leaves `correlation_length` unset) the defaults of the table below are used
+(method `warp`, `amplitude: 4.0`, `correlation_length: 80.0`); they are
 resolved into `resolved_config.yaml` at G1 and checked by Rules 7–9 like an
-explicit block.
+explicit block. (Non-warp curved methods without `correlation_length` keep the
+schema field default `15.0`.)
 
 **Parameters** (`boundaries.curved`, `method: warp`, `spectrum: gaussian`):
 
@@ -137,7 +139,7 @@ explicit block.
 | `method` | `warp` (domain-warped Voronoi via periodic GRF) | `warp` |
 | `base` | base tessellation to warp: `flat`, `power`, `additive_weights` (`weight_sigma ≤ min_seed_distance / 6`, Rule 9), `anisotropic`. With `grains.size_distribution` the base is the SDOT power diagram: use `flat` (implied) or `power`; `additive_weights` / `anisotropic` are refused (Rule 10) and `summary.csv` reports `power` | `flat` |
 | `amplitude` | warp-field RMS displacement per component, Å. **Hard cap:** `≤ min_seed_distance / 4` | `4.0` |
-| `correlation_length` | Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries | `15.0` |
+| `correlation_length` | Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries (resolved to `80.0` when omitted under `method: warp`; schema default `15.0` for other methods) | `80.0` |
 
 **Construction conditions.**
 
@@ -177,9 +179,14 @@ boundaries:
 ```
 
 For this box and grain count the cap is `min_seed_distance / 4 = 37.2 Å` and `ℓ = 130 Å` gives
-`max‖∇u‖ = 0.473`; `ℓ = 120 Å` gives 0.508 and aborts at G6. The G6 value depends on the box, the grain
-count, the seed and `ℓ`, so the table defaults above (`amplitude: 4.0`, `correlation_length: 15.0`) are not
-admissible in every box: in an 80 Å box with 12 grains six of seven seeds tried exceed the limit.
+`max‖∇u‖ = 0.473`; `ℓ = 120 Å` gives 0.508 and aborts at G6. Because the field is rescaled so that
+`max‖u‖ = min(A_clip = min_seed_distance / 4, natural max ≈ 22–25 Å)` for a `4.0 Å` RMS field and
+`max‖∇u‖ ≈ (1.1–1.8) · max‖u‖ / ℓ`, the `80.0 Å` warp default for `correlation_length` keeps G6 well
+below `0.5` across ordinary boxes: measured with 10 seeds per point over 60–480 Å cubic periodic boxes
+(`N = 6–64`) and `[160, 160, 60]` / `[360, 360, 80]` film boxes with one free axis (`N = 6–27`), the G6
+failure rate at `amplitude: 4.0` was 89 % at `ℓ = 15 Å`, 41 % at `ℓ = 40 Å`, 6.8 % at `ℓ = 50 Å`, and
+0 % at `ℓ = 60` and `80 Å`, with a worst `max‖∇u‖` at `ℓ = 80 Å` of `0.410` across all those boxes and
+925, 1000 and 1500 Å boxes (`N = 12–256`).
 
 ## 4. Self-affine spectrum — why `warp` cannot use it (the rough-boundary backend lives in §4b)
 

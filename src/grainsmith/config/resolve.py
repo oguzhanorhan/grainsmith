@@ -21,7 +21,11 @@ import yaml
 from pydantic import BaseModel, ValidationError
 
 from grainsmith.config.schema import CurvedBoundaryConfig, RunConfig
-from grainsmith.constants import AMORPHOUS_P1_ATOMS_MIN, ATOMIC_MASSES
+from grainsmith.constants import (
+    AMORPHOUS_P1_ATOMS_MIN,
+    ATOMIC_MASSES,
+    WARP_DEFAULT_CORRELATION_LENGTH_A,
+)
 from grainsmith.errors import ConfigError
 
 if TYPE_CHECKING:
@@ -81,6 +85,33 @@ def _schema_error_message(exc: ValidationError) -> str:
     if hints:
         msg += "\n" + "\n".join(hints)
     return msg
+
+
+def resolve_curved_block(
+    curved: CurvedBoundaryConfig | None,
+) -> CurvedBoundaryConfig:
+    """Resolve ``boundaries.curved`` defaults for ``geometry: curved``.
+
+    When *curved* is ``None``, returns ``CurvedBoundaryConfig()`` with
+    ``correlation_length = WARP_DEFAULT_CORRELATION_LENGTH_A`` (80.0 Å).  When
+    *curved* uses ``method: warp`` and ``correlation_length`` was not set in the
+    input (``"correlation_length" not in curved.model_fields_set``), returns a
+    copy with ``correlation_length = WARP_DEFAULT_CORRELATION_LENGTH_A``.
+    Explicit ``correlation_length`` values (including ``15.0``) and non-warp
+    methods keep their ``CurvedBoundaryConfig`` field values unchanged.
+    """
+    if curved is None:
+        return CurvedBoundaryConfig(
+            correlation_length=WARP_DEFAULT_CORRELATION_LENGTH_A,
+        )
+    if (
+        curved.method == "warp"
+        and "correlation_length" not in curved.model_fields_set
+    ):
+        return curved.model_copy(
+            update={"correlation_length": WARP_DEFAULT_CORRELATION_LENGTH_A},
+        )
+    return curved
 
 
 def resolve_config(
@@ -319,14 +350,15 @@ def resolve_config(
         )
 
     # geometry 'curved' without a 'curved' block means "the curved defaults"
-    # (method warp, amplitude 4 Å, ℓ 15 Å): the pipeline always ran with
-    # ``CurvedBoundaryConfig()`` there, but Rules 7–9 below used to be skipped
-    # for it (``validate`` printed OK and the run died late in the warp G6
-    # guard) and METHODS.md asserted the block existed.  Resolve the block
-    # HERE, so every rule, METHODS.md, summary.csv and resolved_config.yaml
-    # see the parameters the run uses (the config echo is now explicit).
-    if config.boundaries.geometry == "curved" and config.boundaries.curved is None:
-        config.boundaries.curved = CurvedBoundaryConfig()
+    # (method warp, amplitude 4 Å, ℓ = WARP_DEFAULT_CORRELATION_LENGTH_A = 80 Å);
+    # an explicit 'curved' block with method 'warp' and no 'correlation_length'
+    # likewise resolves ℓ to 80 Å (non-warp methods keep the schema default
+    # 15 Å, and any explicitly given correlation_length is preserved).  Resolve
+    # the block HERE, before Rules 7–9, so every rule, METHODS.md, summary.csv
+    # and resolved_config.yaml see the parameters the run uses (the config echo
+    # is explicit).
+    if config.boundaries.geometry == "curved":
+        config.boundaries.curved = resolve_curved_block(config.boundaries.curved)
 
     # Rules 7–9: curved-boundary parameter constraints (§6.6, §7).
     # min_seed_distance resolves to 1.0·r_ws when "auto".

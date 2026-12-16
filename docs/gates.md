@@ -97,7 +97,9 @@ twin slab of ≥ max(`s_min`, `m_min`) layers) and the median thickness should (
 `max_generation ≥ 2`, `f3 + f9 ≤ 1`, and a warning if `f3_target` exceeds the estimated
 capacity (the thinnest twin piece in that estimate is max(`s_min`, `m_min`) layers for a lamella, `m_min` for a `bsp` cut).
 The curved-boundary rules act on the RESOLVED block: with `geometry: curved` and no `curved:`
-block the defaults (`warp`, amplitude 4 Å, ℓ 15 Å) are filled in at G1 and checked by Rules 7–9
+block (or a `method: warp` block with `correlation_length` unset) the warp defaults (`warp`, amplitude 4 Å,
+ℓ = `WARP_DEFAULT_CORRELATION_LENGTH_A` = 80 Å; non-warp methods without `correlation_length` keep the 15 Å
+schema default, and any explicit `correlation_length` is kept as given) are filled in at G1 and checked by Rules 7–9
 (amplitude ≤ `min_seed_distance/4` for `warp`, `weight_sigma ≤ min_seed_distance/6` — Rule 9, also for a
 `warp` over `base: additive_weights` — and the `perturbed_distance` seed-containment bound); Rule 10
 refuses `grains.size_distribution` over a warp base other than `flat`/`power` (the SDOT power
@@ -236,7 +238,10 @@ alternates from voxel to voxel. On a non-periodic axis the wall-normal component
 tapered to zero at the free walls and the reported value is a certified upper bound
 for the tapered field (it can exceed the exact supremum where the peaks of `u` and
 of the taper slope do not coincide).
-**Trips when.** `amplitude` too large for `correlation_length`. Where ‖u‖
+**Trips when.** `amplitude` too large for `correlation_length` (an unset
+`correlation_length` under `method: warp` resolves at G1 to
+`WARP_DEFAULT_CORRELATION_LENGTH_A = 80.0` Å so the 4.0 Å default amplitude
+passes across ordinary boxes). Where ‖u‖
 saturates at the clip `A_clip = min_seed_distance/4` the gradient scales as
 `A_clip/ℓ` whatever the `amplitude`, so a shorter `correlation_length` is what trips
 the gate (`examples/grain_geometry/fcc_cu_curved_warp.yaml`: ℓ = 130 Å gives

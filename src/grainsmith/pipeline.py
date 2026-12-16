@@ -419,7 +419,9 @@ def _apply_runtime_limits(
 
 
 def _curved_cfg(config: RunConfig) -> CurvedBoundaryConfig:
-    return config.boundaries.curved or CurvedBoundaryConfig()
+    from grainsmith.config.resolve import resolve_curved_block
+
+    return resolve_curved_block(config.boundaries.curved)
 
 
 def _stage_tessellation(

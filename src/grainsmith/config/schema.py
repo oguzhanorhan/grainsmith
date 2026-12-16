@@ -1241,6 +1241,10 @@ class CurvedBoundaryConfig(BaseModel):
         description=(
             "Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. "
             "Larger ℓ produces smoother, more gently curved boundaries. "
+            "When omitted under method 'warp' (including geometry 'curved' "
+            "with no 'curved' block), resolves to 80.0 Å at validation so "
+            "default warp runs pass gate G6; other methods keep the 15.0 Å "
+            "schema default, and any explicitly given value is kept as given. "
             "Used only by the gaussian spectrum; ignored by "
             "perturbed_distance's self_affine spectrum (band limits "
             "l_min/l_max take its place there — warp does not accept "
@@ -1518,10 +1522,10 @@ class BoundariesConfig(BaseModel):
             "Curved-boundary parameters. Used when geometry == 'curved'. "
             "Providing this block with geometry == 'flat' is a config "
             "error (it would otherwise be silently ignored). With geometry "
-            "== 'curved' and no block the CurvedBoundaryConfig defaults "
-            "(method warp, amplitude 4 Å, correlation_length 15 Å) are "
-            "resolved at validation and checked by Rules 7–9 like an "
-            "explicit block."
+            "== 'curved' and no block (or a method == 'warp' block that omits "
+            "correlation_length), the warp defaults (method warp, amplitude "
+            "4 Å, correlation_length 80 Å) are resolved at validation and "
+            "checked by Rules 7–9 like an explicit block."
         ),
     )
     voxel_import: VoxelImportConfig | None = Field(
