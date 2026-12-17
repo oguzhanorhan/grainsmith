@@ -91,8 +91,8 @@ GB-targeted doping, and multi-million-atom production runs. **Start at
   writers wrap to `[0, L)` on periodic axes at write time. On free axes,
   bounds are `0 … L + vacuum` with atoms shifted by `+vacuum/2`.
 - **Determinism:** one master seed → named child streams (`seeding`,
-  `orientation`, `fields`, `occupancy`, `sizes`, `mdf`, `doping`) via
-  `SeedSequence.spawn()`; `np.random.*` module functions are forbidden.
+  `orientation`, `fields`, `occupancy`, `sizes`, `mdf`, `doping`, `twins`,
+  `amorphous`) via `SeedSequence.spawn()`; `np.random.*` module functions are forbidden.
   Re-running an identical config on the same machine reproduces every output
   byte-for-byte (timestamps aside), for any `--jobs` value — see
   [*Reproducibility*](#reproducibility) below for what survives a change of

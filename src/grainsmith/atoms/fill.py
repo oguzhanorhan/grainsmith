@@ -261,7 +261,8 @@ def fill_grain(
                 wall (a LAMMPS ``boundary f`` box loses atoms outside [0, L]).  Atoms
                 strictly inside are untouched, bit for bit.
         Species: fixed per site, or sampled from the site occupancy dict
-        (vectorized, one rng draw batch per basis site, deterministic order).
+        (vectorized, one rng draw batch per basis site, over the species sorted by
+        symbol, so the written order of the occupancy mapping does not matter).
 
     Positions are returned unwrapped (§1); each torus point appears exactly
     once by the owns() tiling property.
@@ -383,8 +384,12 @@ def fill_grain(
         count = int(mask.sum())
         if count == 0:
             continue
-        symbols = list(occ.keys())
-        probs = np.array(list(occ.values()), dtype=np.float64)
+        # The draw is made over the species sorted by symbol, the order in which
+        # ``resolved_config.yaml`` and ``config_sha256`` list them, so the written
+        # order of the ``element`` mapping never changes the model.  The
+        # probabilities are permuted along and normalised in that order.
+        symbols = sorted(occ)
+        probs = np.array([occ[sp] for sp in symbols], dtype=np.float64)
         probs /= probs.sum()
         species_arr[mask] = rng.choice(symbols, size=count, p=probs)
 
