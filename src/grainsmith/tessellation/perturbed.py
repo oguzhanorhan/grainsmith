@@ -106,6 +106,7 @@ from scipy.spatial import cKDTree
 
 from grainsmith.constants import ETA_CLIP, PERTURBED_DISTANCE_SAFETY, VOXEL_GRID_MAX
 from grainsmith.errors import ConfigError, TessellationError
+from grainsmith.tessellation._c2_field import CubicBSplineField3D
 from grainsmith.tessellation._own_image import second_image_distance
 from grainsmith.tessellation.base import Tessellation
 from grainsmith.tessellation.warp import synthesize_grf
@@ -2060,6 +2061,123 @@ class PerturbedDistanceTessellation(Tessellation):
 
     def bounding_radius(self, i: int) -> float:
         return self._bound_radius
+
+    def _ensure_c2_splines(self) -> dict[int, CubicBSplineField3D]:
+        """Lazily pre-filter per-colour C² cubic B-splines for curvature evaluation only."""
+        splines: dict[int, CubicBSplineField3D] | None = getattr(
+            self, "_c2_splines", None
+        )
+        if splines is None:
+            splines = {
+                c: CubicBSplineField3D(self._fields[c], self._L, self._periodic)
+                for c in sorted({int(v) for v in self._color_of_grain})
+            }
+            self._c2_splines = splines
+        return splines
+
+    def _g5_repaired_center_count(self, X: np.ndarray) -> int:
+        """Count query points in ``X`` ``(M, 3)`` whose voxel was reassigned by G5 repair."""
+        if self._override_labels is None or len(X) == 0:
+            return 0
+        assert self._override_h is not None and self._override_shape is not None
+        Xw = self._fold_periodic(np.asarray(X, dtype=np.float64).reshape(-1, 3))[1]
+        h = self._override_h
+        shape = self._override_shape
+        vidx = [
+            np.clip(np.floor(Xw[:, ax] / h[ax]).astype(np.int64), 0, shape[ax] - 1)
+            for ax in range(3)
+        ]
+        return int(np.count_nonzero(self._touched_mask[vidx[0], vidx[1], vidx[2]]))
+
+    def frozen_pair_phi(
+        self,
+        i: int,
+        j: int,
+        centres: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        _fields: str = "c2",
+    ) -> np.ndarray:
+        r"""Smooth frozen-pair level set ``phi(X) = D_j^{r_j}(X) - D_i^{r_i}(X)`` on stencils.
+
+        Equation & sign convention
+        --------------------------
+        At each sample centre ``p = centres[m]`` (Å), selects periodic shifts
+        ``r_i, r_j in {-1, 0, 1}^3 * L`` (0 on free axes) independently minimising
+        the structure's trilinear perturbed distance
+
+            D_k^r(X) = ||X - s_k - r||_2 - A * eta_{c(k)}(X)   (Å),
+
+        at ``X = p``, then evaluates ``phi(p + offset) = D_j^{r_j}(p + offset) -
+        D_i^{r_i}(p + offset)`` (Å) across all ``K`` stencil ``offsets`` ``(K, 3)``
+        (Å) using the analysis-only ``C^2`` cubic B-spline reconstruction of
+        ``eta_{c(k)}`` (or the trilinear field when ``_fields="trilinear"`` for
+        surface-equivalence verification). G5 voxel-override clipping is not
+        applied, avoiding C⁰ kinks at repaired voxels. Returns ``(M, K)`` float64
+        with ``phi > 0`` inside grain ``i``.
+
+        Sources: M. Unser, IEEE Signal Process. Mag. 16(6), 22-38 (1999),
+        DOI: 10.1109/79.799930; R. Goldman, Comput. Aided Geom. Des. 22(7),
+        632-658 (2005), DOI: 10.1016/j.cagd.2005.06.005.
+        """
+        if _fields not in ("c2", "trilinear"):
+            raise ValueError(f"Unsupported _fields mode {_fields!r}")
+        splines = self._ensure_c2_splines() if _fields == "c2" else None
+        pts = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+        offs = np.asarray(offsets, dtype=np.float64).reshape(-1, 3)
+        m, n_st = len(pts), len(offs)
+        if m == 0 or n_st == 0:
+            return np.empty((m, n_st), dtype=np.float64)
+
+        shifts, _ = _periodic_translations(self._L, self._periodic)
+        ci = int(self._color_of_grain[i])
+        cj = int(self._color_of_grain[j])
+        eta_i_c = _interpolate_scalar_field(
+            self._fields[ci], pts, self._L, self._periodic, self._grid_shape
+        )
+        eta_j_c = (
+            eta_i_c
+            if cj == ci
+            else _interpolate_scalar_field(
+                self._fields[cj], pts, self._L, self._periodic, self._grid_shape
+            )
+        )
+        amp = self._amplitude
+        di_c = (
+            np.linalg.norm(
+                pts[:, None, :] - (self._seeds[i][None, :] + shifts)[None, :, :],
+                axis=2,
+            )
+            - amp * eta_i_c[:, None]
+        )
+        dj_c = (
+            np.linalg.norm(
+                pts[:, None, :] - (self._seeds[j][None, :] + shifts)[None, :, :],
+                axis=2,
+            )
+            - amp * eta_j_c[:, None]
+        )
+        ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+        rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+
+        X_flat = (pts[:, None, :] + offs[None, :, :]).reshape(-1, 3)
+        if splines is not None:
+            eta_i = splines[ci](X_flat)
+            eta_j = eta_i if cj == ci else splines[cj](X_flat)
+        else:
+            eta_i = _interpolate_scalar_field(
+                self._fields[ci], X_flat, self._L, self._periodic, self._grid_shape
+            )
+            eta_j = (
+                eta_i
+                if cj == ci
+                else _interpolate_scalar_field(
+                    self._fields[cj], X_flat, self._L, self._periodic, self._grid_shape
+                )
+            )
+        di = np.linalg.norm(X_flat - (self._seeds[i][None, :] + ri_rep), axis=1) - amp * eta_i
+        dj = np.linalg.norm(X_flat - (self._seeds[j][None, :] + rj_rep), axis=1) - amp * eta_j
+        return (dj - di).reshape(m, n_st)
 
     @property
     def seeds(self) -> np.ndarray:

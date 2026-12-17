@@ -2,14 +2,14 @@
 window contracts of ``VoxelTessellation``.
 
 * Level-set curvature next to a ridge of the pair field.  ``margin()`` is a
-  minimum over competing seeds / periodic images, so φ = margin_i − margin_j
-  has C⁰ ridges where the minimising competitor switches.  A 19-point stencil
-  that straddles such a ridge differentiates across the kink: a planar
-  boundary (exact H = K = 0) acquires O(1/h) – O(1/h²) curvature there, and
-  the per-grain Gauss–Bonnet integral does not converge.  The stencils that
-  stay on one branch are exact.  (The ridge defect itself is an open design
-  question: an exact cure needs the pair-specific smooth level set from the
-  tessellation classes, see the xfail below.)
+  minimum over competing seeds / periodic images, so φ_min = margin_i − margin_j
+  has C⁰ ridges where the minimising competitor switches.  Curved analytic
+  tessellations avoid differentiating across those ridges by supplying
+  ``frozen_pair_phi`` — the smooth level set φ = D_j^{r_j} − D_i^{r_i} of the
+  two periodic replicas active at each sample centre (with an analysis-only C²
+  cubic B-spline field reconstruction on grid-field backends) — so stencils
+  that straddle a ``margin_i − margin_j`` switch remain smooth on planar and
+  curved faces alike, leaving only the O(h) off-zero-set sample residual.
 * ``VoxelTessellation`` margin is the voxel-centre distance transform of a
   label staircase: it is not differentiable into a curvature.
 * ``VoxelTessellation.owns`` windows carry the same ``SINGLE_WINDOW_TOL``
@@ -94,24 +94,18 @@ def _curvature_samples(n_grid, weights):
 @pytest.mark.parametrize("n_grid", [32, 64])
 def test_planar_boundary_curvature_vanishes_on_samples_that_stay_on_one_branch(
         n_grid):
-    """Where the whole stencil lies on the branch of the two seeds that
-    define the boundary, the planar face has H = K = 0 to roundoff (and the
-    ridge-crossing samples are what carries the spurious curvature)."""
+    """With the frozen-pair level set, planar boundary faces have H = K ≈ 0
+    both on stencils that stay on one ``margin_i - margin_j`` competitor branch
+    and on stencils that straddle a competitor-switch ridge."""
     pc, straddles = _curvature_samples(n_grid, [0.0, 0.0])
     assert straddles.any() and (~straddles).sum() > 1000
     assert np.abs(pc.K[~straddles]).max() < 1e-4
     assert np.abs(pc.H[~straddles]).max() < 1e-2
-    # every unit of the (non-zero) total sits on a stencil that crosses a ridge
     w = pc.integration_weights
     assert abs(float(np.sum(w[~straddles] * pc.K[~straddles]))) < 1e-2
-    assert abs(float(np.sum(w[straddles] * pc.K[straddles]))) > 4 * np.pi
+    assert abs(float(np.sum(w[straddles] * pc.K[straddles]))) < 1e-2
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "open: the stencil differentiates across a ridge of margin_i - margin_j "
-    "(competitor switch), so a planar boundary next to a triple line gets "
-    "O(1/h) .. O(1/h^2) curvature; the exact cure needs a pair-specific "
-    "smooth level set from the tessellation classes"))
 @pytest.mark.parametrize("n_grid", [32, 64])
 def test_planar_boundary_has_no_spurious_curvature_at_ridges(n_grid):
     pc, _ = _curvature_samples(n_grid, [0.0, 0.0])

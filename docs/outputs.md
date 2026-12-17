@@ -231,11 +231,20 @@ convex (e.g. a sphere of grain `i` in a matrix `j` has `H = +1/R`); negate `H`
 for `grain_j`'s perspective. `K` is orientation-independent. **Per-grain
 histogram recipe:** select rows with `grain_i == g` or `grain_j == g`, and
 negate `H` where `g == grain_j` (`curvature_hist.plt`'s `grain` variable does
-exactly this). The `summary.csv` `curvature` rows aggregate all samples with
+exactly this). The `summary.csv` `curvature` rows (`H_mean_invA`,
+`H_abs_mean_invA`, `K_mean_invA2`, `n_samples`, `dropped_fraction`,
+`estimator`, `g5_repaired_samples`) aggregate all samples with
 the same weights; there `H_mean_invA` orients every boundary outward from the
 smaller-volume grain of its pair (positive = the smaller grain is convex), so
 it does not depend on how the grains are numbered, while `boundaries.csv` and
-this file keep the `grain_i → grain_j` sign. Flat geometries are exactly
+this file keep the `grain_i → grain_j` sign. `curvature,estimator` records
+which curvature path ran: `exact` (flat polygon zeros and empty-adjacency
+single crystals), `frozen_pair_c2` (voxel frozen-pair level set with an
+analysis-only C² cubic B-spline reconstruction of grid fields), or `margin`
+(voxel `margin_i − margin_j` fallback, e.g. for sampled twin tessellations).
+`curvature,g5_repaired_samples` counts the retained curvature samples whose
+centre voxel was reassigned by `perturbed_distance` G5 connectivity repair (`0`
+for every other backend). Flat geometries are exactly
 planar, so every row reports `H = K = 0`. Degenerate samples (near-zero level-set gradient) are dropped
 before writing and tracked by gate **G16**. Per-grain, `Σ K·dA` over a
 grain's own retained rows is INTENDED to sit well below the grain's full

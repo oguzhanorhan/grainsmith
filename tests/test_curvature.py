@@ -463,9 +463,13 @@ def test_global_rows_shape():
     rows = global_curvature_rows(res)
     keys = [k for (_, k, _) in rows]
     assert keys == ["H_mean_invA", "H_abs_mean_invA", "K_mean_invA2",
-                    "n_samples", "dropped_fraction"]
+                    "n_samples", "dropped_fraction", "estimator",
+                    "g5_repaired_samples"]
     assert all(section == "curvature" for (section, _, _) in rows)
-    assert dict((k, v) for (_, k, v) in rows)["dropped_fraction"] == 0.5
+    row_map = dict((k, v) for (_, k, v) in rows)
+    assert row_map["dropped_fraction"] == 0.5
+    assert row_map["estimator"] == "margin"
+    assert row_map["g5_repaired_samples"] == 0
 
 
 # ---------------------------------------------------------------------------

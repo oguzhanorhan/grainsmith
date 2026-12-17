@@ -693,6 +693,66 @@ class WeightedTessellation(_WeightedBase):
     def bounding_radius(self, i: int) -> float:
         return float(self._bound_radii[i])
 
+    def frozen_pair_phi(
+        self,
+        i: int,
+        j: int,
+        centres: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        _fields: str = "c2",
+    ) -> np.ndarray:
+        r"""Smooth frozen-pair level set ``phi(X) = D_j^{r_j}(X) - D_i^{r_i}(X)`` on stencils.
+
+        Equation & sign convention
+        --------------------------
+        For each sample centre ``p = centres[m]`` (Å), selects periodic shifts
+        ``r_i, r_j in {-1, 0, 1}^3 * L`` (0 on free axes) independently minimising
+
+            D_k^r(X) = ||X - s_k - r||_2 - w_k   (Å),
+
+        at ``X = p``, then evaluates ``phi(p + offset) = D_j^{r_j}(p + offset) -
+        D_i^{r_i}(p + offset)`` (Å) across all ``K`` stencil ``offsets`` ``(K, 3)``
+        (Å), returning ``(M, K)`` float64 with ``phi > 0`` inside grain ``i``.
+        Field-free backend: ``_fields="c2"`` and ``_fields="trilinear"`` are
+        identical.
+
+        Source: R. Goldman, Comput. Aided Geom. Des. 22(7), 632-658 (2005),
+        DOI: 10.1016/j.cagd.2005.06.005.
+        """
+        if _fields not in ("c2", "trilinear"):
+            raise ValueError(f"Unsupported _fields mode {_fields!r}")
+        pts = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+        offs = np.asarray(offsets, dtype=np.float64).reshape(-1, 3)
+        m, n_st = len(pts), len(offs)
+        if m == 0 or n_st == 0:
+            return np.empty((m, n_st), dtype=np.float64)
+
+        shifts, _ = _periodic_translations(self._L, self._periodic)
+        wi = float(self._weights[i])
+        wj = float(self._weights[j])
+        di_c = (
+            np.linalg.norm(
+                pts[:, None, :] - (self._seeds[i][None, :] + shifts)[None, :, :],
+                axis=2,
+            )
+            - wi
+        )
+        dj_c = (
+            np.linalg.norm(
+                pts[:, None, :] - (self._seeds[j][None, :] + shifts)[None, :, :],
+                axis=2,
+            )
+            - wj
+        )
+        ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+        rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+
+        X_flat = (pts[:, None, :] + offs[None, :, :]).reshape(-1, 3)
+        di = np.linalg.norm(X_flat - (self._seeds[i][None, :] + ri_rep), axis=1) - wi
+        dj = np.linalg.norm(X_flat - (self._seeds[j][None, :] + rj_rep), axis=1) - wj
+        return (dj - di).reshape(m, n_st)
+
     @property
     def weights(self) -> np.ndarray:
         return self._weights.copy()
@@ -1309,3 +1369,56 @@ class AnisotropicTessellation(_WeightedBase):
 
     def bounding_radius(self, i: int) -> float:
         return float(self._bound_radii[i])
+
+    def frozen_pair_phi(
+        self,
+        i: int,
+        j: int,
+        centres: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        _fields: str = "c2",
+    ) -> np.ndarray:
+        r"""Smooth frozen-pair level set ``phi(X) = D_j^{r_j}(X) - D_i^{r_i}(X)`` on stencils.
+
+        Equation & sign convention
+        --------------------------
+        For each sample centre ``p = centres[m]`` (Å), selects periodic shifts
+        ``r_i, r_j in {-1, 0, 1}^3 * L`` (0 on free axes) independently minimising
+
+            D_k^r(X) = sqrt((X - s_k - r)^T M_k (X - s_k - r))   (Å),
+
+        at ``X = p``, then evaluates ``phi(p + offset) = D_j^{r_j}(p + offset) -
+        D_i^{r_i}(p + offset)`` (Å) across all ``K`` stencil ``offsets`` ``(K, 3)``
+        (Å), returning ``(M, K)`` float64 with ``phi > 0`` inside grain ``i``.
+        Field-free backend: ``_fields="c2"`` and ``_fields="trilinear"`` are
+        identical.
+
+        Sources: A. Alpers et al., J. Appl. Crystallogr. 48, 598-609 (2015),
+        DOI: 10.1107/S1600576715002216; R. Goldman, Comput. Aided Geom. Des.
+        22(7), 632-658 (2005), DOI: 10.1016/j.cagd.2005.06.005.
+        """
+        if _fields not in ("c2", "trilinear"):
+            raise ValueError(f"Unsupported _fields mode {_fields!r}")
+        pts = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+        offs = np.asarray(offsets, dtype=np.float64).reshape(-1, 3)
+        m, n_st = len(pts), len(offs)
+        if m == 0 or n_st == 0:
+            return np.empty((m, n_st), dtype=np.float64)
+
+        shifts, _ = _periodic_translations(self._L, self._periodic)
+        mi = self._M[i]
+        mj = self._M[j]
+        dri_c = pts[:, None, :] - (self._seeds[i][None, :] + shifts)[None, :, :]
+        drj_c = pts[:, None, :] - (self._seeds[j][None, :] + shifts)[None, :, :]
+        di_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", dri_c, mi, dri_c))
+        dj_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", drj_c, mj, drj_c))
+        ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+        rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+
+        X_flat = (pts[:, None, :] + offs[None, :, :]).reshape(-1, 3)
+        dri = X_flat - (self._seeds[i][None, :] + ri_rep)
+        drj = X_flat - (self._seeds[j][None, :] + rj_rep)
+        di = np.sqrt(np.einsum("mi,ij,mj->m", dri, mi, dri))
+        dj = np.sqrt(np.einsum("mi,ij,mj->m", drj, mj, drj))
+        return (dj - di).reshape(m, n_st)

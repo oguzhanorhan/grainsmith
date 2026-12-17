@@ -78,6 +78,7 @@ import numpy as np
 
 from grainsmith.constants import VOXEL_GRID_MAX, WARP_GRAD_MAX
 from grainsmith.errors import ConfigError, TessellationError
+from grainsmith.tessellation._c2_field import CubicBSplineField3D
 from grainsmith.tessellation.base import Tessellation
 
 log = logging.getLogger(__name__)
@@ -866,6 +867,186 @@ class WarpTessellation(Tessellation):
 
     def bounding_radius(self, i: int) -> float:
         return self._base.bounding_radius(i) + self._u_max
+
+    def _ensure_c2_splines(
+        self,
+    ) -> tuple[CubicBSplineField3D, CubicBSplineField3D, CubicBSplineField3D]:
+        """Lazily pre-filter 3-component C² cubic B-splines for curvature evaluation only."""
+        splines: (
+            tuple[CubicBSplineField3D, CubicBSplineField3D, CubicBSplineField3D] | None
+        ) = getattr(self, "_c2_splines", None)
+        if splines is None:
+            splines = (
+                CubicBSplineField3D(self._field[0], self._L, self._periodic),
+                CubicBSplineField3D(self._field[1], self._L, self._periodic),
+                CubicBSplineField3D(self._field[2], self._L, self._periodic),
+            )
+            self._c2_splines = splines
+        return splines
+
+    def _displacement_c2(self, X: np.ndarray) -> np.ndarray:
+        """Analysis-only C² warp displacement ``u(X)``, including free-axis wall tapers."""
+        splines = self._ensure_c2_splines()
+        u = np.empty((len(X), 3), dtype=np.float64)
+        for alpha in range(3):
+            u[:, alpha] = splines[alpha](X)
+        for ax in self._free_axes:
+            wt = _wall_taper(X[:, ax], float(self._L[ax]), self._taper_len)
+            assert isinstance(wt, np.ndarray)
+            u[:, ax] *= wt
+        return u
+
+    def frozen_pair_phi(
+        self,
+        i: int,
+        j: int,
+        centres: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        _fields: str = "c2",
+    ) -> np.ndarray:
+        r"""Smooth frozen-pair level set in Å on stencils (``phi > 0`` inside grain ``i``).
+
+        Equation & sign convention
+        --------------------------
+        Supported base tessellations (all others raise ``NotImplementedError``):
+        - ``FlatTessellation``: ``D_k^r(y) = ||y - s_k - r||_2^2`` (Å²);
+        - ``PowerTessellation``: ``D_k^r(y) = ||y - s_k - r||_2^2 - w_k`` (Å²);
+        - ``WeightedTessellation``: ``D_k^r(y) = ||y - s_k - r||_2 - w_k`` (Å);
+        - ``AnisotropicTessellation``: ``D_k^r(y) = sqrt((y - s_k - r)^T M_k (y - s_k - r))`` (Å).
+
+        Units & scaling: the returned ``phi`` is in Å for every supported base. For the
+        additive and anisotropic bases ``phi(X) = D_j^{r_j}(y(X)) - D_i^{r_i}(y(X))``
+        directly. For the flat and power bases ``D`` is a squared distance (Å²), so each
+        sample row is multiplied by ``c = 1 / ||(s_j + r_j) - (s_i + r_i)||`` (Å⁻¹; base
+        seeds ``s``, replica shifts ``r`` chosen at the sample centre and frozen for the
+        whole stencil), i.e. ``phi(X) = c * (D_j^{r_j}(y(X)) - D_i^{r_i}(y(X)))``. With
+        trilinear fields this equals ``phi_min = margin_i - margin_j`` on mutual samples
+        (``|grad phi| ~ 2`` on a clean boundary), so ``CURV_GRAD_MIN`` tests the same
+        quantity on every backend. ``H``, ``K`` and ``l1`` are invariant under this
+        constant-per-stencil scaling.
+
+        At each sample centre ``p = centres[m]`` (Å), selects periodic shifts
+        ``r_i, r_j in {-1, 0, 1}^3 * L`` (0 on free axes) independently minimising
+        ``D_k^r(p + u_lin(p))`` using the structure's trilinear displacement
+        (including free-axis ``_wall_taper``), then evaluates the (scaled) level set
+        across ``X = p + offset`` with ``y(X) = X + u_{C^2}(X)`` (or trilinear ``u``
+        when ``_fields="trilinear"``). Returns ``(M, K)`` float64 in Å with
+        ``phi > 0`` inside grain ``i``.
+
+        Sources: M. Unser, IEEE Signal Process. Mag. 16(6), 22-38 (1999),
+        DOI: 10.1109/79.799930; R. Goldman, Comput. Aided Geom. Des. 22(7),
+        632-658 (2005), DOI: 10.1016/j.cagd.2005.06.005.
+        """
+        from grainsmith.tessellation.flat import FlatTessellation
+        from grainsmith.tessellation.power import PowerTessellation
+        from grainsmith.tessellation.weighted import (
+            AnisotropicTessellation,
+            WeightedTessellation,
+            _periodic_translations,
+        )
+
+        if _fields not in ("c2", "trilinear"):
+            raise ValueError(f"Unsupported _fields mode {_fields!r}")
+
+        base = self._base
+        base_type = type(base)
+        if base_type not in (
+            FlatTessellation,
+            PowerTessellation,
+            WeightedTessellation,
+            AnisotropicTessellation,
+        ):
+            raise NotImplementedError(
+                f"WarpTessellation.frozen_pair_phi supports only flat, power, "
+                f"additive_weights, and anisotropic bases; got {base_type.__name__}."
+            )
+
+        if _fields == "c2":
+            self._ensure_c2_splines()
+
+        pts = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+        offs = np.asarray(offsets, dtype=np.float64).reshape(-1, 3)
+        m, n_st = len(pts), len(offs)
+        if m == 0 or n_st == 0:
+            return np.empty((m, n_st), dtype=np.float64)
+
+        shifts, _ = _periodic_translations(self._L, self._periodic)
+        y_c = pts + self._displacement(pts)
+        base_seeds = base.seeds
+        dri_c = y_c[:, None, :] - (base_seeds[i][None, :] + shifts)[None, :, :]
+        drj_c = y_c[:, None, :] - (base_seeds[j][None, :] + shifts)[None, :, :]
+
+        X_flat = (pts[:, None, :] + offs[None, :, :]).reshape(-1, 3)
+        y = X_flat + (
+            self._displacement_c2(X_flat)
+            if _fields == "c2"
+            else self._displacement(X_flat)
+        )
+
+        c_scale: np.ndarray | None = None
+        if base_type is PowerTessellation:
+            assert isinstance(base, PowerTessellation)
+            wi = float(base._weights[i])
+            wj = float(base._weights[j])
+            di_c = np.einsum("mbi,mbi->mb", dri_c, dri_c) - wi
+            dj_c = np.einsum("mbi,mbi->mb", drj_c, drj_c) - wj
+            ri_m = shifts[np.argmin(di_c, axis=1)]
+            rj_m = shifts[np.argmin(dj_c, axis=1)]
+            ri_rep = np.repeat(ri_m, n_st, axis=0)
+            rj_rep = np.repeat(rj_m, n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.einsum("mi,mi->m", dri, dri) - wi
+            dj = np.einsum("mi,mi->m", drj, drj) - wj
+            c_scale = 1.0 / np.linalg.norm(
+                (base_seeds[j][None, :] + rj_m) - (base_seeds[i][None, :] + ri_m),
+                axis=1,
+            )
+        elif base_type is FlatTessellation:
+            di_c = np.einsum("mbi,mbi->mb", dri_c, dri_c)
+            dj_c = np.einsum("mbi,mbi->mb", drj_c, drj_c)
+            ri_m = shifts[np.argmin(di_c, axis=1)]
+            rj_m = shifts[np.argmin(dj_c, axis=1)]
+            ri_rep = np.repeat(ri_m, n_st, axis=0)
+            rj_rep = np.repeat(rj_m, n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.einsum("mi,mi->m", dri, dri)
+            dj = np.einsum("mi,mi->m", drj, drj)
+            c_scale = 1.0 / np.linalg.norm(
+                (base_seeds[j][None, :] + rj_m) - (base_seeds[i][None, :] + ri_m),
+                axis=1,
+            )
+        elif base_type is WeightedTessellation:
+            assert isinstance(base, WeightedTessellation)
+            wi = float(base._weights[i])
+            wj = float(base._weights[j])
+            di_c = np.linalg.norm(dri_c, axis=2) - wi
+            dj_c = np.linalg.norm(drj_c, axis=2) - wj
+            ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+            rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.linalg.norm(dri, axis=1) - wi
+            dj = np.linalg.norm(drj, axis=1) - wj
+        else:
+            assert isinstance(base, AnisotropicTessellation)
+            mi = base._M[i]
+            mj = base._M[j]
+            di_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", dri_c, mi, dri_c))
+            dj_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", drj_c, mj, drj_c))
+            ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+            rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.sqrt(np.einsum("mi,ij,mj->m", dri, mi, dri))
+            dj = np.sqrt(np.einsum("mi,ij,mj->m", drj, mj, drj))
+
+        phi = (dj - di).reshape(m, n_st)
+        if c_scale is not None:
+            phi = c_scale[:, None] * phi
+        return phi
 
     @property
     def seeds(self) -> np.ndarray:
