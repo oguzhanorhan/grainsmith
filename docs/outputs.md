@@ -225,10 +225,11 @@ polygon with `H = K = 0` (flat geometry):
 | `H_invA` | local mean curvature (1/Å) |
 | `K_invA2` | local Gaussian curvature (1/Å²) |
 
-**Sign convention.** Curvature is evaluated on the level set of the margin
-difference oriented `grain_i → grain_j`: `H > 0` means `grain_i` is locally
-convex (e.g. a sphere of grain `i` in a matrix `j` has `H = +1/R`); negate `H`
-for `grain_j`'s perspective. `K` is orientation-independent. **Per-grain
+**Sign convention.** Curvature is evaluated on the boundary level set (the
+frozen-pair distance difference, or the margin difference for the `margin`
+fallback below) oriented `grain_i → grain_j`: `H > 0` means `grain_i` is
+locally convex (e.g. a sphere of grain `i` in a matrix `j` has `H = +1/R`);
+negate `H` for `grain_j`'s perspective. `K` is orientation-independent. **Per-grain
 histogram recipe:** select rows with `grain_i == g` or `grain_j == g`, and
 negate `H` where `g == grain_j` (`curvature_hist.plt`'s `grain` variable does
 exactly this). The `summary.csv` `curvature` rows (`H_mean_invA`,
@@ -247,14 +248,13 @@ centre voxel was reassigned by `perturbed_distance` G5 connectivity repair (`0`
 for every other backend). Flat geometries are exactly
 planar, so every row reports `H = K = 0`. Degenerate samples (near-zero level-set gradient) are dropped
 before writing and tracked by gate **G16**. Per-grain, `Σ K·dA` over a
-grain's own retained rows is INTENDED to sit well below the grain's full
-closed-surface Gauss-Bonnet budget (face-interior sampling excludes the
-edge/vertex angle-defects meant to carry most of that budget for a
-polyhedral grain) — but in practice is NOT reliably ≈0, or even reliably
-small: gate **G21**'s own calibration found near-flat baselines reaching
-up to about one topological unit (4π), and curved runs up to several
-multiples of it (see `docs/gates.md` G21 for the full numbers) — a standing reliability caveat on this file's H/K columns
-for that run, not proof the model is wrong.
+grain's own retained rows is a face-interior integral, not a closed-surface
+Gauss-Bonnet total (edges/vertices are excluded): it is nonzero in general
+and can exceed one topological unit (4π) on strongly curved or rough
+boundaries. Gate **G21** warns above 4π; near-flat runs now sit at ≈ 0 (see
+`docs/gates.md` G21 for the numbers). Check `curvature,estimator` and, for
+`self_affine`, resolve the boundary with `analysis.voxel_grid` such that
+`h ≤ l_min/8`.
 
 **`doping.csv`** (`doping.dopants` non-empty) — one row per (grain, dopant)
 pair:

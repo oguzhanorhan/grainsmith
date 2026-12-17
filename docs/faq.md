@@ -161,15 +161,15 @@ MD-typical grain sizes (see `docs/physics.md` §5b and `docs/gates.md`).
 `d_b = n/a` means no sampled (grain, section) combination yielded a usable
 fit (grains too small relative to the section resolution).
 
-**G21 Gauss-Bonnet residual (WARN).** The per-grain face-interior curvature
-residual exceeded one topological unit (4π). This is a standing, coarse
-fidelity caveat on the `gb_curvature.csv` H/K columns for the current
-estimator — it often fires on ordinary curved runs (occasionally even on
-near-flat ones), and does **not** shrink by refining `analysis.voxel_grid`
-over the tested range. It never touches the atomistic output itself (G3/G4/G7
-already certify that independently); treat a WARN here as a reminder to
-read curvature numbers with that caveat in mind, not as an actionable
-defect by itself. See `docs/gates.md` G21 for the calibration numbers.
+**G21 Gauss-Bonnet residual (WARN).** The worst grain's face-interior
+Gaussian-curvature integral exceeded one topological unit (4π). On a
+resolved analysis grid that reflects strongly curved or rough boundaries; on
+an under-resolved grid it also carries discretisation error. Check
+`curvature,estimator` in `summary.csv` (with `margin`, the fallback for
+sampled twin tessellations, the old ridge artefact is still present) and, for
+`self_affine`, set `analysis.voxel_grid` so that the voxel spacing is
+`h ≤ l_min/8`. It never touches the atomistic output (G3/G4/G7 certify that
+independently). See `docs/gates.md` G21 for the calibration numbers.
 
 **My crystal isn't fcc/bcc/hcp — can I still add interstitials?** Yes: give
 explicit `sites: {coords: [[x, y, z]]}` — any of the 230 space groups works.

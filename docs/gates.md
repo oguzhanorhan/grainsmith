@@ -394,7 +394,9 @@ fraction resolution.
 
 **Checks.** With `analysis.gb_curvature: true`, the fraction of boundary
 level-set samples dropped as degenerate (gradient magnitude `|∇φ| < 0.1`,
-`CURV_GRAD_MIN`) during central-difference curvature evaluation must be
+`CURV_GRAD_MIN`, with φ the frozen-pair level set or the margin-difference
+fallback named by `curvature,estimator`) during central-difference curvature
+evaluation must be
 ≤ `CURV_G16_DROP_TOL = 0.05` (5 %). Flat geometries and single-crystal /
 no-boundary runs compute no curvature samples and report `0/0` (trivially
 ok). Counts that cannot come from a measurement (a negative count, or more dropped
@@ -522,62 +524,45 @@ grain's retained boundary samples, `analysis.curvature.
 per_grain_gauss_bonnet`) is compared against `CURV_G21_GAUSS_BONNET_TOL
 = 4π`. This runs immediately alongside G16 in the analysis stage,
 sharing the same `CurvatureResult` — it never runs when `gb_curvature` is
-off. **Why 4π, and why this is a coarse ceiling, not a zero-residual
-test.** The Gauss-Bonnet theorem fixes `∮_S K dA = 4π·(1 − g)` exactly for
-any closed orientable surface S of genus g; every grain under periodic
-boundary conditions is such a surface. `analyze_curvature` deliberately
+off. **Why 4π, and what is being compared.** The Gauss-Bonnet theorem
+fixes `∮_S K dA = 4π·(1 − g)` exactly for any closed orientable surface S
+of genus g; every grain under periodic boundary conditions is such a
+surface, so 4π is one topological unit. `analyze_curvature` deliberately
 samples K only at boundary-FACE-INTERIOR points (its stencils are
 undefined at a polyhedral grain's non-differentiable edges/vertices,
-`analysis/curvature.py` §6.7); the DESIGN INTENT is that a Voronoi-like
-grain's Gauss-Bonnet budget is dominated by exactly those excluded
-edges/vertices, as angle-defect Dirac mass (a cube's eight corners alone
-already sum to 4π), leaving a small face-interior remainder. **That
-intent is NOT what calibration measures.** This gate's own validation
-sweep (`constants.CURV_G21_GAUSS_BONNET_TOL` docstring has the full
-numbers) weights every voxel-face sample by `A_face/‖n̂‖₁` (the raw
-staircase area over-counts a surface of unit normal n̂ by ‖n̂‖₁, about 1.5
-on average: an analytic sphere integrated to 6π instead of 4π). With that
-weight, near-FLAT baselines (amplitude 0.01, six seeds) put their
-worst-grain ratio at 0.18–1.40× this tolerance and ordinary curved runs
-(amplitude 1.0, six seeds) at 0.66–1.91×. The residual does not shrink
-toward 0 as `analysis.voxel_grid` is refined over the range tested (a
-32→128 sweep on one geometry gave 1.61, 1.02, 1.19, 1.07, 1.10× — no
-downward trend), and a two-grain periodic bicrystal with one smooth
-boundary and NO triple junctions still measured up to 4.0× (voxel_grid
-64) and 5.2× (voxel_grid 128) — ruling out "it's only a many-grain/
-many-triple-junction effect" as the sole explanation. (Figures quoted
-before the area weight — 0.977–1.041× near-flat, 5–14× curved, 8–13×
-bicrystal — used the unweighted staircase area on other inputs, among them
-a 131-run benchmark campaign, and were not re-run; the weight lowers every
-re-measured case by a factor 0.55–0.79.) A preliminary
-attempt to separate an area effect from a resolution effect (holding
-TRUE physical voxel spacing fixed while growing the box) did not show a
-clean, reproducible area trend either — the seed-to-seed spread was
-large enough to swamp it, so "grows with area" is not yet an established
-finding. What is reproducible: in a representative near-flat case,
-under 1% of retained samples account for about half of the worst
-grain's total, a heavy-tailed pattern more consistent with leakage
-concentrated at specific voxels than with generic uniform noise; the
-precise mechanism remains uncharacterized. **What a WARN means (and does
-not mean).** G16 asks "did we keep enough samples" (the dropped-sample
-fraction); G21 asks "how much of the excluded edge/vertex curvature is
-leaking into the kept, face-interior set". Given the calibration above,
-**a WARN is routine on ordinary curved runs with the current
-estimator — including near-flat ones** — it is a standing, coarse
-caveat on the quantitative reliability of `gb_curvature.csv`'s H/K
-columns for that run, not proof that something newly broke. G3/G4
-(volume/topology) and G7 (interatomic distances) already certify the
-atomistic output independently of this estimate, so **G21 never
-hard-fails and a WARN here does not invalidate the structure.**
+`analysis/curvature.py` §6.7), so the sum is not a closed-surface total.
+For a surface patch `∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning
+angles`: a property of the boundary network's geometry, nonzero in
+general, and on rough (`self_affine`) boundaries able to exceed 4π at
+converged resolution. **Calibration.** Worst-grain `|Σ K·dA|/4π`, before
+→ after the frozen-pair level-set estimator replaced the margin
+difference (box 40 Å, `perturbed_distance`, `self_affine`, hurst 0.9,
+`l_min` 5 Å, `l_max` 13 Å, six seeds; full table in the
+`constants.CURV_G21_GAUSS_BONNET_TOL` docstring): near-flat (amplitude
+0.01) 0.20–2.01 → ≤ 0.001; ordinary curved (amplitude 1.0, auto grid)
+0.55–1.38 → 0.76–1.61; one geometry over `voxel_grid` 32/48/64/96/128
+[1.18, 0.99, 0.77, 1.17, 0.37] → [1.61, 0.57, 0.21, 0.44, 0.44]. Near-flat
+runs now sit at ≈ 0, and smooth closed surfaces integrate to ≈ 0 (two
+parallel boundaries in a periodic slab bicrystal: < 0.01·4π with `warp`,
+< 0.05·4π with `self_affine`). The old 0.2–2× floor and its heavy-tailed
+samples were the ridge artefact of `margin_i − margin_j`; the result now
+converges with `analysis.voxel_grid` once the boundary is resolved (the 96
+and 128 results above agree to 0.002·4π). For `self_affine` this needs a
+voxel spacing `h ≤ l_min/8`; the auto grid (`h ≈ l_min/4`) under-resolves
+the shortest roughness band, which is why the ordinary curved case did not
+drop. **What a WARN means (and does not mean).** G16 asks "did we keep
+enough samples"; G21 asks "how large is the worst grain's face-interior
+Gaussian-curvature integral". A WARN means that integral exceeds one
+topological unit: on a resolved grid that reflects strongly curved or
+rough boundaries; on an under-resolved grid it also carries discretisation
+error; with `curvature,estimator = margin` (sampled twin tessellations)
+the old ridge artefact is still present. G3/G4 (volume/topology) and G7
+(interatomic distances) certify the atomistic output independently, so
+**G21 never hard-fails and a WARN here does not invalidate the structure.**
 `measured` is the WORST (maximum `|Σ K·dA|`) grain; the message names
 the violating grain count, the worst grain's id, its value, and the 4π
-threshold. **What to do.** Treat a WARN as a caveat on curvature-column
-reliability for that run rather than as an actionable defect by itself;
-it is worth a second look only if the value is unusually large or grows
-unexpectedly between otherwise-similar configurations. It is not a
-signal to change `boundaries.curved` parameters, and raising
-`analysis.voxel_grid` has NOT been observed to make the residual
-converge toward zero in the range tested.
+threshold. **What to do.** Check `curvature,estimator` in `summary.csv`;
+for `self_affine`, set `analysis.voxel_grid` so that `h ≤ l_min/8`.
 
 ## G22 — Volume-weighted ODF fidelity (warn-only, never fails)
 

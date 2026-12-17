@@ -464,6 +464,10 @@ METHODS_BIBLIOGRAPHY: dict[str, BibEntry] = {
         "R. Goldman, Curvature formulas for implicit curves and surfaces, "
         "Comput. Aided Geom. Des. 22 (2005) 632.",
         "Goldman 2005"),
+    "unser1999": BibEntry(
+        "M. Unser, Splines: a perfect fit for signal and image processing, "
+        "IEEE Signal Process. Mag. 16 (1999) 22.",
+        "Unser 1999"),
     "miodownik_bmd": BibEntry(
         "M. Miodownik, A. W. Godfrey, E. A. Holm, D. A. Hughes, On "
         "boundary misorientation distribution functions and how to "
@@ -703,68 +707,77 @@ and no two classes of equal Σ overlap.
 # ---------------------------------------------------------------------------
 
 CURV_GRAD_MIN: float = 0.1
-"""|∇φ| below this marks a degenerate curvature sample (φ = margin_i −
-margin_j has |∇φ| ≈ 2 on a clean boundary); dropped and counted for G16."""
+"""|∇φ| below this marks a degenerate curvature sample; dropped and counted
+for G16.  φ is the curvature level set: the frozen-pair difference D_j − D_i
+of the two seeds' distance functions, or the margin_i − margin_j fallback;
+both are in Å, with |∇φ| ≈ 2 on a clean boundary."""
 
 CURV_G16_DROP_TOL: float = 0.05
 """G16 (warn-only): dropped-sample fraction above this triggers WARN."""
 
 CURV_G21_GAUSS_BONNET_TOL: float = 4.0 * math.pi
-"""G21 (warn-only): per-grain |∮ K dA| above this triggers WARN.
+"""G21 (warn-only): per-grain |Σ K dA| above this triggers WARN.
 
 The Gauss-Bonnet theorem fixes ∮_S K dA = 2π·χ(S) = 4π·(1 − g) EXACTLY
 for any closed orientable surface S of genus g (sphere: g=0 ⇒ 4π); a
 topological grain in a periodic polycrystal is such a closed 2-manifold.
 The level-set curvature estimator (analysis/curvature.py) samples K only
 at FACE-INTERIOR points, deliberately excluding the edges/vertices where
-the polyhedral surface is not twice-differentiable (§6.7); a Voronoi-
-like grain's angle-defect Dirac mass at those excluded edges/vertices (a
-cube's 8 corners alone already sum to 4π) is meant to be the dominant
-share of the total budget, leaving a small face-interior-only remainder.
+the boundary network is not twice-differentiable (§6.7); a polyhedral
+grain's angle-defect Dirac mass sits at those excluded edges/vertices (a
+cube's 8 corners alone already sum to 4π).  What is integrated is
+therefore not a closed-surface total: for a surface patch
+∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning angles, a property of the
+boundary network's geometry that is nonzero in general, and on rough
+(self_affine) boundaries it can exceed 4π at converged resolution.
 
-CALIBRATION (re-measured after the staircase area weight — READ BEFORE
-trusting the "should be small" framing above): that expectation does NOT
-hold at the noise/leakage floor of the current estimator. The integral
-weights each voxel-face sample by A_face/‖n̂‖₁ (the raw face area
-over-counts a surface of unit normal n̂ by ‖n̂‖₁, about 1.5 on average: a
-closed analytic sphere integrated to 6π, not 4π); that lowered every
-re-measured worst-grain ratio by a factor 0.55-0.79 (typically 0.67).
-Before -> after, box 40 A, 4 grains (2 for the bicrystal),
-perturbed_distance, self_affine, hurst 0.9, l 5-13 A: six near-flat
-(amplitude 0.01) baselines 0.26-2.28x -> 0.18-1.40x this tolerance; six
-ordinary curved (amplitude 1.0) 0.96-2.90x -> 0.66-1.91x; a 2-grain
-periodic bicrystal with ONE smooth boundary and NO triple junctions
-over voxel_grid 32/64/128 (3 seeds each) 1.04-1.35 / 3.47-6.02 /
-2.59-7.85x -> 0.76-1.04 / 2.45-4.01 / 1.76-5.24x (so this is not a
-many-grain-topology artefact); a 32/48/64/96/128 sweep on one geometry
-[2.42, 1.54, 1.80, 1.56, 1.58]x -> [1.61, 1.02, 1.19, 1.07, 1.10]x
-(non-monotonic, no trend toward 0); fixed true voxel spacing
-dx = 0.625 A, L = 30/40/60 A (amplitude 0.9, 3 seeds each) means
-1.55/1.82/3.01x -> 1.06/1.16/1.97x, with a per-seed spread (0.54-3.11x
-after) too large to establish an area trend. The figures quoted before
-the area weight (0.977-1.041x near-flat, 5-14x from a 131-run benchmark
-campaign, 8-13x bicrystal) used the unweighted area on inputs that were
-not re-run. What was reproducible before the weight: in a representative
-near-flat case, under 1% of the retained face-interior samples carried
-about half of the worst grain's |Σ K dA| (heavy-tailed, consistent with
-leakage concentrated near specific, likely edge-adjacent, voxels). The
-residual does not vanish, does not converge with resolution in the range
-tested, and is present even in the simplest curved geometry; the
-mechanism is not isolated.
+CALIBRATION (re-measured 2026-12-17 with the frozen-pair C² estimator,
+before → after; ratios are the worst-grain |Σ K·dA| / 4π).  Common setup:
+box 40 Å unless stated, perturbed_distance, self_affine, hurst 0.9,
+l_min 5 Å, l_max 13 Å, fully periodic, seeds 1..6; each case was run on
+the old margin-difference estimator and on the new one.
+  near-flat (amplitude 0.01, 4 grains, 6 seeds, auto grid):
+      0.20-2.01 → ≤ 0.001 (≈ 0)
+  ordinary curved (amplitude 1.0, 4 grains, 6 seeds, auto grid):
+      0.55-1.38 → 0.76-1.61
+  2 grains, amplitude 1.0, 3 seeds, voxel_grid 32 / 64 / 128:
+      1.50-2.44 / 2.58-4.22 / 1.05-8.45 → 0.88-2.13 / 0.02-0.57 / 0.26-0.72
+  one geometry (4 grains, amplitude 1.0), voxel_grid 32/48/64/96/128:
+      [1.18, 0.99, 0.77, 1.17, 0.37] → [1.61, 0.57, 0.21, 0.44, 0.44]
+  fixed spacing h = 0.625 Å = l_min/8, L = 30/40/60 Å, amplitude 0.9,
+  3 seeds each: 0.43-8.13 → 0.11-1.29
+Two random seeds in a periodic box do NOT give one smooth closed
+boundary: the cell still has edges where faces toward different images of
+the other seed meet, so the 2-grain case is not a zero-target case.  Zero
+targets that hold: planar faces, and two parallel smooth boundaries in a
+periodic slab bicrystal (a closed surface without edges), ∮K dA <
+0.01·4π (warp, voxel_grid 64) and < 0.05·4π (perturbed self_affine,
+voxel_grid 96).
 
-Net effect: this bound is a coarse, order-of-magnitude CEILING, not a
-tight zero-residual check, and it sits close enough to the estimator's
-own baseline floor (up to ~1x4pi on NEAR-FLAT configurations) that a
-WARN on an ordinary curved run is a common, EXPECTED consequence of the
-current estimator's behavior — not evidence that something newly broke. Treat a
-WARN as a standing, coarse reliability caveat on that run's
-gb_curvature.csv H/K columns, worth a second look only if it is
-unusually large or changes sharply between otherwise-similar
-configurations (see gate_g21_gauss_bonnet in qa.py for the message this
-produces). This diagnoses the SAMPLING/ESTIMATOR, not the generated
-geometry: G7 (interatomic distances) and G3/G4 (volume/topology)
-already certify the atomistic structure independently of this estimate,
-which is why G21 is warn-only and never blocks a run."""
+WHAT THE NUMBERS MEAN.  Near-flat runs now sit at ≈ 0, and smooth closed
+surfaces integrate to ≈ 0: the old 0.2-2x floor and its heavy-tailed
+samples were the C⁰ ridge artefact of margin_i − margin_j (stencils that
+straddle a ridge of the minimum over competing seeds and periodic images),
+which the frozen-pair level set removes.  On curved boundaries the
+face-interior total is not a residual that should vanish; it converges
+with the analysis grid once the boundary is resolved (the 96 and 128
+results of the one-geometry sweep agree to 0.002·4π).  For self_affine
+this needs a voxel spacing h ≤ l_min/8; the auto grid (h ≈ l_min/4)
+under-resolves the shortest roughness band, which is why the ordinary
+curved case did not drop.  A WARN therefore means that the worst grain's
+face-interior Gaussian-curvature integral exceeds one topological unit:
+on a resolved grid that reflects strongly curved or rough boundaries, on
+an under-resolved grid it also carries discretisation error, and with
+``curvature,estimator = margin`` (sampled twin tessellations) the old
+ridge artefact is still present.  Check ``curvature,estimator`` in
+summary.csv and, for self_affine, set ``analysis.voxel_grid`` so that
+h ≤ l_min/8.
+
+G21 is warn-only and never touches the atoms: it diagnoses the curvature
+estimate and the boundary geometry, not the atomistic structure, which
+G7 (interatomic distances) and G3/G4 (volume/topology) certify
+independently; see gate_g21_gauss_bonnet in qa.py for the message this
+produces."""
 
 # ---------------------------------------------------------------------------
 # perturbed_distance (level-set self-affine GB) tessellation

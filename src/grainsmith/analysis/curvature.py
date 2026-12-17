@@ -660,8 +660,8 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     """Per-grain face-interior Gauss-curvature integral Σ_faces K·dA
     (input to gate G21, qa.gate_g21_gauss_bonnet).
 
-    Why a SMALL residual is the design intent, and why it isn't reality
-    --------------------------------------------------------------------
+    What this total is, and what it is not
+    --------------------------------------
     The Gauss-Bonnet theorem fixes ``∮_S K dA = 2π·χ(S) = 4π·(1 − g)``
     EXACTLY for any closed orientable surface S of genus g (every grain
     under periodic boundary conditions is one such closed 2-manifold).
@@ -669,30 +669,32 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     points on purpose (module docstring above, §6.7): the level set φ
     is not twice-differentiable at a polyhedral-like grain's edges and
     vertices, so those samples are excluded rather than evaluated on a
-    singular stencil. The DESIGN INTENT is that the excluded
-    edges/vertices carry the dominant share of the budget (Dirac-mass
-    angle defects — a cube's corners alone sum to 4π), leaving a small
-    face-interior remainder.
+    singular stencil; the angle-defect Dirac masses at those edges and
+    vertices are not part of this sum.  What is integrated is therefore a
+    surface-patch quantity, ``∫_face K dA = 2π·χ(face) − ∮ k_g ds −
+    Σ turning angles``: a property of the boundary network's geometry,
+    nonzero in general, and on rough (self_affine) boundaries able to
+    exceed 4π at converged resolution.  Each face is weighted by the true
+    surface area (``PairCurvature.integration_weights = area / ‖n̂‖₁`` on
+    the voxel path; the raw staircase face area over-counts a surface of
+    unit normal n̂ by ‖n̂‖₁, which inflated every closed-surface total by
+    ≈ 1.5 on average: a sphere integrated to 6π instead of 4π).
 
-    CALIBRATION (full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``):
-    the intent above is NOT met at the current estimator's noise/leakage
-    floor, and the integral is now weighted by the true surface area
-    (``PairCurvature.integration_weights = area / ‖n̂‖₁`` on the voxel
-    path; the raw staircase face area over-counts a surface of unit normal
-    n̂ by ‖n̂‖₁, which inflated every closed-surface total by ≈ 1.5 on
-    average: a sphere integrated to 6π instead of 4π).  Re-measuring the
-    calibration cases with that weight lowered every worst-grain ratio by
-    a factor of 0.55-0.79 (typically 0.67 = 1/1.5): near-flat amplitude-
-    0.01 baselines 0.26-2.28x → 0.18-1.40x the 4π tolerance, ordinary
-    curved runs 0.96-2.90x → 0.66-1.91x, a 2-grain bicrystal 1.0-7.8x →
-    0.8-5.2x over voxel_grid 32-128, and a 32-128 resolution sweep
-    [2.42, 1.54, 1.80, 1.56, 1.58]x → [1.61, 1.02, 1.19, 1.07, 1.10]x.
-    The residual does not vanish, shows no trend toward 0 with voxel_grid
-    and still lands near or above one topological unit; so do not read a
-    returned value near or above 4π as proof of a defect, and do not
-    expect a well-behaved curved run to land near 0.  (These cases were
-    rebuilt for this re-measurement; the inputs of the older calibration
-    sweep are not stored with the code.)
+    CALIBRATION (full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``;
+    worst-grain |Σ K·dA| / 4π, old margin-difference estimator → frozen-
+    pair C² estimator, measured 2026-12-17 on perturbed_distance
+    self_affine runs in a 40 Å box): near-flat (amplitude 0.01) 0.20-2.01
+    → ≤ 0.001; ordinary curved (amplitude 1.0, auto grid) 0.55-1.38 →
+    0.76-1.61; one geometry over voxel_grid 32/48/64/96/128
+    [1.18, 0.99, 0.77, 1.17, 0.37] → [1.61, 0.57, 0.21, 0.44, 0.44].
+    Near-flat runs and smooth closed surfaces therefore integrate to ≈ 0;
+    the old 0.2-2x floor was the ridge artefact of ``margin_i − margin_j``.
+    On curved boundaries the value converges with ``voxel_grid`` once the
+    boundary is resolved (for self_affine: voxel spacing h ≤ l_min/8), and
+    it is not a residual that should vanish, so do not read a value near
+    or above 4π as proof of a defect: it means strongly curved or rough
+    boundaries on a resolved grid, and also discretisation error on an
+    under-resolved one.
 
     K is invariant under the (i, j) normal flip (module docstring), so
     one boundary sample contributes the SAME K·area term to both
@@ -716,8 +718,7 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     no retained samples (this is an EXACT 0.0 only for flat geometry,
     whose kernel writes literal zeros — see test_per_grain_gauss_bonnet_
     flat_is_zero; a curved grain with retained samples can land at or
-    above one multiple of 4π per the calibration above, and is not
-    expected near 0.0).
+    above one multiple of 4π per the calibration above).
     """
     totals = np.zeros(n_grains, dtype=np.float64)
     for (i, j), pc in result.pairs.items():

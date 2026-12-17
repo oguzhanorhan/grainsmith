@@ -487,16 +487,17 @@ def test_g21_single_inf_grain_is_one_non_finite_grain_not_a_leak():
     g = gate_g21_gauss_bonnet(np.array([INF]))
     assert g.passed and g.message.startswith("WARN: 1 grain(s)")
     assert "1 of them non-finite" in g.message
-    assert "leaked" not in g.message
+    assert "exceeds one topological unit" not in g.message
     assert gate_g21_gauss_bonnet(np.array([-INF, 1.0])).message.startswith("WARN: 1 grain(s)")
     nan = gate_g21_gauss_bonnet(np.array([NAN]))
-    assert nan.message.startswith("WARN: 1 grain(s)") and "leaked" not in nan.message
+    assert (nan.message.startswith("WARN: 1 grain(s)")
+            and "exceeds one topological unit" not in nan.message)
 
 
 def test_g21_finite_leak_and_non_finite_are_counted_separately():
     g = gate_g21_gauss_bonnet(np.array([100.0, INF, NAN, 1.0]))
     assert g.message.startswith("WARN: 3 grain(s)")        # one finite leak + two non-finite
-    assert "2 of them non-finite" in g.message and "leaked" in g.message
+    assert "2 of them non-finite" in g.message and "exceeds one topological unit" in g.message
     assert gate_g21_gauss_bonnet(np.array([100.0, 1.0])).message.startswith("WARN: 1 grain(s)")
 
 

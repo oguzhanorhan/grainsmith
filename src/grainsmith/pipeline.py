@@ -2757,14 +2757,13 @@ def run(config: RunConfig, jobs: int = 1,
             gates.record(gate_g16_curvature(curvature_res.n_dropped,
                                             curvature_res.n_raw))
             # G21: independent read of the SAME analysis — G16 asks "did
-            # we keep enough samples" (drop fraction), G21 asks "how much
-            # of the excluded edge/vertex curvature is leaking into the
-            # kept set" (per-grain Gauss-Bonnet face-interior residual vs
-            # the 4π closed-surface unit). Warn-only, coarse tool
-            # diagnostic (routine WARNs on curved runs are expected with
-            # the current estimator — calibration in qa.py
-            # gate_g21_gauss_bonnet / constants.CURV_G21_GAUSS_BONNET_TOL
-            # docstrings), never a model-validity judgment.
+            # we keep enough samples" (drop fraction), G21 asks "how large
+            # is the worst grain's face-interior Gaussian-curvature
+            # integral" (per-grain Σ K·dA vs the 4π topological unit).
+            # Warn-only diagnostic of the curvature estimate and the
+            # boundary geometry (calibration in qa.py gate_g21_gauss_bonnet
+            # / constants.CURV_G21_GAUSS_BONNET_TOL docstrings), never a
+            # model-validity judgment.
             gb_totals = per_grain_gauss_bonnet(curvature_res, tess.n_grains)
             gates.record(gate_g21_gauss_bonnet(gb_totals))
             timings["curvature"] = time.perf_counter() - t_curv
@@ -3051,7 +3050,8 @@ def run(config: RunConfig, jobs: int = 1,
                 crystals=crystals, phase_names=phase_names, tess=tess,
                 msd=msd, cutoff=cutoff, n_deleted=n_deleted,
                 sdot_res=sdot_res, mdf_res=mdf_res, gates=gates,
-                phase_achieved=phase_achieved, twin_res=twin_res))
+                phase_achieved=phase_achieved, twin_res=twin_res,
+                curvature=curvature_res))
 
         if out.gnuplot.enabled:
             files.extend(write_gnuplot_bundle(

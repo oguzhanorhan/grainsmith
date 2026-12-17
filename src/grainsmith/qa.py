@@ -832,9 +832,9 @@ def gate_g20_db_estimate(d_b: float | None) -> GateResult:
 
 
 def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
-    """G21 (warn-only): per-grain Gauss-Bonnet face-interior residual —
-    a coarse fidelity signal for the gb_curvature ESTIMATOR, not a
-    judgment on the generated model.
+    """G21 (warn-only): per-grain Gauss-Bonnet face-interior integral —
+    a diagnostic of the gb_curvature estimate and of the boundary
+    geometry, not a judgment on the generated model.
 
     Only evaluated when ``analysis.gb_curvature`` is on (pipeline.py,
     alongside G16); *per_grain_totals* is
@@ -845,35 +845,26 @@ def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
     G16 vs G21, and what a WARN here actually means
     -------------------------------------------------
     G16 asks "did we keep enough samples" (the degenerate-sample DROP
-    fraction). G21 asks the complementary question: "how much of the
-    excluded edge/vertex curvature budget is leaking into the kept,
-    face-interior set". The Gauss-Bonnet theorem fixes
-    ``∮_S K dA = 4π·(1 − g)`` exactly for any closed orientable surface
-    S of genus g; a periodic-boundary grain is such a surface. The
-    DESIGN INTENT is that a Voronoi-like grain's curvature is DOMINATED
-    by its edges/vertices (angle-defect Dirac mass — e.g. a cube's
-    eight corners alone already sum to 4π), which ``analyze_curvature``
-    deliberately EXCLUDES (its stencils are undefined on a
-    non-differentiable edge/vertex, §6.7 of that module), leaving a
-    small face-interior remainder.
+    fraction). G21 asks the complementary question: "how large is the
+    face-interior Gaussian-curvature integral of the worst grain". The
+    Gauss-Bonnet theorem fixes ``∮_S K dA = 4π·(1 − g)`` exactly for any
+    closed orientable surface S of genus g, but ``analyze_curvature``
+    deliberately EXCLUDES the edges/vertices (angle-defect Dirac mass, §6.7
+    of that module), so what is summed is a surface-patch quantity,
+    ``∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning angles``: a property
+    of the boundary network's geometry, nonzero in general, and on rough
+    (self_affine) boundaries able to exceed 4π at converged resolution.
 
-    IMPORTANT — that intent is NOT what this gate's own calibration
-    sweep measures (full numbers in ``constants.CURV_G21_GAUSS_BONNET_
-    TOL``; samples weighted by A_face/‖n̂‖₁): near-FLAT baselines
-    (amplitude 0.01, six seeds) reach 0.18-1.40x this tolerance — up to
-    one topological unit, not "small" relative to it — and ordinary
-    curved runs 0.66-1.91x. The residual does NOT shrink toward 0 as
-    ``analysis.voxel_grid`` is refined over the range tested, and a
-    2-grain bicrystal with no triple junctions at all still measures up
-    to 4.0-5.2x, so this is not merely a many-grain or
-    many-triple-junction artefact. A WARN here — the measured value
-    exceeding one topological unit (4π) — is therefore COMMON on curved
-    runs with the current estimator, occasionally even on near-flat
-    ones, not proof that something is newly wrong. Treat it as a standing, coarse
-    caveat on the quantitative reliability of gb_curvature.csv's H/K
-    columns for that run, worth a second look if it is unusually large
-    or grows unexpectedly between otherwise-similar configurations —
-    not as an actionable defect report by itself.
+    Calibration (full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``):
+    with the frozen-pair level set, near-flat runs sit at ≈ 0 (≤ 0.001·4π)
+    and smooth closed surfaces integrate to ≈ 0; the old 0.2-2x floor was
+    the ridge artefact of ``margin_i − margin_j``. The value converges
+    with ``analysis.voxel_grid`` once the boundary is resolved (for
+    self_affine: voxel spacing h ≤ l_min/8). A WARN, the measured value
+    exceeding one topological unit (4π), therefore means strongly curved
+    or rough boundaries on a resolved grid, and additionally discretisation
+    error on an under-resolved one; with ``curvature,estimator = margin``
+    (sampled twin tessellations) the old ridge artefact is still present.
 
     Never hard-fails and never touches the atomistic output: G7 (min
     interatomic distance), G3/G4 (volume/topology) already certify the
@@ -904,16 +895,19 @@ def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
     worst_value = float(abs_totals[worst_grain])
     finite_mask = np.isfinite(abs_totals)
     n_nonfinite = int(np.sum(~finite_mask))
-    # a FINITE leak is counted apart from the non-finite sums: ``abs(inf) > tol`` is True, so a
-    # single ``[inf]`` grain used to be counted twice and printed the leak advice as well
+    # a FINITE exceedance is counted apart from the non-finite sums: ``abs(inf) > tol`` is True, so a
+    # single ``[inf]`` grain used to be counted twice and printed the exceedance advice as well
     n_finite_bad = int(np.sum(finite_mask & (abs_totals > CURV_G21_GAUSS_BONNET_TOL)))
     n_violations = n_finite_bad + n_nonfinite
     level = "WARN" if n_violations > 0 else "ok"
-    advice = (" — face-interior sampling leaked more than one topological "
-              "unit of curvature on this run (routine on curved runs with "
-              "the current estimator, see gate docstring/docs/gates.md "
-              "G21 for calibration context); the atomistic output itself "
-              "is unaffected (see G3/G4/G7)."
+    advice = (" — the worst grain's face-interior Gaussian-curvature "
+              "integral exceeds one topological unit: on a resolved grid "
+              "this reflects strongly curved or rough boundaries, "
+              "otherwise it also carries discretisation error (check "
+              "curvature,estimator in summary.csv; for self_affine set "
+              "analysis.voxel_grid so that h <= l_min/8; see docs/gates.md "
+              "G21); the atomistic output itself is unaffected (see "
+              "G3/G4/G7)."
               if n_finite_bad > 0 else "")
     if n_nonfinite:
         advice = (f" -- {n_nonfinite} of them non-finite (NaN/inf): the Gauss-Bonnet "

@@ -252,11 +252,12 @@ These are stated up front to pre-empt surprises:
   out of the grain-size and sphericity statistics and counted in an
   `n_unresolved` row of those `statistics.csv` sections.
 - The GB-curvature estimator samples face interiors only, so the per-grain
-  Gauss–Bonnet residual (gate G21) can exceed one topological unit (4π) on
-  curved runs, occasionally even on near-flat ones. It is a warn-only fidelity
-  signal for that estimator, not a defect in the structure — G3/G4
-  (volume/topology) and G7 (minimum distance) certify the structure
-  independently.
+  Gauss–Bonnet integral (gate G21) is not a closed-surface total: it is nonzero
+  in general and can exceed one topological unit (4π) on strongly curved or
+  rough boundaries (near-flat runs sit at ≈ 0; `self_affine` needs
+  `analysis.voxel_grid` with `h ≤ l_min/8`). It is a warn-only diagnostic of the
+  curvature estimate, not a defect in the structure — G3/G4 (volume/topology)
+  and G7 (minimum distance) certify the structure independently.
 - The log-normal grain-size KS p-value uses *fitted* parameters and is
   therefore optimistic (the Lilliefors caveat).
 - At the grain counts typical of MD (≈ 8–100), a prescribed log-normal

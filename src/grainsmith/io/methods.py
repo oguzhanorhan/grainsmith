@@ -230,8 +230,16 @@ def build_methods_md(
     gates=None,
     phase_achieved: np.ndarray | None = None,
     twin_res=None,
+    curvature=None,
 ) -> str:
-    """Assemble the METHODS.md text (see the module docstring)."""
+    """Assemble the METHODS.md text (see the module docstring).
+
+    *curvature* is the run's ``analysis.curvature.CurvatureResult`` (``None``
+    when ``analysis.gb_curvature`` is off or the caller has no result): its
+    ``estimator`` selects the curvature wording and its ``g5_repaired_samples``
+    adds one sentence when positive.  Without a result the exact (flat)
+    wording is written.
+    """
     from grainsmith.tessellation.single import SingleCrystalTessellation
     from grainsmith.tessellation.warp import is_warp_geometry
 
@@ -895,29 +903,105 @@ def build_methods_md(
         g21 = _gate(gates, "G21")
         gb_resid = (f"{float(g21.measured):.3g}" if g21 is not None
                     else "n/a")
-        ana.append(
-            "Local grain-boundary mean and Gaussian curvatures (H, K) "
-            "were evaluated at the boundary sample points by central "
-            "differences of the implicit level set of the margin "
-            f"difference {cite('goldman2005')}; area-weighted "
-            "per-boundary statistics are appended to boundaries.csv and "
-            "the local samples written to gb_curvature.csv.  Sign: "
-            "H > 0 means grain_i is locally convex; a per-grain "
+        estimator = curvature.estimator if curvature is not None else "exact"
+        exact = estimator == "exact"
+        # the h <= l_min/8 resolution rule belongs to the self_affine spectrum only
+        self_affine = (config.boundaries.geometry == "curved"
+                       and config.boundaries.curved is not None
+                       and config.boundaries.curved.spectrum == "self_affine")
+        sign_txt = (
+            "Sign: H > 0 means grain_i is locally convex; a per-grain "
             "histogram selects rows with grain_i == g or grain_j == g "
-            "and negates H where g == grain_j.  Flat geometries are "
-            "planar and report H = K = 0 exactly.  Curvature "
-            "magnitudes beyond 1/(2h) of the analysis-grid voxel "
-            "spacing h are not resolvable; degenerate samples are "
-            f"reported by gate G16 (dropped fraction {drop}).  Because "
-            "the estimator samples curvature only at face-interior "
-            "points (edges/vertices, where the polyhedral surface is "
-            "not twice-differentiable, are excluded), the per-grain "
-            "Gauss-Bonnet closure ∮_S K dA = 4π·(1−g) is not expected "
-            "to hold on the retained samples; gate G21 reports the "
-            f"worst-grain face-interior residual |Σ K·dA| = {gb_resid} "
-            "as a coarse fidelity signal on this curvature estimator, "
-            "not on the generated geometry (already certified "
-            "independently by gates G3/G4/G7).")
+            "and negates H where g == grain_j.  ")
+        if exact:
+            # exact polygons: no stencil, no voxel grid, no curvature formula
+            head_txt = (
+                "The grain boundaries are the planar faces of the exact "
+                "cell polygons, so the local grain-boundary mean and "
+                "Gaussian curvatures (H, K) are written as one sample per "
+                "face polygon (its centroid, weighted by the face area) "
+                "with H = K = 0 exactly; area-weighted per-boundary "
+                "statistics are appended to boundaries.csv and the local "
+                "samples written to gb_curvature.csv.  ")
+            res_txt = ""
+            drop_txt = (f"Degenerate samples are reported by gate G16 "
+                        f"(dropped fraction {drop}).  ")
+            sampled_txt = (
+                "Because only one sample per face polygon is taken "
+                "(edges/vertices, where the boundary network is not "
+                "twice-differentiable, are excluded), the per-grain "
+                "closed-surface Gauss-Bonnet identity ∮_S K dA = 4π·(1−g) "
+                "does not apply to the retained samples: ")
+            g21_txt = (
+                "gate G21 reports the worst-grain face-interior integral "
+                f"|Σ K·dA| = {gb_resid} and warns above one topological "
+                "unit (4π).  It diagnoses the curvature estimate, not the "
+                "generated geometry (already certified independently by "
+                "gates G3/G4/G7).")
+        else:
+            if estimator == "frozen_pair_c2":
+                curv_method = (
+                    "by central differences of the smooth level set formed, "
+                    "at each sample point, by the distance functions of the "
+                    "two seeds (periodic images) that bound the boundary "
+                    f"there {cite('goldman2005')}; grid-sampled warp and "
+                    "perturbation fields are reconstructed as C² cubic "
+                    f"B-splines for this evaluation only {cite('unser1999')}, "
+                    "while the structure itself is generated from the "
+                    "trilinear fields")
+                curv_sep = ".  Area-weighted"
+            else:
+                curv_method = (
+                    "by central differences of the implicit level set of "
+                    f"the margin difference {cite('goldman2005')}")
+                if estimator == "margin":
+                    curv_method += (
+                        "; this fallback keeps C⁰ ridges of the margin "
+                        "difference where the nearest competing seed "
+                        "changes")
+                curv_sep = "; area-weighted"
+            head_txt = (
+                "Local grain-boundary mean and Gaussian curvatures (H, K) "
+                f"were evaluated at the boundary sample points {curv_method}"
+                f"{curv_sep} per-boundary statistics are appended to "
+                "boundaries.csv and the local samples written to "
+                "gb_curvature.csv.  ")
+            res_txt = ("Curvature magnitudes beyond 1/(2h) of the "
+                       "analysis-grid voxel spacing h are not resolvable; "
+                       "degenerate")
+            drop_txt = (f" samples are reported by gate G16 (dropped "
+                        f"fraction {drop}).  ")
+            sampled_txt = (
+                "Because the estimator samples curvature only at "
+                "face-interior points (edges/vertices, where the boundary "
+                "network is not twice-differentiable, are excluded), the "
+                "per-grain closed-surface Gauss-Bonnet identity "
+                "∮_S K dA = 4π·(1−g) does not apply to the retained "
+                "samples: ")
+            res_note = (" (for self-affine boundaries the voxel spacing "
+                        "should satisfy h ≤ l_min/8)"
+                        if self_affine else "")
+            g21_txt = (
+                "gate G21 reports the worst-grain face-interior integral "
+                f"|Σ K·dA| = {gb_resid} and warns above one topological "
+                "unit (4π).  On a resolved analysis grid a larger value "
+                "reflects strongly curved or rough boundaries; on an "
+                f"under-resolved grid it also carries discretisation "
+                f"error{res_note}.  It diagnoses the curvature estimate, "
+                "not the generated geometry (already certified "
+                "independently by gates G3/G4/G7).")
+        g5_n = (int(curvature.g5_repaired_samples)
+                if curvature is not None else 0)
+        g5_txt = (
+            "The number of retained samples in voxels reassigned by the "
+            f"connectivity repair (gate G5) is {g5_n}; they are evaluated "
+            "with the same level set.  " if g5_n > 0 else "")
+        ana.append(
+            head_txt + g5_txt + sign_txt + res_txt + drop_txt + sampled_txt
+            + "for a surface patch "
+            "∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning angles, a "
+            "property of the boundary network's geometry that is nonzero "
+            "in general; " + g21_txt)
     paras.append(" ".join(ana))
 
     # --- reproducibility ---
