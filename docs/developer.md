@@ -296,10 +296,10 @@ Three mechanisms, at three different levels of the stack, make this true.
 `np.random.*` module-level calls are forbidden everywhere in the engine (a
 project-wide guardrail — see `rng.py`'s module docstring); every stochastic
 draw goes through an `RNGBundle` (`rng.make_rng(seed)`). `make_rng` spawns
-**seven** independent PCG64 streams from one `numpy.random.SeedSequence(seed)`,
+**nine** independent PCG64 streams from one `numpy.random.SeedSequence(seed)`,
 in a fixed order (`STAGE_NAMES`: `seeding, orientation, fields, occupancy,
-sizes, mdf, doping`) — reordering that tuple, or inserting a new stage before
-its end, would silently change every later stream and break reproducibility
+sizes, mdf, doping, twins, amorphous`) — reordering that tuple, or inserting
+a new stage before its end, would silently change every later stream and break reproducibility
 of existing configs, which is why the module docstring pins "add new stages
 at the end only".
 

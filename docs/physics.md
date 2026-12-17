@@ -690,6 +690,22 @@ relationships is planned future work.
   counted together with `n_unresolved`). Flat/power: a positive-area cell face whose neighbour is the
   grain itself; voxel: an exact winding-number search on the periodic 6-neighbour graph; single crystal:
   at least one periodic axis (a fully free box keeps the exact parallelepiped value).
+- **The body of a twinned microstructure is the crystal domain.** The twin pieces are the engine's
+  construction fragments; pieces joined by `identity_perfect` contacts (one orientation, lattices that
+  continue each other exactly, e.g. a periodic box face cutting one crystal) are one crystal and the
+  contact is no interface. The sphericity of a piece is that of its domain: V is the sum of the member
+  volumes, A the surface of the domain (a face between two members is interior and does not count), and
+  every member carries the same value. A domain percolates iff it touches its own periodic image: in the
+  spanning-tree frame of the domain (`TwinEngine.crystal_domains`) a positive-area contact between members
+  a and b with box shift k has winding `off[a] + k − off[b]`, and the domain percolates iff some winding is
+  non-zero (a = b included). A percolating domain gets Ψ = NaN for every member and is counted once in
+  `n_percolating`. On the voxel (sampled-engine) path the grid is relabelled by domain first, and the
+  engine's exact flag is read as well (the voxel test misses a self-contact thinner than a voxel).
+  `grain_size` and `topology` count the same unit: V of a domain is the sum of its member volumes (a
+  percolating domain keeps its d_eq, only Ψ is undefined), and F of a domain is the number of distinct
+  (neighbour domain, relative image) pairs it has a contact with (voxel path: its distinct neighbour
+  domains, a lower bound). A run in which every domain is one piece (every non-twin run, a twin run
+  without perfect contacts) is measured piece by piece. `grains.csv` keeps `volume_A3` per piece.
 - **Faces per grain.** `topology` reports F, the number of positive-area grain–grain faces (a neighbour
   met through two periodic images counts twice; self-image and wall faces do not count) — exact on
   flat/power geometry. On voxel geometry the number of distinct neighbours stands in for F (an estimator,

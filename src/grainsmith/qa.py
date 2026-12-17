@@ -1997,13 +1997,23 @@ def gate_g29_twin_thickness(audit: dict, s_min: int, m_min: int) -> GateResult:
     ncre = int(audit["n_creation_below_mmin"])
     mn = audit["min_coherent_slab_layers"]
     sep = audit["min_mirror_separation"]
+    share = audit["coherent_area_share_below_mmin_layers"]
+    cre = audit["creation_min_extent_layers"]
+    # text only: a value that does not exist (no lamella, no coherent contact, a share the engine does
+    # not evaluate) is named, never printed as -1 or nan; passed and measured stay as they are
+    n_sep = audit["n_lamella_separations"]
+    sep_txt = (f"{n_sep} lamella separation(s), no minimum s" if n_sep == 0 or sep < 0
+               else f"{n_sep} lamella separation(s); minimum s = {sep}")
+    cre_txt = f"minimum {cre:.3f}" if math.isfinite(cre) else "no lamella was created"
+    mn_txt = f"{mn:.3f} layers" if math.isfinite(mn) else "none (no coherent contact)"
+    share_txt = f"{share:.3f}" if math.isfinite(share) else "not evaluated"
     return GateResult(
         gate="G29", passed=(nbad == 0 and ncre == 0), measured=sep,
-        message=(f"{audit['n_lamella_separations']} lamella separation(s); minimum s = {sep} "
+        message=(f"{sep_txt} "
                  f"(s_min {s_min}), {nbad} below s_min; {ncre} piece(s) below m_min={m_min} "
-                 f"layers at creation (minimum {audit['creation_min_extent_layers']:.3f}); final "
-                 f"minimum slab {mn:.3f} layers, area share below m_min "
-                 f"{audit['coherent_area_share_below_mmin_layers']:.3f} (diagnostic)"))
+                 f"layers at creation ({cre_txt}); final "
+                 f"minimum slab {mn_txt}, area share below m_min "
+                 f"{share_txt} (diagnostic)"))
 
 
 def gate_g30_twin_identity(audit: dict, strict: bool = False) -> GateResult:

@@ -32,6 +32,7 @@ boundaries.csv gains
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -315,6 +316,23 @@ def _lamella_sep_clause(r: dict, s_min: int) -> str:
             f"(s_min = {s_min}); below s_min: **{r['n_separation_below_smin']}**")
 
 
+def _creation_created(r: dict) -> bool:
+    """True when a lamella was created: ``creation_min_extent_layers`` is nan when no split was recorded."""
+    return math.isfinite(r["creation_min_extent_layers"])
+
+
+def _final_slab_clause(r: dict) -> str:
+    """Final slab thickness and the area share below m_min; a nan is named, not printed.
+
+    ``min_coherent_slab_layers`` is nan when the geometry has no coherent contact and
+    ``coherent_area_share_below_mmin_layers`` is nan where the engine does not evaluate it."""
+    mn, share = r["min_coherent_slab_layers"], r["coherent_area_share_below_mmin_layers"]
+    lead = f"minimum {mn:.3f} layers" if math.isfinite(mn) else "no coherent contact"
+    tail = (f"{100 * share:.1f} % of the coherent area below m_min" if math.isfinite(share)
+            else "area share below m_min not evaluated")
+    return f"{lead}, {tail}"
+
+
 def write_twins_report_md(res, twins_cfg, path: Path) -> None:
     """Human-readable twins report (what was built, the gates, the diagnostics)."""
     r = res.report
@@ -368,13 +386,13 @@ def write_twins_report_md(res, twins_cfg, path: Path) -> None:
         f"* coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
         f"**{r['n_registry_failures']}**",
         f"* lamella mirror-layer separations: {_lamella_sep_clause(r, twins_cfg.s_min)}",
-        f"* cut-plane layers at creation: minimum {r['creation_min_extent_layers']:.3f} "
-        f"(m_min = {twins_cfg.m_min}); pieces below m_min at creation: "
+        "* cut-plane layers at creation: "
+        + (f"minimum {r['creation_min_extent_layers']:.3f}" if _creation_created(r)
+           else "no lamella was created")
+        + f" (m_min = {twins_cfg.m_min}); pieces below m_min at creation: "
         f"**{r['n_creation_below_mmin']}**",
         f"* final slab thickness along coherent normals (diagnostic: an oblique later cut can "
-        f"thin a piece along an older plane normal): minimum {r['min_coherent_slab_layers']:.3f} "
-        f"layers, {100 * r['coherent_area_share_below_mmin_layers']:.1f} % of the coherent area "
-        f"below m_min",
+        f"thin a piece along an older plane normal): {_final_slab_clause(r)}",
         f"* same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "
         f"{r['identity_contacts']['inherited']} inherited, **{r['identity_contacts']['new_misfit']}** "
         f"new-misfit (identity gate: {twins_cfg.identity_gate})",
@@ -476,8 +494,10 @@ def _write_commensurate_report_md(res, twins_cfg, path: Path) -> None:
         f"* G28 coherent contacts: {r['n_coherent_contacts']}; failing the 3-D registry test: "
         f"**{r['n_registry_failures']}**",
         f"* G29 lamella separations: {_lamella_sep_clause(r, twins_cfg.s_min)}; smallest domain thickness "
-        f"at creation (period-aware) {r['creation_min_extent_layers']:.3f} layers (m_min = {twins_cfg.m_min}), "
-        f"below m_min: **{r['n_creation_below_mmin']}**",
+        f"at creation (period-aware)"
+        + (f" {r['creation_min_extent_layers']:.3f} layers" if _creation_created(r)
+           else ": no lamella was created")
+        + f" (m_min = {twins_cfg.m_min}), below m_min: **{r['n_creation_below_mmin']}**",
         f"* G30 same-orientation contacts: {r['identity_contacts']['perfect']} perfect, "
         f"{r['identity_contacts']['inherited']} inherited, **{r['identity_contacts']['new_misfit']}** new-misfit "
         "(inherited and new-misfit must both be 0)",

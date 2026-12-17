@@ -134,6 +134,17 @@ assumption. See `examples/cif/tini_cif_polycrystal.yaml`,
 `examples/cif/tini3_cif_polycrystal.yaml` for worked examples (the last
 demonstrates the declared-vs-detected mismatch WARNing).
 
+#### Mixed site occupancy: the order of the species
+
+A `wyckoff_sites` entry whose `element` is a mapping (`{Cu: 0.90, Ni: 0.10}`) gets its species drawn
+per atom, with those probabilities, from the `occupancy` stream. The draw follows the order in which
+the mapping is written: `{Cu: 0.9, Ni: 0.1}` and `{Ni: 0.1, Cu: 0.9}` are the same composition, but
+with the same seed they place the species differently (the positions are the same, the two
+arrangements are statistically equivalent). `config_sha256` and `resolved_config.yaml` sort the keys
+of the mapping, so they do not tell the two spellings apart: a bit-for-bit repeat needs the species
+in the order of the original YAML, and a re-run from `resolved_config.yaml` draws them in alphabetical
+order.
+
 #### P1 cells and `phase_kind` (Rule 30)
 
 Every phase is built from a periodic **crystal** cell, so a periodic *amorphous*

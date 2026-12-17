@@ -186,9 +186,9 @@ and it enters none of the statistics built from the rows: `boundaries` (`n_bound
 `S_V_per_A`), `gb_character`, `csl` and `mdf` (a 0° bin would otherwise appear). A pair that meets through
 a perfect contact and through a boundary keeps its row, with the area, the type and the coherent share of
 the boundary contacts only; a pair that meets only through perfect contacts has no row. (The sample-based
-engine of curved envelopes still lists such a pair in its adjacency, so it keeps a row labelled
-`identity_perfect`; there a perfect contact exists only where a box vector is a vector of the piece lattice,
-a box-aligned orientation in a commensurate box, and a random orientation never has one.) `grains.csv`
+engine of curved envelopes builds its adjacency the same way, from the pairs with a boundary contact; there a
+perfect contact exists only where a box vector is a vector of the piece lattice, a box-aligned orientation in
+a commensurate box, and a random orientation never has one.) `grains.csv`
 `n_neighbors` counts the pieces that share a boundary, not a perfect contact. `twins_contacts.csv` lists
 every contact, perfect ones included, with its type. The contacts `identity_inherited` and `identity_new_misfit` (same orientation, but a translation
 defect) are boundaries and stay.
@@ -197,11 +197,20 @@ defect) are boundaries and stay.
 vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
 re-measurements behind G27–G30, thin-tip share, self-join diagnostic, triple lines
 (J0–J3 and the CSL product-rule check); the CSV is long-format
-(`quantity, subkey, value`), the Markdown is the human-readable version.
+(`quantity, subkey, value`), the Markdown is the human-readable version. The self-join rows describe the
+faces where an untwinned TRD touches its own periodic image: `selfjoin_n_faces` counts the distinct (TRD,
+periodic image) self-image faces; `selfjoin_eps0_aw`, `selfjoin_eps0_normal_aw` and `selfjoin_eps0_inplane_aw`
+are the area-weighted means, over these faces (over the area samples on the sample-based path), of the
+misfit |ε0|, of its component along the face normal and of its in-plane magnitude. Where no lamella was
+created (G29) or there is no coherent contact, the Markdown says so instead of printing a number; the CSV
+keeps its `nan` / `-1`.
 In `twins.mode: commensurate` the same files are written with the commensurate report: `twins_report.md`
 lists the derived geometry (lattice parameter, units, box, axes, orientation convention, boundary Σ and CSL
-periods, grain-2 translation and scan result, film stack or families), the boundary network and the gate
-re-measurements G27–G32 (G31 `n/a`); `twins_report.csv` adds `kind`, `box_L*_A`, `n_atoms_ideal`, `film_layers`,
+periods, grain-2 translation and scan result (an explicit `grain2_translation` is reported as `not scanned`, and
+its `translation_scan_overlap_pairs` and `translation_scan_n_atoms` are -1), film stack or families), the
+boundary network and the gate re-measurements G27–G32 (G31 `n/a`), and the number of pieces with a volume
+below one atom (`n_pieces_volume_below_one_atom`; such a piece holds less than one atom on average, so none or
+one); `twins_report.csv` adds `kind`, `box_L*_A`, `n_atoms_ideal`, `film_layers`,
 `families`, `translation_*`, `final_identity_misfit_max_A` and `selfjoin_level = n/a (commensurate)`. `grains.csv` /
 `boundaries.csv` carry the twin columns above (`lamella_layers` = `mirror_separation` = the lamella thickness s).
 **`twins_contacts.csv`** — one row per grain-boundary contact (exact polygon patch on the
@@ -333,6 +342,10 @@ timestamp, the two full 64-hex digests `config_sha256` and `provenance_sha256`,
 the payload schema id, and `source_date_epoch`), box, grains, seed, every
 QA-gate result, composition, SDOT iterations, timings, dependency `versions`,
 and the `environment` section. The first stop for "what happened".
+The `grains` section has `number` (the grains of the tessellation: in a twin run the twin pieces) and,
+only in a twin run in which pieces joined by `identity_perfect` contacts form crystal domains of more than
+one piece, `n_crystal_domains` right after it: the number of crystal domains, the unit of the grain
+statistics of `statistics.csv` (`METHODS.md` says the same). Every other run has no such row.
 
 The `environment` section records what the run's floating-point bytes actually
 depended on, beyond the library versions: `blas_name`, `blas_version`,
@@ -453,6 +466,10 @@ angles — directly comparable to an experimental EBSD map.
   grain that touches its **own periodic image** (a *percolating* grain: in the universal cover an
   infinite slab, column or network) has no sphericity: its Ψ is `NaN` on every geometry path, it is left
   out of `mean/std/min/max` and counted in the `n_percolating` row (see *Percolating grains* below).
+  In a twin run the unit is the crystal domain, not the piece: `mean/std/min/max`, `n_unresolved` and
+  `n_percolating` count each domain once (per phase likewise), and `grain_size` and `topology` count the
+  same unit. A periodic commensurate crystal whose domains wrap (e.g. `cu_commensurate_single_crystal_twins`,
+  `cu_commensurate_bicrystal_s5_twins`) reports `nan` and `n_percolating` = number of domains.
 - `n_unresolved` (a row of `grain_size` and `sphericity`, and of their per-phase sections, written
   **only when non-zero**): the number of grains the voxel estimator could not resolve and that were
   therefore left out of that section (see *Unresolved grains* below). `n_grains` of `grain_size` is
@@ -534,7 +551,9 @@ reports rather than silently corrects**:
   (π/6)^(1/3) for a cube). Small periodic boxes are mostly percolating (measured in a 60 Å box: all
   grains at N = 2, the large majority at N = 4, a minority at N = 8 and almost none from N ≈ 12 on; the
   exact fractions depend on the seeding); when every grain percolates the sphericity scalars are `nan`
-  and `n_percolating = N`. A finer `analysis.voxel_grid` resolves thinner self-contacts.
+  and `n_percolating = N`. A finer `analysis.voxel_grid` resolves thinner self-contacts. In a twin run
+  the body is the crystal domain (pieces joined by `identity_perfect` contacts are one crystal), so a domain
+  that wraps is counted once, however many pieces it has; see `docs/physics.md` §7.
 - **Unresolved grains (voxel volumes of thin pieces).** On curved/voxel geometry the volume of a grain
   is its voxel count (`analysis.voxel_grid`, automatic voxel edge 18 Å at a 360 Å box). A piece thinner
   than a voxel — typically a thin twin lamella of a few {111} layers (≈ 6 Å) or a tiny twin piece in a
