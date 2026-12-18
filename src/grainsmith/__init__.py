@@ -1,7 +1,7 @@
 """grainsmith — A Generator of Polycrystalline Models for Atomistic
 Simulations with Statistical and Grain-Boundary Morphology Control."""
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 
 def __getattr__(name: str):  # noqa: ANN001, ANN202 — lazy public-API re-export

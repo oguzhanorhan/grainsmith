@@ -32,6 +32,7 @@ from grainsmith.provenance import provenance_sha256
 
 _CONFIG_FILENAME = "resolved_config.yaml"
 _SUMMARY_FILENAME = "summary.csv"
+_UNHASHED_FILENAME = "run.log"   # the only entry the writer lists without a digest
 _MICROSTRUCTURE_FILENAME = "microstructure.json"
 
 _FIELD_RE = re.compile(r"^#\s*([A-Za-z0-9_]+)\s*=\s*(.*)$")
@@ -197,6 +198,15 @@ def _check_file_digests(outdir: Path, manifest: Manifest) -> CheckResult:
     dashed: list[str] = []
     for e in manifest.entries:
         if e.sha256 is None:
+            if e.path != _UNHASHED_FILENAME:
+                # The writer leaves exactly one file unhashed (its log
+                # handler is still open when the manifest is written). A
+                # dashed line for any other file would let that file be
+                # edited without any check noticing.
+                problems.append(
+                    f"{e.path}: listed without a digest, but only "
+                    f"{_UNHASHED_FILENAME} may be")
+                continue
             dashed.append(e.path)
             continue
         full = outdir / e.path
@@ -561,7 +571,10 @@ def render_report(report: VerifyReport, quiet: bool = False) -> str:
     for c in report.checks:
         tag = f"[{c.status}]".ljust(6)
         lines.append(f"{tag} {c.name:<{_LABEL_WIDTH}}: {c.summary}")
-        for d in sorted(c.details):
+        # Details keep the order their check produced them in: every check
+        # already sorts its own problems, and a trailing "... and N more"
+        # line must stay the last row of the list, not sort ahead of it.
+        for d in c.details:
             lines.append(" " * 9 + d)
     lines.append("")
     lines.append(final_line)

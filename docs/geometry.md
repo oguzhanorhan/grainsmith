@@ -117,18 +117,29 @@ boundaries: {geometry: flat}
 
 **What it does.** The `curved` geometry with `method: warp` (the default curved
 method) takes a flat (or power) base tessellation and **displaces space** by a
-smooth, periodic, divergence-free Gaussian random field (GRF). Straight Voronoi
-faces become gently curved surfaces, mimicking the wavy grain boundaries seen in
-real microstructures — without changing grain topology or adjacency.
+smooth, periodic Gaussian random field (GRF) whose three components are
+**independent** scalar fields. No solenoidal projection is applied, so the
+displacement is not volume-preserving: cell volumes change, and with
+`grains.size_distribution` gate G24 re-measures the final volumes against the
+targets. Straight Voronoi faces become gently curved surfaces, mimicking the wavy
+grain boundaries seen in real microstructures — without changing grain topology
+or adjacency.
+
+With `geometry: curved` and no `curved:` block (or a `method: warp` block that
+leaves `correlation_length` unset) the defaults of the table below are used
+(method `warp`, `amplitude: 4.0`, `correlation_length: 80.0`); they are
+resolved into `resolved_config.yaml` at G1 and checked by Rules 7–9 like an
+explicit block. (Non-warp curved methods without `correlation_length` keep the
+schema field default `15.0`.)
 
 **Parameters** (`boundaries.curved`, `method: warp`, `spectrum: gaussian`):
 
 | Field | Meaning | Default |
 |-------|---------|---------|
 | `method` | `warp` (domain-warped Voronoi via periodic GRF) | `warp` |
-| `base` | base tessellation to warp: `flat`, `power`, `additive_weights`, `anisotropic` | `flat` |
+| `base` | base tessellation to warp: `flat`, `power`, `additive_weights` (`weight_sigma ≤ min_seed_distance / 6`, Rule 9), `anisotropic`. With `grains.size_distribution` the base is the SDOT power diagram: use `flat` (implied) or `power`; `additive_weights` / `anisotropic` are refused (Rule 10) and `summary.csv` reports `power` | `flat` |
 | `amplitude` | warp-field RMS displacement per component, Å. **Hard cap:** `≤ min_seed_distance / 4` | `4.0` |
-| `correlation_length` | Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries | `15.0` |
+| `correlation_length` | Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries (resolved to `80.0` when omitted under `method: warp`; schema default `15.0` for other methods) | `80.0` |
 
 **Construction conditions.**
 
@@ -137,16 +148,45 @@ real microstructures — without changing grain topology or adjacency.
   amplitude is hard-capped at `min_seed_distance / 4` (so a displaced point never
   crosses into a non-neighbouring cell), and the field gradient is bounded by
   `WARP_GRAD_MAX = 0.5` (`max‖∇u‖ < 0.5`). Requesting a larger `amplitude` than
-  the cap raises at construction.
+  the cap raises at construction. `max‖∇u‖` is the exact supremum of the Frobenius
+  norm of the Jacobian of the trilinear interpolant the tessellation evaluates
+  (forward edge differences at the cell vertices, where the maximum lies), not a
+  central-difference sample, which under-estimates it by a few per cent and cannot
+  see a voxel-to-voxel alternation. Where ‖u‖ saturates at the cap the gradient
+  scales with `A_clip / ℓ` (`A_clip = min_seed_distance / 4`) whatever the
+  `amplitude`: a shorter `correlation_length` is what trips the guard.
+- **Free surfaces.** On a non-periodic axis the wall-normal component of `u` is
+  tapered to zero at the free walls over `D = max(ℓ, 2·max‖u‖)` (C¹ smoothstep), so
+  a warped grain never leaves the box and the free surface is not moved; the
+  tangential components and every periodic axis are untouched (a fully periodic
+  run is unchanged). G6 is evaluated on the tapered field, and the taper length
+  is recorded in `diagnostics/warp_field_stats.dat` (`wall_taper_length`, verbose
+  ≥ 3, only when a free axis exists).
+- **`margin` is a proxy.** The signed boundary distance of a warped grain is the margin of the base cell
+  evaluated at the warped point `x + u(x)`: monotone and exact up to the local metric distortion
+  (`‖∇u‖ < 0.5`), with the right sign everywhere, but not a certified Euclidean distance to the warped
+  boundary and not proven 1-Lipschitz in the unwarped coordinate. The warp therefore offers no certified
+  shell bound to the overlap search (the search covers every atom), and `gb_margin` and the doping
+  shell read the proxy. The boundary with the grain's own periodic image is the one of the base margin.
 
 ```yaml
 # examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
-box: {lengths: [80.0, 80.0, 80.0]}
-grains: {number: 12}
+box: {lengths: [480.0, 480.0, 480.0]}
+grains: {number: 8}
 boundaries:
   geometry: curved
-  curved: {method: warp, amplitude: 4.0, correlation_length: 15.0}
+  curved: {method: warp, amplitude: 25.0, correlation_length: 130.0}
 ```
+
+For this box and grain count the cap is `min_seed_distance / 4 = 37.2 Å` and `ℓ = 130 Å` gives
+`max‖∇u‖ = 0.473`; `ℓ = 120 Å` gives 0.508 and aborts at G6. Because the field is rescaled so that
+`max‖u‖ = min(A_clip = min_seed_distance / 4, natural max ≈ 22–25 Å)` for a `4.0 Å` RMS field and
+`max‖∇u‖ ≈ (1.1–1.8) · max‖u‖ / ℓ`, the `80.0 Å` warp default for `correlation_length` keeps G6 well
+below `0.5` across ordinary boxes: measured with 10 seeds per point over 60–480 Å cubic periodic boxes
+(`N = 6–64`) and `[160, 160, 60]` / `[360, 360, 80]` film boxes with one free axis (`N = 6–27`), the G6
+failure rate at `amplitude: 4.0` was 89 % at `ℓ = 15 Å`, 41 % at `ℓ = 40 Å`, 6.8 % at `ℓ = 50 Å`, and
+0 % at `ℓ = 60` and `80 Å`, with a worst `max‖∇u‖` at `ℓ = 80 Å` of `0.410` across all those boxes and
+925, 1000 and 1500 Å boxes (`N = 12–256`).
 
 ## 4. Self-affine spectrum — why `warp` cannot use it (the rough-boundary backend lives in §4b)
 
@@ -187,13 +227,25 @@ lives entirely in §4b, since `perturbed_distance` is its only consumer.
 ## 4b. Perturbed-distance — genuinely self-affine grain boundaries
 
 **What it does.** `method: perturbed_distance` replaces the flat-Voronoi
-membership test itself with a perturbed-distance argmin, using an
-**independent per-grain scalar field** `η_i` rather than a single shared
-displacement field:
+membership test itself with a perturbed-distance argmin, using a scalar field
+`η_i` per grain (grains that cannot touch share one, see below) rather than a
+single shared displacement field:
 
 $$
 \mathrm{grain\_of}(x) = \operatorname*{argmin}_i \left[ d_{\mathrm{pbc}}(x, s_i) - \mathrm{amplitude} \cdot \eta_i(x) \right]
 $$
+
+**Fields and the conflict graph.** One field is synthesized per colour of a greedy colouring of a
+conflict graph over the grains, and every grain of one colour shares that field. Two grains that can touch
+must never share one: the shared term would cancel in the argmin difference and their boundary would
+degenerate to the flat bisector. The conflict graph is therefore a superset of every pair that can touch,
+for any amplitude up to the seed-containment ceiling: the flat face-sharing pairs, the circumradius-overlap
+pairs (`D_ij ≤ r_i + r_j + 4·a_max·ETA_CLIP`), and the pairs that can touch inside the flat cell of a
+third grain `k` larger than their own (`D_ik, D_jk ≤ 2 r_k + 2·a_max·ETA_CLIP` and
+`D_ij ≤ 2 r_k + 4·a_max·ETA_CLIP`). The colouring of the first two sets is kept, and only the grains that
+the third set puts in conflict are recoloured (a deterministic repair, no random numbers), so a
+configuration whose first two sets are already complete (the shipped examples) is unchanged; a larger
+grain count can need a few more colours, hence more fields.
 
 Each `η_i` is drawn from the same `synthesize_grf` machinery `warp` uses for
 its displacement field (`tessellation/warp.py`, shared verbatim) with either
@@ -385,7 +437,7 @@ diagram: each seed carries an additive radius, so cells meet on hyperbolic
 
 | Field | Meaning | Default |
 |-------|---------|---------|
-| `weight_sigma` | weight spread σ_w (Å). **Constraint:** `σ_w ≤ min_seed_distance / 6` | `0.0` |
+| `weight_sigma` | weight spread σ_w (Å). **Constraint:** `σ_w ≤ min_seed_distance / 6` (Rule 9; also for a `warp` over `base: additive_weights`) | `0.0` |
 
 **Anisotropic** (`method: anisotropic`) — a per-grain ellipsoidal metric
 (grain-boundary power-diagram family), producing **elongated** grains for
@@ -405,6 +457,10 @@ columnar or rolled textures.
 > (`examples/grain_geometry/cu_curved_sizes.yaml`). See
 > [physics.md §3](physics.md#3-tessellation) for why only the power/SDOT
 > backend targets volumes exactly.
+
+Ownership under the anisotropic metric is exact: `owns` and `grain_of` decide a point
+over every periodic image that can matter, also beyond the 27 nearest replicas,
+so no point is dropped or filled twice even for strongly elongated grains in a small box.
 
 ```yaml
 # examples/grain_geometry/fe_bcc_anisotropic.yaml — elongated grains
@@ -438,6 +494,20 @@ over-counts boundary voxels by a `√3` geometric factor; the analysis accounts 
 this. The `analysis.voxel_grid` resolution is capped at
 `VOXEL_GRID_MAX = 384³`.
 
+- **Distance margin.** The margin of an imported grain is a signed Euclidean distance transform between voxel
+  centres, so boundary positions are quantised to the grid: the bias is of the order of the voxel edge `h`
+  (at most about `h`; half a voxel for an axis-aligned boundary). It serves the overlap policies, the doping
+  classification and `gb_margin`; it is not a sub-voxel distance, and it is not differentiable into a
+  curvature: `analysis.gb_curvature` is refused for an imported field (Rule 25, and the analysis API refuses
+  too).
+- **Atoms on a window edge.** Ownership is the label match inside a per-axis window around the centroid of
+  the grain. Atoms exactly on a periodic window edge or on a free wall of the imported grid are owned once,
+  with the band `SINGLE_WINDOW_TOL` of the box edge (on a free axis both wall planes are kept). Atoms exactly
+  on a label boundary between two grains of a fully commensurate lattice may still be lost or doubled: which
+  grain wins a voxel tie is decided by the grid, not by the lattice.
+- **Digest.** The SHA-256 of the label file is resolved into the configuration and re-checked after the file
+  is read (G1).
+
 ```yaml
 # examples/voxel_import/fe_voxel_import.yaml — import a label field
 boundaries:
@@ -469,7 +539,7 @@ boundaries: {geometry: flat}
 | `curved.hurst` | perturbed_distance + self_affine | G13 (warn): `|Ĥ − H| ≤ 0.15` |
 | `curved.l_min` | perturbed_distance + self_affine | `≥ 2·h_field` (grid Nyquist), `< l_max` |
 | `curved.l_max` | perturbed_distance + self_affine | `≤ min(L)/2` |
-| `curved.weight_sigma` | additive weights | `≤ min_seed_distance / 6` |
+| `curved.weight_sigma` | additive weights (also a warp base) | `≤ min_seed_distance / 6` (Rule 9) |
 | `curved.aspect_ratio_range` | anisotropic | both `> 0`, `min ≤ max` |
 | warp field gradient | warp (gaussian spectrum only) | G6: `max‖∇u‖ < 0.5` |
 | `curved.amplitude` | perturbed_distance | seed-containment guard: `≤ min_seed_distance / 12` (n/a for G6); under `amplitude_convention: reference_wavelength`, the REALIZED total-RMS-equivalent amplitude (`amplitude / κ`) is what is actually checked — Rule 29(d) |

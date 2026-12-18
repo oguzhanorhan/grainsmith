@@ -341,9 +341,19 @@ boundaries: {geometry: flat}
 <h2 id="3-curved--domain-warped-voronoi-gaussian-spectrum">3. Curved — domain-warped Voronoi (Gaussian spectrum)</h2>
 <p><strong>What it does.</strong> The <code>curved</code> geometry with <code>method: warp</code> (the default curved
 method) takes a flat (or power) base tessellation and <strong>displaces space</strong> by a
-smooth, periodic, divergence-free Gaussian random field (GRF). Straight Voronoi
-faces become gently curved surfaces, mimicking the wavy grain boundaries seen in
-real microstructures — without changing grain topology or adjacency.</p>
+smooth, periodic Gaussian random field (GRF) whose three components are
+<strong>independent</strong> scalar fields. No solenoidal projection is applied, so the
+displacement is not volume-preserving: cell volumes change, and with
+<code>grains.size_distribution</code> gate G24 re-measures the final volumes against the
+targets. Straight Voronoi faces become gently curved surfaces, mimicking the wavy
+grain boundaries seen in real microstructures — without changing grain topology
+or adjacency.</p>
+<p>With <code>geometry: curved</code> and no <code>curved:</code> block (or a <code>method: warp</code> block that
+leaves <code>correlation_length</code> unset) the defaults of the table below are used
+(method <code>warp</code>, <code>amplitude: 4.0</code>, <code>correlation_length: 80.0</code>); they are
+resolved into <code>resolved_config.yaml</code> at G1 and checked by Rules 7–9 like an
+explicit block. (Non-warp curved methods without <code>correlation_length</code> keep the
+schema field default <code>15.0</code>.)</p>
 <p><strong>Parameters</strong> (<code>boundaries.curved</code>, <code>method: warp</code>, <code>spectrum: gaussian</code>):</p>
 <table>
 <thead>
@@ -361,7 +371,7 @@ real microstructures — without changing grain topology or adjacency.</p>
 </tr>
 <tr>
 <td><code>base</code></td>
-<td>base tessellation to warp: <code>flat</code>, <code>power</code>, <code>additive_weights</code>, <code>anisotropic</code></td>
+<td>base tessellation to warp: <code>flat</code>, <code>power</code>, <code>additive_weights</code> (<code>weight_sigma ≤ min_seed_distance / 6</code>, Rule 9), <code>anisotropic</code>. With <code>grains.size_distribution</code> the base is the SDOT power diagram: use <code>flat</code> (implied) or <code>power</code>; <code>additive_weights</code> / <code>anisotropic</code> are refused (Rule 10) and <code>summary.csv</code> reports <code>power</code></td>
 <td><code>flat</code></td>
 </tr>
 <tr>
@@ -371,8 +381,8 @@ real microstructures — without changing grain topology or adjacency.</p>
 </tr>
 <tr>
 <td><code>correlation_length</code></td>
-<td>Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries</td>
-<td><code>15.0</code></td>
+<td>Gaussian correlation length ℓ (Å) — the boundary "waviness wavelength"; larger ℓ = smoother, more gently curved boundaries (resolved to <code>80.0</code> when omitted under <code>method: warp</code>; schema default <code>15.0</code> for other methods)</td>
+<td><code>80.0</code></td>
 </tr>
 </tbody>
 </table>
@@ -383,15 +393,43 @@ real microstructures — without changing grain topology or adjacency.</p>
   amplitude is hard-capped at <code>min_seed_distance / 4</code> (so a displaced point never
   crosses into a non-neighbouring cell), and the field gradient is bounded by
   <code>WARP_GRAD_MAX = 0.5</code> (<code>max‖∇u‖ &lt; 0.5</code>). Requesting a larger <code>amplitude</code> than
-  the cap raises at construction.</li>
+  the cap raises at construction. <code>max‖∇u‖</code> is the exact supremum of the Frobenius
+  norm of the Jacobian of the trilinear interpolant the tessellation evaluates
+  (forward edge differences at the cell vertices, where the maximum lies), not a
+  central-difference sample, which under-estimates it by a few per cent and cannot
+  see a voxel-to-voxel alternation. Where ‖u‖ saturates at the cap the gradient
+  scales with <code>A_clip / ℓ</code> (<code>A_clip = min_seed_distance / 4</code>) whatever the
+  <code>amplitude</code>: a shorter <code>correlation_length</code> is what trips the guard.</li>
+<li><strong>Free surfaces.</strong> On a non-periodic axis the wall-normal component of <code>u</code> is
+  tapered to zero at the free walls over <code>D = max(ℓ, 2·max‖u‖)</code> (C¹ smoothstep), so
+  a warped grain never leaves the box and the free surface is not moved; the
+  tangential components and every periodic axis are untouched (a fully periodic
+  run is unchanged). G6 is evaluated on the tapered field, and the taper length
+  is recorded in <code>diagnostics/warp_field_stats.dat</code> (<code>wall_taper_length</code>, verbose
+  ≥ 3, only when a free axis exists).</li>
+<li><strong><code>margin</code> is a proxy.</strong> The signed boundary distance of a warped grain is the margin of the base cell
+  evaluated at the warped point <code>x + u(x)</code>: monotone and exact up to the local metric distortion
+  (<code>‖∇u‖ &lt; 0.5</code>), with the right sign everywhere, but not a certified Euclidean distance to the warped
+  boundary and not proven 1-Lipschitz in the unwarped coordinate. The warp therefore offers no certified
+  shell bound to the overlap search (the search covers every atom), and <code>gb_margin</code> and the doping
+  shell read the proxy. The boundary with the grain's own periodic image is the one of the base margin.</li>
 </ul>
 <pre><code class="language-yaml"># examples/grain_geometry/fcc_cu_curved_warp.yaml — curved boundaries, Gaussian spectrum
-box: {lengths: [80.0, 80.0, 80.0]}
-grains: {number: 12}
+box: {lengths: [480.0, 480.0, 480.0]}
+grains: {number: 8}
 boundaries:
   geometry: curved
-  curved: {method: warp, amplitude: 4.0, correlation_length: 15.0}
+  curved: {method: warp, amplitude: 25.0, correlation_length: 130.0}
 </code></pre>
+<p>For this box and grain count the cap is <code>min_seed_distance / 4 = 37.2 Å</code> and <code>ℓ = 130 Å</code> gives
+<code>max‖∇u‖ = 0.473</code>; <code>ℓ = 120 Å</code> gives 0.508 and aborts at G6. Because the field is rescaled so that
+<code>max‖u‖ = min(A_clip = min_seed_distance / 4, natural max ≈ 22–25 Å)</code> for a <code>4.0 Å</code> RMS field and
+<code>max‖∇u‖ ≈ (1.1–1.8) · max‖u‖ / ℓ</code>, the <code>80.0 Å</code> warp default for <code>correlation_length</code> keeps G6 well
+below <code>0.5</code> across ordinary boxes: measured with 10 seeds per point over 60–480 Å cubic periodic boxes
+(<code>N = 6–64</code>) and <code>[160, 160, 60]</code> / <code>[360, 360, 80]</code> film boxes with one free axis (<code>N = 6–27</code>), the G6
+failure rate at <code>amplitude: 4.0</code> was 89 % at <code>ℓ = 15 Å</code>, 41 % at <code>ℓ = 40 Å</code>, 6.8 % at <code>ℓ = 50 Å</code>, and
+0 % at <code>ℓ = 60</code> and <code>80 Å</code>, with a worst <code>max‖∇u‖</code> at <code>ℓ = 80 Å</code> of <code>0.410</code> across all those boxes and
+925, 1000 and 1500 Å boxes (<code>N = 12–256</code>).</p>
 <h2 id="4-self-affine-spectrum--why-warp-cannot-use-it-the-rough-boundary-backend-lives-in-4b">4. Self-affine spectrum — why <code>warp</code> cannot use it (the rough-boundary backend lives in §4b)</h2>
 <p><strong>History.</strong> Earlier versions of grainsmith let <code>warp</code> take <code>spectrum:
 self_affine</code> — a <strong>band-limited power law</strong> amplitude spectrum in place of
@@ -428,10 +466,21 @@ math, its parameters, the narrow-band trap, and a worked example — now
 lives entirely in §4b, since <code>perturbed_distance</code> is its only consumer.</p>
 <h2 id="4b-perturbed-distance--genuinely-self-affine-grain-boundaries">4b. Perturbed-distance — genuinely self-affine grain boundaries</h2>
 <p><strong>What it does.</strong> <code>method: perturbed_distance</code> replaces the flat-Voronoi
-membership test itself with a perturbed-distance argmin, using an
-<strong>independent per-grain scalar field</strong> <code>η_i</code> rather than a single shared
-displacement field:</p>
+membership test itself with a perturbed-distance argmin, using a scalar field
+<code>η_i</code> per grain (grains that cannot touch share one, see below) rather than a
+single shared displacement field:</p>
 <div class="math-display">\[ \mathrm{grain\_of}(x) = \operatorname*{argmin}_i \left[ d_{\mathrm{pbc}}(x, s_i) - \mathrm{amplitude} \cdot \eta_i(x) \right] \]</div>
+<p><strong>Fields and the conflict graph.</strong> One field is synthesized per colour of a greedy colouring of a
+conflict graph over the grains, and every grain of one colour shares that field. Two grains that can touch
+must never share one: the shared term would cancel in the argmin difference and their boundary would
+degenerate to the flat bisector. The conflict graph is therefore a superset of every pair that can touch,
+for any amplitude up to the seed-containment ceiling: the flat face-sharing pairs, the circumradius-overlap
+pairs (<code>D_ij ≤ r_i + r_j + 4·a_max·ETA_CLIP</code>), and the pairs that can touch inside the flat cell of a
+third grain <code>k</code> larger than their own (<code>D_ik, D_jk ≤ 2 r_k + 2·a_max·ETA_CLIP</code> and
+<code>D_ij ≤ 2 r_k + 4·a_max·ETA_CLIP</code>). The colouring of the first two sets is kept, and only the grains that
+the third set puts in conflict are recoloured (a deterministic repair, no random numbers), so a
+configuration whose first two sets are already complete (the shipped examples) is unchanged; a larger
+grain count can need a few more colours, hence more fields.</p>
 <p>Each <code>η_i</code> is drawn from the same <code>synthesize_grf</code> machinery <code>warp</code> uses for
 its displacement field (<code>tessellation/warp.py</code>, shared verbatim) with either
 a single Gaussian scale (<code>spectrum: gaussian</code>) or a <strong>band-limited power
@@ -644,7 +693,7 @@ diagram: each seed carries an additive radius, so cells meet on hyperbolic
 <tbody>
 <tr>
 <td><code>weight_sigma</code></td>
-<td>weight spread σ_w (Å). <strong>Constraint:</strong> <code>σ_w ≤ min_seed_distance / 6</code></td>
+<td>weight spread σ_w (Å). <strong>Constraint:</strong> <code>σ_w ≤ min_seed_distance / 6</code> (Rule 9; also for a <code>warp</code> over <code>base: additive_weights</code>)</td>
 <td><code>0.0</code></td>
 </tr>
 </tbody>
@@ -680,6 +729,9 @@ volumes, use <code>method: warp</code> over <code>base: power</code>
 <a href="physics.html#3-tessellation">physics.md §3</a> for why only the power/SDOT
 backend targets volumes exactly.</p>
 </blockquote>
+<p>Ownership under the anisotropic metric is exact: <code>owns</code> and <code>grain_of</code> decide a point
+over every periodic image that can matter, also beyond the 27 nearest replicas,
+so no point is dropped or filled twice even for strongly elongated grains in a small box.</p>
 <pre><code class="language-yaml"># examples/grain_geometry/fe_bcc_anisotropic.yaml — elongated grains
 boundaries:
   geometry: curved
@@ -704,6 +756,21 @@ sampled). See the <a href="config_reference.html">configuration reference</a> fo
 over-counts boundary voxels by a <code>√3</code> geometric factor; the analysis accounts for
 this. The <code>analysis.voxel_grid</code> resolution is capped at
 <code>VOXEL_GRID_MAX = 384³</code>.</p>
+<ul>
+<li><strong>Distance margin.</strong> The margin of an imported grain is a signed Euclidean distance transform between voxel
+  centres, so boundary positions are quantised to the grid: the bias is of the order of the voxel edge <code>h</code>
+  (at most about <code>h</code>; half a voxel for an axis-aligned boundary). It serves the overlap policies, the doping
+  classification and <code>gb_margin</code>; it is not a sub-voxel distance, and it is not differentiable into a
+  curvature: <code>analysis.gb_curvature</code> is refused for an imported field (Rule 25, and the analysis API refuses
+  too).</li>
+<li><strong>Atoms on a window edge.</strong> Ownership is the label match inside a per-axis window around the centroid of
+  the grain. Atoms exactly on a periodic window edge or on a free wall of the imported grid are owned once,
+  with the band <code>SINGLE_WINDOW_TOL</code> of the box edge (on a free axis both wall planes are kept). Atoms exactly
+  on a label boundary between two grains of a fully commensurate lattice may still be lost or doubled: which
+  grain wins a voxel tie is decided by the grid, not by the lattice.</li>
+<li><strong>Digest.</strong> The SHA-256 of the label file is resolved into the configuration and re-checked after the file
+  is read (G1).</li>
+</ul>
 <pre><code class="language-yaml"># examples/voxel_import/fe_voxel_import.yaml — import a label field
 boundaries:
   geometry: voxel_import
@@ -761,8 +828,8 @@ boundaries: {geometry: flat}
 </tr>
 <tr>
 <td><code>curved.weight_sigma</code></td>
-<td>additive weights</td>
-<td><code>≤ min_seed_distance / 6</code></td>
+<td>additive weights (also a warp base)</td>
+<td><code>≤ min_seed_distance / 6</code> (Rule 9)</td>
 </tr>
 <tr>
 <td><code>curved.aspect_ratio_range</code></td>

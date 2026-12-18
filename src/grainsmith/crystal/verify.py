@@ -8,7 +8,7 @@ import spglib
 
 from grainsmith.constants import VERIFY_SYMPREC
 from grainsmith.crystal.cell import CellPar, cell_matrix
-from grainsmith.crystal.spacegroup import Basis
+from grainsmith.crystal.spacegroup import Basis, composition_key
 from grainsmith.errors import CrystalError
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,17 @@ def verify_spacegroup(
     Returns the dataset dict for logging (Wyckoff letters, site symmetries).
     Raises CrystalError if verification fails.
 
+    *symprec* is the spglib tolerance: the pipeline passes VERIFY_SYMPREC for a
+    manual space group and the user's ``crystal.cif.symprec`` for a CIF crystal
+    (the tolerance the group was detected at and the one summary.csv /
+    METHODS.md report).
+
+    Atom types handed to spglib are SITE COMPOSITIONS (``composition_key``): a
+    fully occupied site is its element, an occupancy site is its (element,
+    fraction) mixture.  Two sites with the same dominant element but different
+    mixtures are different types; two sites with the same mixture (written in
+    any key order) are the same type.
+
     IMPORTANT: Uses ATTRIBUTE access on the spglib dataset (not dict-style — deprecated in ≥2.x).
     """
     A = cell_matrix(cellpar.a, cellpar.b, cellpar.c,
@@ -33,10 +44,13 @@ def verify_spacegroup(
     # spglib wants lattice as (3,3) with ROW vectors = transposed A
     lattice = A.T.tolist()
     positions = basis.frac.tolist()
-    # Map species to integers (spglib needs atomic numbers or arbitrary ints per species)
-    unique_species = sorted(set(basis.species))
-    species_map = {s: i + 1 for i, s in enumerate(unique_species)}
-    numbers = [species_map[s] for s in basis.species]
+    # One spglib type per distinct site composition (arbitrary ints are fine; for
+    # fully occupied sites the keys sort by element, i.e. the same numbering as
+    # sorting the element symbols).
+    keys = [composition_key(sp, occ)
+            for sp, occ in zip(basis.species, basis.occupancy, strict=True)]
+    type_of = {k: i + 1 for i, k in enumerate(sorted(set(keys)))}
+    numbers = [type_of[k] for k in keys]
 
     cell = (lattice, positions, numbers)
     dataset = spglib.get_symmetry_dataset(cell, symprec=symprec)
@@ -81,12 +95,36 @@ def verify_spacegroup(
     }
 
 
+def _canonical_wyckoff_letter(letter: str, sg_number: int | None = None) -> str:
+    """The spglib spelling of a user-written Wyckoff letter ('' if none).
+
+    A leading multiplicity is ignored ("4c" -> "c").  Letters a-z are matched
+    case-insensitively, so "B" and "4A" are the legacy spellings of "b" and "4a".
+
+    The one position that is not an a-z letter is the 27th position of space
+    group 47 (Pmmm general position, written with the Greek letter alpha in the
+    ITA tables); spglib spells it with the upper-case ``"A"``.
+    * ``"α"`` / ``"alpha"`` (any case, with or without multiplicity) always mean
+      spglib's ``"A"``: there is no a-z reading of them.
+    * a bare ``"A"`` means alpha ONLY when *sg_number* == 47.  In every other
+      group, and when *sg_number* is None (a direct caller that does not say
+      which group it is checking), it folds to ``"a"`` as before.
+    """
+    token = "".join(ch for ch in letter if ch.isalpha())
+    if token.lower() in ("α", "alpha"):
+        return "A"
+    if token == "A" and sg_number == 47:
+        return "A"
+    return token.lower()
+
+
 def verify_wyckoff_letters(
     sites: list[tuple[list[float], str | None]],
     basis: Basis,
     wyckoff_letters: list[str],
     tol: float = 1e-5,
     strict: bool = True,
+    sg_number: int | None = None,
 ) -> None:
     """Verify user-supplied Wyckoff letters against spglib's assignment
     (gate G2 extension, §7: "letter optional → verified").
@@ -95,7 +133,9 @@ def verify_wyckoff_letters(
     ----------
     sites : list of (coords, letter)
         Representative fractional coordinates and the optional letter from
-        the config (e.g. "a" or "4c" — a leading multiplicity is ignored).
+        the config (e.g. "a" or "4c" — a leading multiplicity is ignored; the
+        alpha position of SG 47 is written "α" or "alpha" in any group, or a
+        bare "A" when *sg_number* is 47, see :func:`_canonical_wyckoff_letter`).
     basis : Basis
         Expanded orbit; row order matches *wyckoff_letters*.
     wyckoff_letters : list of str
@@ -112,6 +152,10 @@ def verify_wyckoff_letters(
         (1/8,1/8,1/8) while spglib reports 'b' for that orbit.  Pass
         ``strict=False`` in that case: mismatches log a warning instead
         of raising.
+    sg_number : int or None
+        ITA number of the group being checked.  Only used to read a bare
+        upper-case "A": alpha (spglib's 27th position) in SG 47, the legacy
+        folding to "a" everywhere else and when None.
 
     Raises
     ------
@@ -123,7 +167,7 @@ def verify_wyckoff_letters(
     for coords, letter in sites:
         if letter is None:
             continue
-        expected = "".join(ch for ch in letter if ch.isalpha()).lower()
+        expected = _canonical_wyckoff_letter(letter, sg_number)
         if not expected:
             raise CrystalError(
                 f"Invalid Wyckoff letter {letter!r} for site {coords}: "
@@ -140,11 +184,13 @@ def verify_wyckoff_letters(
                 f"orbit (min fractional distance {dist[idx]:.2e}) — "
                 "internal orbit-expansion error."
             )
-        detected = wyckoff_letters[idx].lower()
+        detected = wyckoff_letters[idx]       # spglib's own spelling, case-sensitive
         if detected != expected:
+            shown = f"'{detected}'" + (" (alpha, the 27th position of SG 47)"
+                                       if detected == "A" else "")
             msg = (
                 f"Wyckoff letter mismatch for site {coords}: config says "
-                f"{letter!r} but spglib assigns '{detected}'. Fix the "
+                f"{letter!r} but spglib assigns {shown}. Fix the "
                 "letter (or drop it — it is optional) or check the "
                 "coordinates."
             )

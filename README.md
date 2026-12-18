@@ -91,8 +91,8 @@ GB-targeted doping, and multi-million-atom production runs. **Start at
   writers wrap to `[0, L)` on periodic axes at write time. On free axes,
   bounds are `0 … L + vacuum` with atoms shifted by `+vacuum/2`.
 - **Determinism:** one master seed → named child streams (`seeding`,
-  `orientation`, `fields`, `occupancy`, `sizes`, `mdf`, `doping`) via
-  `SeedSequence.spawn()`; `np.random.*` module functions are forbidden.
+  `orientation`, `fields`, `occupancy`, `sizes`, `mdf`, `doping`, `twins`,
+  `amorphous`) via `SeedSequence.spawn()`; `np.random.*` module functions are forbidden.
   Re-running an identical config on the same machine reproduces every output
   byte-for-byte (timestamps aside), for any `--jobs` value — see
   [*Reproducibility*](#reproducibility) below for what survives a change of
@@ -225,17 +225,39 @@ These are stated up front to pre-empt surprises:
   possible — a passing G7 is not by itself proof of a defect-free periodic
   crystal.
 - CSL Σ assignment is restricted to cubic point groups.
+- Amorphous (glass) phases are supported as windows of a user-supplied periodic
+  glass cell (`phase_kind: amorphous`, Rule 30): a detected-P1 cell of more than
+  64 atoms must say whether it is `amorphous` or `crystalline`. grainsmith does
+  not generate or relax the glass; every grain of an amorphous phase is a random
+  translation (and rotation) of the cell, must be smaller than the cell (gate
+  G34), and has no orientation, misorientation or CSL (no texture, `mdf_target`,
+  CSL, doping or twins with it). The overlap length is the g(r) first peak of the
+  cell instead of `d_nn`; intergranular amorphous films, relaxation and MD are
+  not part of the model (`docs/physics.md` §11).
+  A multiphase run uses ONE overlap cutoff, 0.85 × the smallest phase length
+  scale (Cu + the example glass: 0.85 · min(2.556, 2.47) Å = 2.0995 Å, also on
+  Cu–Cu boundaries); the value used and every phase's `d_nn`/`d_ref` are
+  reported, there is no per-phase-pair cutoff. Building the glass cell is
+  O(N²) in its atom count (the pairwise cross-site coincidence check in
+  `crystal.spacegroup.expand_wyckoff`, a pure-Python double loop; the 3 000-atom
+  example cell takes about a minute in `load_config` + crystal build), so cells
+  of 10⁴–10⁵ atoms (needed for grains ≳ 100 Å, gate G34) are not yet practical.
 - Voxel/curved-geometry estimators (sphericity, S_V, triple-junction L_V)
   carry a geometric bias — oblique boundary area is over-counted by up to
   **√3** — and are reported per section in `statistics.csv` (with an
   `estimator` tag) rather than silently corrected; flat, power/Laguerre and
-  single-crystal geometries use exact polyhedral values.
+  single-crystal geometries use exact polyhedral values. A voxel-counted volume
+  can also be `0` for a piece thinner than one voxel (a thin twin lamella): the
+  `volume_A3` of that grain in `grains.csv` reads `0`, and such grains are left
+  out of the grain-size and sphericity statistics and counted in an
+  `n_unresolved` row of those `statistics.csv` sections.
 - The GB-curvature estimator samples face interiors only, so the per-grain
-  Gauss–Bonnet residual (gate G21) routinely exceeds one topological unit
-  (4π) on curved runs, including near-flat ones. It is a warn-only fidelity
-  signal for that estimator, not a defect in the structure — G3/G4
-  (volume/topology) and G7 (minimum distance) certify the structure
-  independently.
+  Gauss–Bonnet integral (gate G21) is not a closed-surface total: it is nonzero
+  in general and can exceed one topological unit (4π) on strongly curved or
+  rough boundaries (near-flat runs sit at ≈ 0; `self_affine` needs
+  `analysis.voxel_grid` with `h ≤ l_min/8`). It is a warn-only diagnostic of the
+  curvature estimate, not a defect in the structure — G3/G4 (volume/topology)
+  and G7 (minimum distance) certify the structure independently.
 - The log-normal grain-size KS p-value uses *fitted* parameters and is
   therefore optimistic (the Lilliefors caveat).
 - At the grain counts typical of MD (≈ 8–100), a prescribed log-normal

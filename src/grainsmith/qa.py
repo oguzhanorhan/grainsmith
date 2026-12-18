@@ -16,7 +16,9 @@ grain-count and volume fractions. G26 closes the LAST gap in that group:
 G22/odf_drift_max control the TESSELLATION-volume-weighted ODF, but the
 artefact shipped to an MD user is ATOM-count weighted, and G26 measures
 the (atoms/grain)^(-1/3) discretisation floor between the two.
-All results land in summary.csv regardless of which gates a given run
+G27-G32 are recorded only for runs with a ``twins:`` block (coherent-twin
+generator, docs/physics.md); they re-measure the construction from the finished
+geometry. All results land in summary.csv regardless of which gates a given run
 exercises.
 
 Gate locations
@@ -92,6 +94,46 @@ G26 atomistic ODF-weighting discretisation → gate_g26_odf_weighting_floor
                                             atom-count weight, the gap
                                             odf_drift_max does NOT cover —
                                             see docstring below)
+
+G27 twin geometry closure                 → gate_g27_twin_closure (hard;
+                                            ``twins:`` runs only — volume per
+                                            TRD, box volume and per-piece
+                                            surface area closure, exact
+                                            polytope path)
+G28 coherent-twin registry                → gate_g28_twin_registry (hard;
+                                            every coherent {111} contact is a
+                                            perfect 3-D twin, re-measured, and
+                                            no atom is deleted at a listed
+                                            coherent contact -- image-aware
+                                            ledger)
+G29 lamella thickness                     → gate_g29_twin_thickness (hard;
+                                            mirror-layer separation >= s_min
+                                            and cut-plane layers >= m_min)
+G30 identity contacts                     → gate_g30_twin_identity (hard; no
+                                            same-orientation contact with a
+                                            NEW misfit)
+G31 twin-target fidelity                  → gate_g31_twin_targets (warn-only;
+                                            achieved vs target for f3 / f9,
+                                            capacity report)
+G32 self-join level                       → gate_g32_selfjoin (warn-only;
+                                            OK/INFO/WARN/SEVERE of the
+                                            TRD-touches-own-image artefact)
+
+G33-G35 are recorded only for runs with an amorphous phase
+(``crystal.phase_kind: amorphous``, Rule 30; docs/physics.md section 11):
+
+G33 glass cutoff vs the glass' own pairs  → gate_g33_glass_cutoff (hard; the
+                                            resolved overlap cutoff must lie
+                                            below the glass cell's shortest
+                                            pair, else the cell's own atoms
+                                            would count as overlaps)
+G34 no artificial periodicity             → gate_g34_glass_periodicity (hard;
+                                            every amorphous grain's diameter
+                                            < the cell's shortest lattice
+                                            vector, checked BEFORE the fill)
+G35 g(r) of the output grains vs input    → gate_g35_glass_gr (warn-only;
+                                            relative L2 over the interior
+                                            atoms, boundary shell excluded)
 
 Construction-enforced gates raise immediately; the evaluator functions here
 return GateResult so the pipeline can record every outcome into summary.csv.
@@ -193,20 +235,29 @@ class QAGates:
 
 def gate_g3_voxel(volumes: np.ndarray, box_lengths: np.ndarray,
                   voxel_size: np.ndarray) -> GateResult:
-    """G3, curved geometry: Σ grain voxel volumes == box volume within one
-    voxel layer of the box surface (hard)."""
+    """G3, curved geometry: Σ grain voxel volumes == box volume (hard).
+
+    Every voxel of the analysis grid carries exactly one grain label and the voxel volume is
+    ``prod(L / shape)``, so the sum is the box volume to rounding; the tolerance is the one of the flat
+    gate (``VOL_REL_TOL`` of the box volume).  A grid that lost voxels (a label outside ``0 .. n-1``,
+    a truncated label field) is a defect, however thin: the former tolerance of one surface voxel layer
+    was 18.75 % of the box at 32³.
+
+    *voxel_size* is kept in the signature for the existing call sites; it no longer enters the
+    tolerance."""
+    from grainsmith.constants import VOL_REL_TOL
+
     L = np.asarray(box_lengths, dtype=np.float64)
     box_vol = float(np.prod(L))
     total = float(np.sum(volumes))
-    h = float(np.max(voxel_size))
-    surface_layer = 2.0 * h * (L[0] * L[1] + L[1] * L[2] + L[0] * L[2])
     err = abs(total - box_vol)
+    tol = VOL_REL_TOL * box_vol
     return GateResult(
         gate="G3",
-        passed=err <= surface_layer,
+        passed=err <= tol,
         measured=err / box_vol,
         message=(f"voxel volume sum {total:.6g} vs box {box_vol:.6g} Å³ "
-                 f"(tolerance: 1 voxel layer = {surface_layer:.4g} Å³)"),
+                 f"(tolerance: {VOL_REL_TOL:g} of the box volume = {tol:.4g} Å³)"),
     )
 
 
@@ -230,6 +281,17 @@ def gate_g7_min_distance(atoms, cutoff: float, periodic: list[bool],
     )
 
     L = np.asarray(box_lengths, dtype=np.float64)
+    if not math.isfinite(cutoff):
+        # fail closed: a NaN/inf cutoff finds no pair "closer than" it and used to pass
+        return GateResult("G7", False, float("nan"),
+                          f"overlap cutoff {cutoff} A is not finite: the minimum-distance check "
+                          "cannot be evaluated, refused")
+    if cutoff <= 0:
+        # fail closed: no pair is "closer than" a zero or negative length, so the check would pass
+        # (or, for a negative value, report a meaningless count) whatever the structure
+        return GateResult("G7", False, float("nan"),
+                          f"overlap cutoff {cutoff} A is not positive: the minimum-distance check "
+                          "cannot be evaluated, refused")
     if len(atoms) < 2:
         return GateResult("G7", True, 0, "fewer than 2 atoms")
     # workers == jobs: the pair SET is worker-count invariant by
@@ -260,23 +322,118 @@ def gate_g7_min_distance(atoms, cutoff: float, periodic: list[bool],
     )
 
 
+def _all_finite(*values: Any) -> bool:
+    """True when every scalar / array in *values* is finite (no NaN, no inf).
+
+    A warn level written as ``x > tol`` is False for NaN, so a gate whose measurement FAILED
+    numerically (NaN) used to print ``ok``; every such level also tests this."""
+    return all(bool(np.all(np.isfinite(np.asarray(v, dtype=np.float64)))) for v in values)
+
+
+_NONFINITE_NOTE = " -- non-finite measurement (NaN/inf): the diagnostic could not be evaluated"
+"""Appended to the message of a warn gate whose measured value is NaN/inf."""
+
+
+def free_wall_weighted_count(pos: np.ndarray, box_lengths: np.ndarray,
+                             periodic: list[bool]) -> float:
+    """Volume-equivalent atom count ``N_eff = sum_i 2^(-k_i)`` of a free-surface box.
+
+    ``k_i in {0,1,2,3}`` is the number of FREE (non-periodic) box walls the atom sits ON
+    (coordinate within ``SINGLE_WINDOW_TOL * L`` of 0 or L, i.e. the wall planes that ``fill_grain``
+    clamps onto the wall).  A crystal that fills a box with free faces keeps BOTH wall planes of a
+    commensurate lattice, so ``N_final`` exceeds ``rho * V``; the Euler-Maclaurin / solid-angle weight
+    (1/2 on a face, 1/4 on an edge, 1/8 on a corner) restores it exactly: Cu(100) 10^3 slab
+    4200 -> 4000, 5^3 nanowire 605 -> 500, nanocube 665 -> 500, SC 4^3 nanocube 125 -> 64.
+    Interior atoms and fully periodic boxes have ``k = 0``: ``N_eff == N_final`` exactly (every
+    weight is a power of two, so the sum is exact in float64)."""
+    k = free_wall_k(pos, box_lengths, periodic)
+    if not np.any(k):
+        return float(len(k))
+    return float(np.sum(np.ldexp(1.0, -k)))
+
+
+def free_wall_k(pos: np.ndarray, box_lengths: np.ndarray, periodic: list[bool]) -> np.ndarray:
+    """Per atom, the number ``k_i in {0,1,2,3}`` of FREE (non-periodic) box walls it sits ON
+    (coordinate within ``SINGLE_WINDOW_TOL * L`` of 0 or L); the solid-angle weight of the atom is
+    ``2^(-k_i)`` (:func:`free_wall_weighted_count`).  *pos* must be in the material box ``[0, L]``
+    (the frame of the atom block, before any export shift by the vacuum padding)."""
+    from grainsmith.constants import SINGLE_WINDOW_TOL
+
+    pos = np.asarray(pos, dtype=np.float64).reshape(-1, 3)
+    L = np.asarray(box_lengths, dtype=np.float64)
+    k = np.zeros(len(pos), dtype=np.int64)
+    for ax in range(3):
+        if periodic[ax]:
+            continue
+        tol = SINGLE_WINDOW_TOL * L[ax]
+        k += (np.abs(pos[:, ax]) <= tol) | (np.abs(pos[:, ax] - L[ax]) <= tol)
+    return k
+
+
+def _plain_number(x: float) -> str:
+    """``15.0 -> '15'``, ``197.5 -> '197.5'`` (a count that is a multiple of 1/8, printed without noise)."""
+    return f"{x:.3f}".rstrip("0").rstrip(".")
+
+
 def gate_g8_atom_count(n_final: int, n_deleted: int, rho_atom: float,
-                       box_volume: float) -> GateResult:
+                       box_volume: float, n_eff: float | None = None,
+                       n_deleted_eff: float | None = None) -> GateResult:
     """G8: |N_final − N_est| with N_est = ρ_atom·V_box − deleted;
     warn > 2 % (message), fail > 5 % (hard).  ρ_atom = atoms/Å³ of the
-    ideal crystal (Z_cell / det A)."""
-    n_est = rho_atom * box_volume - n_deleted
+    ideal crystal (Z_cell / det A).
+
+    *n_eff* (optional): the volume-equivalent count of a box with free (non-periodic) faces,
+    :func:`free_wall_weighted_count` -- a commensurate crystal keeps the atoms ON a free wall, which
+    carry only half (face), a quarter (edge) or an eighth (corner) of a lattice site's volume.  When it
+    differs from *n_final* the deviation is measured on *n_eff* and the message prints both counts;
+    otherwise (``None`` or equal) the gate and its message are exactly the plain ones.
+
+    *n_deleted_eff* (optional): the same weight applied to the atoms overlap removal deleted,
+    ``sum_deleted 2^(-k_i)`` (= N_eff of the host before the deletion minus after it): a deleted atom
+    on a free wall removed only ``2^(-k)`` of a site, so ``N_est = rho*V - n_deleted_eff``.  Without
+    an atom deleted on a free wall (every fully periodic run, every random-orientation run) it equals
+    *n_deleted* and the gate, its ``measured`` and its message are exactly the plain ones; otherwise
+    the message ends with the weighted count.  A non-finite input fails the gate (it never reads
+    ``ok``)."""
+    # NaN != n_deleted: a NaN weighted count is "weighted" (and is refused below)
+    w_del = n_deleted_eff if n_deleted_eff is not None and n_deleted_eff != n_deleted else None
+    n_est = rho_atom * box_volume - (n_deleted if w_del is None else w_del)
     if n_est <= 0:
         return GateResult("G8", False, n_est,
                           "theoretical atom count is non-positive")
-    rel = abs(n_final - n_est) / n_est
+    n_cmp: float = n_final
+    corrected = False
+    if n_eff is not None and n_eff != n_final:              # NaN != x: a NaN n_eff is "corrected"
+        corrected = True
+        n_cmp = n_eff
+    if not _all_finite(n_final, n_est, n_cmp):
+        # ``nan > 0.05`` is False: the level used to read "ok" while ``passed`` was False
+        return GateResult(
+            "G8", False, float("nan"),
+            f"FAIL: non-finite atom count (N_final={n_final}, N_est={n_est:.0f}"
+            + (f", N_eff={n_eff}" if corrected else "")
+            + (f", wall-weighted deletions={w_del}" if w_del is not None else "")
+            + "): the atom-count check cannot be evaluated, refused")
+    rel = abs(n_cmp - n_est) / n_est
     level = "FAIL" if rel > 0.05 else ("WARN" if rel > 0.02 else "ok")
+    shown = (f"N_final={n_final} (free-wall weighted N_eff={n_cmp:.1f})" if corrected
+             else f"N_final={n_final}")
+    if w_del is None:
+        deleted_note = ""
+    elif w_del < 0:
+        # a merge of free-wall atoms into a point off the wall RAISES the weighted count: the
+        # "deleted" volume is negative, so say it adds to N_est instead of "less -x deletions"
+        deleted_note = (f"; N_est = rho*V plus {_plain_number(-w_del)} wall-weighted "
+                        f"gain from {n_deleted} deleted atoms merged off the free walls")
+    else:
+        deleted_note = (f"; N_est = rho*V less {_plain_number(w_del)} wall-weighted "
+                        f"deletions of {n_deleted} deleted atoms")
     return GateResult(
         gate="G8",
         passed=rel <= 0.05,
         measured=rel,
-        message=(f"{level}: N_final={n_final} vs N_est={n_est:.0f} "
-                 f"(rel. dev. {rel:.3%}; warn > 2%, fail > 5%)"),
+        message=(f"{level}: {shown} vs N_est={n_est:.0f} "
+                 f"(rel. dev. {rel:.3%}; warn > 2%, fail > 5%{deleted_note})"),
     )
 
 
@@ -292,14 +449,16 @@ def gate_g9_composition(final_counts: dict[str, int],
         x_final = final_counts.get(sp, 0) / n_total if n_total else 0.0
         x_nom = nominal_fractions.get(sp, 0.0)
         drifts[sp] = abs(x_final - x_nom)
-    max_drift = max(drifts.values()) if drifts else 0.0
+    finite = _all_finite(list(drifts.values()))
+    max_drift = (max(drifts.values()) if drifts else 0.0) if finite else float("nan")
     detail = ", ".join(f"{sp}: {d:.3%}" for sp, d in drifts.items())
-    level = "WARN" if max_drift > 0.01 else "ok"
+    level = "WARN" if (not finite or max_drift > 0.01) else "ok"
+    note = "" if finite else _NONFINITE_NOTE
     return GateResult(
         gate="G9",
         passed=True,
         measured=max_drift,
-        message=f"{level}: composition drift per species — {detail}",
+        message=f"{level}: composition drift per species — {detail}{note}",
     )
 
 
@@ -353,14 +512,15 @@ def gate_g12_mdf_target(chi2: float, chi2_max: float) -> GateResult:
     hard failure) — the message carries WARN when the
     distance exceeds the threshold, mirroring the G9 pattern.
     """
-    level = "WARN" if chi2 > chi2_max else "ok"
+    finite = _all_finite(chi2)
+    level = "WARN" if (not finite or chi2 > chi2_max) else "ok"
     return GateResult(
         gate="G12",
         passed=True,
         measured=chi2,
         message=(f"{level}: re-measured MDF-target chi2 distance "
                  f"{chi2:.4f} (threshold {chi2_max:g}; symmetric chi2 "
-                 "over area-weighted bin masses)"),
+                 "over area-weighted bin masses)" + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -381,14 +541,16 @@ def gate_g13_hurst(h_est: float, h_target: float) -> GateResult:
     from grainsmith.constants import HURST_G13_TOL
 
     dev = abs(h_est - h_target)
-    level = "WARN" if dev > HURST_G13_TOL else "ok"
+    finite = _all_finite(dev)
+    level = "WARN" if (not finite or dev > HURST_G13_TOL) else "ok"
     return GateResult(
         gate="G13",
         passed=True,
         measured=h_est,
         message=(f"{level}: back-estimated Hurst H_hat={h_est:.3f} vs "
                  f"target H={h_target:g} (|dev|={dev:.3f}, tol "
-                 f"{HURST_G13_TOL:g}; band-limited PSD fit)"),
+                 f"{HURST_G13_TOL:g}; band-limited PSD fit)"
+                 + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -408,10 +570,15 @@ def gate_g14_commensurate(
             "G14", True, measured=0.0,
             message="ok: no periodic axis — a free-standing single "
                     "crystal has no self-images to match")
-    max_strain = max(strain for _, strain in misfits.values())
     detail = ", ".join(
         f"axis {'xyz'[ax]}: {delta:.3g} A (eps={strain:.3g})"
         for ax, (delta, strain) in sorted(misfits.items()))
+    if not _all_finite([[delta, strain] for delta, strain in misfits.values()]):
+        # ``max`` drops a NaN that is not its first element: {x: ok, y: nan} read "commensurate"
+        return GateResult(
+            "G14", True, measured=float("nan"),
+            message=f"WARN: commensurability misfit — {detail}" + _NONFINITE_NOTE)
+    max_strain = max(strain for _, strain in misfits.values())
     if max_strain <= COMMENSURATE_TOL:
         return GateResult(
             "G14", True, measured=max_strain,
@@ -449,16 +616,18 @@ def gate_g15_phase_fractions(
     detail = ", ".join(
         f"{nm}: {a:.4f} vs {t:.4f}"
         for nm, a, t in zip(names, achieved, targets, strict=True))
-    level = "WARN" if max_dev > granularity else "ok"
+    finite = _all_finite(dev, granularity)
+    level = "WARN" if (not finite or max_dev > granularity) else "ok"
     advice = ("; increase grains.number for finer fraction resolution"
-              if level == "WARN" else "")
+              if level == "WARN" and finite else "")
     return GateResult(
         gate="G15",
         passed=True,
         measured=max_dev,
         message=(f"{level}: achieved phase volume fractions — {detail} "
                  f"(max dev {max_dev:.4f}, granularity bound "
-                 f"V_max/V_box = {granularity:.4f}{advice})"),
+                 f"V_max/V_box = {granularity:.4f}{advice})"
+                 + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -471,6 +640,14 @@ def gate_g16_curvature(n_dropped: int, n_raw: int) -> GateResult:
     """
     from grainsmith.constants import CURV_G16_DROP_TOL
 
+    if n_dropped < 0 or n_raw < 0 or n_dropped > n_raw:
+        # counts of samples: a negative count or more dropped than evaluated is impossible, and
+        # the fraction below would read "ok" (negative) or a meaningless percentage
+        return GateResult(
+            gate="G16", passed=True, measured=float("nan"),
+            message=(f"WARN: degenerate curvature samples {n_dropped}/{n_raw} -- inconsistent "
+                     "counts (need 0 <= dropped <= evaluated): the diagnostic could not be "
+                     "evaluated"))
     frac = n_dropped / n_raw if n_raw else 0.0
     level = "WARN" if frac > CURV_G16_DROP_TOL else "ok"
     return GateResult(
@@ -487,14 +664,23 @@ def gate_g17_doping_composition(per_dopant: list[dict]) -> GateResult:
 
     Same tolerance rule as G9 for the concentration (warn above 1
     percentage point of drift); achieved enrichment must lie within
-    ±15 % relative of the target when segregation is active.
+    ±15 % relative of the target when segregation is active.  A target
+    enrichment of 0 has no relative deviation: the gate warns and says so
+    (the config schema requires ``enrichment > 0``).
     """
     worst = 0.0
     parts = []
     warn = False
+    finite = True
     for r in per_dopant:
         drift = abs(r["achieved"] - r["nominal"])
-        worst = max(worst, drift)
+        if not math.isfinite(drift):
+            # ``max(0.0, nan) == 0.0`` and ``nan > 0.01`` is False: a failed measurement is
+            # neither a drift of zero nor "ok"
+            finite = False
+            warn = True
+        else:
+            worst = max(worst, drift)
         seg = ""
         if r.get("enrichment_target") is not None:
             e_t = r["enrichment_target"]
@@ -502,9 +688,26 @@ def gate_g17_doping_composition(per_dopant: list[dict]) -> GateResult:
             if e_a is None or not np.isfinite(e_a):
                 warn = True
                 seg = ", E=n/a"
+            elif e_t == 0:
+                # |E_a - E_t| / E_t is undefined at E_t = 0 (x/0, or 0/0 when both vanish): neither
+                # a zero deviation nor "ok" (the schema requires enrichment > 0, so only a caller of
+                # this public gate reaches this)
+                warn = True
+                seg = (f", E={e_a:.2f}/{e_t:.2f} "
+                       "(relative deviation undefined: target enrichment is 0)")
+            elif e_t < 0:
+                # a negative target makes |E_a - E_t| / E_t negative, which is never > 0.15: "ok"
+                warn = True
+                seg = (f", E={e_a:.2f}/{e_t:.2f} "
+                       "(relative deviation undefined: target enrichment is negative)")
             else:
-                rel = abs(e_a - e_t) / e_t
-                if rel > 0.15:
+                # a non-finite target (e.g. inf: the schema only requires > 0) gives nan without
+                # evaluating inf/inf
+                rel = abs(e_a - e_t) / e_t if math.isfinite(e_t) else float("nan")
+                if not math.isfinite(rel):
+                    finite = False
+                    warn = True
+                elif rel > 0.15:
                     warn = True
                 seg = f", E={e_a:.2f}/{e_t:.2f}"
         if drift > 0.01:
@@ -515,9 +718,10 @@ def gate_g17_doping_composition(per_dopant: list[dict]) -> GateResult:
     return GateResult(
         gate="G17",
         passed=True,
-        measured=worst,
+        measured=worst if finite else float("nan"),
         message=(f"{level}: dopant achieved/nominal fraction "
-                 f"(and enrichment) — {'; '.join(parts)}"),
+                 f"(and enrichment) — {'; '.join(parts)}"
+                 + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -553,7 +757,9 @@ def gate_g19_reassigned_fraction(reassigned_fraction: float) -> GateResult:
     """
     from grainsmith.constants import REASSIGNED_FRACTION_WARN_TOL
 
-    level = ("WARN" if reassigned_fraction > REASSIGNED_FRACTION_WARN_TOL
+    finite = _all_finite(reassigned_fraction)
+    level = ("WARN" if (not finite
+                        or reassigned_fraction > REASSIGNED_FRACTION_WARN_TOL)
              else "ok")
     return GateResult(
         gate="G19",
@@ -562,7 +768,8 @@ def gate_g19_reassigned_fraction(reassigned_fraction: float) -> GateResult:
         message=(f"{level}: G5 repair reassigned "
                  f"{reassigned_fraction:.4%} of voxels (warn > "
                  f"{REASSIGNED_FRACTION_WARN_TOL:.0%}) — perturbed_distance "
-                 "repair-and-report, not a hard connectivity gate."),
+                 "repair-and-report, not a hard connectivity gate."
+                 + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -625,9 +832,9 @@ def gate_g20_db_estimate(d_b: float | None) -> GateResult:
 
 
 def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
-    """G21 (warn-only): per-grain Gauss-Bonnet face-interior residual —
-    a coarse fidelity signal for the gb_curvature ESTIMATOR, not a
-    judgment on the generated model.
+    """G21 (warn-only): per-grain Gauss-Bonnet face-interior integral —
+    a diagnostic of the gb_curvature estimate and of the boundary
+    geometry, not a judgment on the generated model.
 
     Only evaluated when ``analysis.gb_curvature`` is on (pipeline.py,
     alongside G16); *per_grain_totals* is
@@ -638,35 +845,26 @@ def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
     G16 vs G21, and what a WARN here actually means
     -------------------------------------------------
     G16 asks "did we keep enough samples" (the degenerate-sample DROP
-    fraction). G21 asks the complementary question: "how much of the
-    excluded edge/vertex curvature budget is leaking into the kept,
-    face-interior set". The Gauss-Bonnet theorem fixes
-    ``∮_S K dA = 4π·(1 − g)`` exactly for any closed orientable surface
-    S of genus g; a periodic-boundary grain is such a surface. The
-    DESIGN INTENT is that a Voronoi-like grain's curvature is DOMINATED
-    by its edges/vertices (angle-defect Dirac mass — e.g. a cube's
-    eight corners alone already sum to 4π), which ``analyze_curvature``
-    deliberately EXCLUDES (its stencils are undefined on a
-    non-differentiable edge/vertex, §6.7 of that module), leaving a
-    small face-interior remainder.
+    fraction). G21 asks the complementary question: "how large is the
+    face-interior Gaussian-curvature integral of the worst grain". The
+    Gauss-Bonnet theorem fixes ``∮_S K dA = 4π·(1 − g)`` exactly for any
+    closed orientable surface S of genus g, but ``analyze_curvature``
+    deliberately EXCLUDES the edges/vertices (angle-defect Dirac mass, §6.7
+    of that module), so what is summed is a surface-patch quantity,
+    ``∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning angles``: a property
+    of the boundary network's geometry, nonzero in general, and on rough
+    (self_affine) boundaries able to exceed 4π at converged resolution.
 
-    IMPORTANT — that intent is NOT what this gate's own calibration
-    sweep measures (full numbers in ``constants.CURV_G21_GAUSS_BONNET_
-    TOL``): near-FLAT baselines (amplitude 0.01, six seeds) already
-    cluster at 0.977-1.041x this tolerance — AT one topological unit,
-    not "small" relative to it — and ordinary curved runs routinely
-    reach 5-14x. The residual does NOT shrink toward 0 as
-    ``analysis.voxel_grid`` is refined over the range tested, and a
-    2-grain bicrystal with no triple junctions at all still measures
-    8-13x, so this is not merely a many-grain or many-triple-junction
-    artefact. A WARN here — the measured value exceeding one
-    topological unit (4π) — is therefore ROUTINE on ordinary curved
-    runs with the current estimator, including near-flat ones, not
-    proof that something is newly wrong. Treat it as a standing, coarse
-    caveat on the quantitative reliability of gb_curvature.csv's H/K
-    columns for that run, worth a second look if it is unusually large
-    or grows unexpectedly between otherwise-similar configurations —
-    not as an actionable defect report by itself.
+    Calibration (full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``):
+    with the frozen-pair level set, near-flat runs sit at ≈ 0 (≤ 0.001·4π)
+    and smooth closed surfaces integrate to ≈ 0; the old 0.2-2x floor was
+    the ridge artefact of ``margin_i − margin_j``. The value converges
+    with ``analysis.voxel_grid`` once the boundary is resolved (for
+    self_affine: voxel spacing h ≤ l_min/8). A WARN, the measured value
+    exceeding one topological unit (4π), therefore means strongly curved
+    or rough boundaries on a resolved grid, and additionally discretisation
+    error on an under-resolved one; with ``curvature,estimator = margin``
+    (sampled twin tessellations) the old ridge artefact is still present.
 
     Never hard-fails and never touches the atomistic output: G7 (min
     interatomic distance), G3/G4 (volume/topology) already certify the
@@ -695,14 +893,25 @@ def gate_g21_gauss_bonnet(per_grain_totals) -> GateResult:
     abs_totals = np.abs(totals)
     worst_grain = int(np.argmax(abs_totals))
     worst_value = float(abs_totals[worst_grain])
-    n_violations = int(np.sum(abs_totals > CURV_G21_GAUSS_BONNET_TOL))
+    finite_mask = np.isfinite(abs_totals)
+    n_nonfinite = int(np.sum(~finite_mask))
+    # a FINITE exceedance is counted apart from the non-finite sums: ``abs(inf) > tol`` is True, so a
+    # single ``[inf]`` grain used to be counted twice and printed the exceedance advice as well
+    n_finite_bad = int(np.sum(finite_mask & (abs_totals > CURV_G21_GAUSS_BONNET_TOL)))
+    n_violations = n_finite_bad + n_nonfinite
     level = "WARN" if n_violations > 0 else "ok"
-    advice = (" — face-interior sampling leaked more than one topological "
-              "unit of curvature on this run (routine on curved runs with "
-              "the current estimator, see gate docstring/docs/gates.md "
-              "G21 for calibration context); the atomistic output itself "
-              "is unaffected (see G3/G4/G7)."
-              if n_violations > 0 else "")
+    advice = (" — the worst grain's face-interior Gaussian-curvature "
+              "integral exceeds one topological unit: on a resolved grid "
+              "this reflects strongly curved or rough boundaries, "
+              "otherwise it also carries discretisation error (check "
+              "curvature,estimator in summary.csv; for self_affine set "
+              "analysis.voxel_grid so that h <= l_min/8; see docs/gates.md "
+              "G21); the atomistic output itself is unaffected (see "
+              "G3/G4/G7)."
+              if n_finite_bad > 0 else "")
+    if n_nonfinite:
+        advice = (f" -- {n_nonfinite} of them non-finite (NaN/inf): the Gauss-Bonnet "
+                  "sum could not be evaluated for that grain" + advice)
     return GateResult(
         gate="G21",
         passed=True,
@@ -1029,7 +1238,12 @@ def gate_g22_odf_fidelity(
                 f"this re-measurement by {disagreement:.3e} (> 1e-9)"
             )
 
-    warn = odf_drift_max is not None and drift > float(odf_drift_max) + 1e-9
+    # ``nan > cap`` is False: a failed measurement (or a NaN cap / annealer claim) must warn,
+    # never read "ok".  An infinite cap is a legitimate "no cap".
+    nonfinite = (not _all_finite(drift)
+                 or (odf_drift_max is not None and math.isnan(float(odf_drift_max)))
+                 or (odf_drift_final_annealer is not None and not math.isfinite(disagreement)))
+    warn = nonfinite or (odf_drift_max is not None and drift > float(odf_drift_max) + 1e-9)
     measured = drift
 
     est_bytes = 8.0 * n * n
@@ -1111,6 +1325,10 @@ def gate_g22_odf_fidelity(
             )
             if kernel_warn:
                 warn = True
+            if not _all_finite(mmd_vs_count, mmd_vs_initial, null_p2_5, null_p97_5,
+                               null_median, drift_quotient):
+                nonfinite = True
+                warn = True
             measured = mmd_vs_count
         except Exception as exc:  # pragma: no cover - diagnostic must never abort
             parts.append(
@@ -1121,7 +1339,8 @@ def gate_g22_odf_fidelity(
     level = "WARN" if warn else "ok"
     return GateResult(
         gate="G22", passed=True, measured=measured,
-        message=f"{level}: " + "; ".join(parts) + disagreement_note,
+        message=(f"{level}: " + "; ".join(parts) + disagreement_note
+                 + (_NONFINITE_NOTE if nonfinite else "")),
     )
 
 
@@ -1288,7 +1507,8 @@ def gate_g24_final_volume_targets(
     rel = np.abs(volumes - targets) / targets
     max_rel = float(np.max(rel))
     mean_rel = float(np.mean(rel))
-    level = "WARN" if max_rel > WARP_VOLUME_G24_TOL else "ok"
+    finite = _all_finite(rel)
+    level = "WARN" if (not finite or max_rel > WARP_VOLUME_G24_TOL) else "ok"
     return GateResult(
         gate="G24",
         passed=True,
@@ -1296,7 +1516,8 @@ def gate_g24_final_volume_targets(
         message=(f"{level}: post-warp per-grain volume error vs the "
                  "UNWARPED-base size_distribution targets (NOT the same "
                  f"comparison as G11) -- max relative error {max_rel:.4f}, "
-                 f"mean {mean_rel:.4f} (tol {WARP_VOLUME_G24_TOL:g})"),
+                 f"mean {mean_rel:.4f} (tol {WARP_VOLUME_G24_TOL:g})"
+                 + ("" if finite else _NONFINITE_NOTE)),
     )
 
 
@@ -1687,3 +1908,369 @@ def nominal_composition_phases(
         for sp, x in nom.items():
             fractions[sp] = fractions.get(sp, 0.0) + float(wp) * float(x)
     return fractions
+
+
+# ---------------------------------------------------------------------------
+# Coherent-twin gates G27-G32 (``twins:`` runs only)
+# ---------------------------------------------------------------------------
+
+COMMENSURATE_EPS_TOL: float = 1.0e-6
+"""G32 in commensurate mode (A): the self-join misfit of an exactly commensurate box is 0 to
+round-off of the rational construction (~1e-13 A measured); 1e-6 A is ~7 orders above that."""
+
+TWIN_CLOSURE_TOL: float = 1.0e-9
+"""Relative closure tolerance of G27: volume/area sums of exact polytopes close to
+round-off (~1e-15 measured); 1e-9 leaves 6 orders of margin and is far below any
+physical effect."""
+
+
+def gate_g27_twin_closure(audit: dict) -> GateResult:
+    """G27 (hard): the twin pieces tile every TRD and the box exactly, and the contact
+    areas of every piece sum to its surface area (exact polytope path).
+
+    Four relative closure terms are gated, all printed: the TRD volume, the box volume, the piece
+    surface area and the total contact-area bookkeeping.  A non-finite term (NaN/inf) FAILS the
+    gate and is named in the message -- Python's ``max`` drops a NaN that is not its first
+    argument (``max(0.0, nan) == 0.0``), so the terms are tested for finiteness first."""
+    terms = {
+        "TRD volume": audit["max_trd_volume_closure_rel"],
+        "box volume": audit["box_volume_closure_rel"],
+        "piece surface area": audit["max_piece_area_closure_rel"],
+        "total area bookkeeping": audit["total_area_bookkeeping_err_rel"],
+    }
+    bad = [k for k, v in terms.items() if not math.isfinite(v)]
+    # a relative closure error is >= 0 by construction: a negative term is a corrupted
+    # measurement, and ``worst <= tol`` would pass it
+    negative = [k for k, v in terms.items() if math.isfinite(v) and v < 0]
+    worst = float("nan") if (bad or negative) else max(terms.values())
+    shown = ", ".join(f"{k} {v:.2e}" for k, v in terms.items())
+    note = f"; NON-FINITE term(s): {', '.join(bad)}" if bad else ""
+    note += f"; NEGATIVE term(s): {', '.join(negative)}" if negative else ""
+    return GateResult(
+        gate="G27", passed=not bad and not negative and worst <= TWIN_CLOSURE_TOL,
+        measured=worst,
+        message=(f"twin closure: {shown} (relative; tolerance {TWIN_CLOSURE_TOL:g}){note}"))
+
+
+def gate_g28_twin_registry(audit: dict, n_deleted_coherent: int | None,
+                           image_aware: bool = False) -> GateResult:
+    """G28 (hard): every coherent {111} contact re-measures as a perfect 3-D twin
+    (plane at a half-integer layer of both lattices and lattice b = mirror image of
+    lattice a through the mirror layer up to a FCC vector), and -- when the atomistic
+    ledger is available -- no atom is deleted by overlap removal AT a listed coherent contact.
+
+    The deletion count (``io.twins_report.n_deleted_coherent``, passed in as *n_deleted_coherent*) is
+    image-aware: a deletion is booked for every pair that has a coherent contact, purely coherent or
+    not, when the periodic image of the deleted pair equals the shift of one of that pair's
+    coherent contacts (the two atoms touch THROUGH that contact).  A deletion at the pair's other
+    contacts (a periodic seam, an incoherent plane) is ordinary overlap removal and is not counted.
+    Only a ledger without image bookkeeping falls back to the pair-level count of purely coherent
+    pairs.  ``None`` = no ledger (overlap removal disabled): the atomistic check is "not evaluated"
+    and the registry test alone decides.
+
+    *image_aware* says which of the two counts *n_deleted_coherent* is (the pipeline passes
+    ``ledger.images_recorded``) and only selects the wording of the message: "atoms deleted at
+    listed coherent contacts" for the image-aware count, "atoms deleted across purely coherent
+    boundaries" for the pair-level fallback (also the default: a caller that does not say is not
+    credited with the exact count)."""
+    nfail = int(audit["n_registry_failures"])
+    ndel = 0 if n_deleted_coherent is None else int(n_deleted_coherent)
+    passed = nfail == 0 and ndel == 0
+    counted = ("at listed coherent contacts" if image_aware
+               else "across purely coherent boundaries")
+    at = ("atomistic check not evaluated" if n_deleted_coherent is None
+          else f"{ndel} atoms deleted {counted}")
+    return GateResult(
+        gate="G28", passed=passed, measured=nfail + ndel,
+        message=(f"{nfail} of {audit['n_coherent_contacts']} coherent contacts fail the "
+                 f"3-D registry test; {at}"))
+
+
+def gate_g29_twin_thickness(audit: dict, s_min: int, m_min: int) -> GateResult:
+    """G29 (hard): every lamella has mirror-layer separation s >= s_min (s = 1 is an
+    intrinsic and s = 2 an extrinsic stacking fault, not a twin; re-measured on the FINAL
+    geometry) and every piece had >= m_min cut-plane layers along the normal of the plane that
+    created it (recorded at creation).  The final extent of a piece along an OLDER plane normal
+    can be smaller after an oblique cut (wedge tip): that is reported, not gated (it is the
+    thin-tip diagnostic that the optional wedge rule R1 limits)."""
+    nbad = int(audit["n_separation_below_smin"])
+    ncre = int(audit["n_creation_below_mmin"])
+    mn = audit["min_coherent_slab_layers"]
+    sep = audit["min_mirror_separation"]
+    share = audit["coherent_area_share_below_mmin_layers"]
+    cre = audit["creation_min_extent_layers"]
+    # text only: a value that does not exist (no lamella, no coherent contact, a share the engine does
+    # not evaluate) is named, never printed as -1 or nan; passed and measured stay as they are
+    n_sep = audit["n_lamella_separations"]
+    sep_txt = (f"{n_sep} lamella separation(s), no minimum s" if n_sep == 0 or sep < 0
+               else f"{n_sep} lamella separation(s); minimum s = {sep}")
+    cre_txt = f"minimum {cre:.3f}" if math.isfinite(cre) else "no lamella was created"
+    mn_txt = f"{mn:.3f} layers" if math.isfinite(mn) else "none (no coherent contact)"
+    share_txt = f"{share:.3f}" if math.isfinite(share) else "not evaluated"
+    return GateResult(
+        gate="G29", passed=(nbad == 0 and ncre == 0), measured=sep,
+        message=(f"{sep_txt} "
+                 f"(s_min {s_min}), {nbad} below s_min; {ncre} piece(s) below m_min={m_min} "
+                 f"layers at creation ({cre_txt}); final "
+                 f"minimum slab {mn_txt}, area share below m_min "
+                 f"{share_txt} (diagnostic)"))
+
+
+def gate_g30_twin_identity(audit: dict, strict: bool = False) -> GateResult:
+    """G30 (hard): no contact between pieces of the SAME orientation creates a new
+    defect: each is a perfect continuation (translation = lattice vector) or an inherited
+    self-join (same TRD, misfit = the pre-existing eps0)."""
+    ic = audit["identity_contacts"]
+    bad = ic["new_misfit"] + (ic["inherited"] if strict else 0)
+    note = " (commensurate: inherited self-join misfit is also refused)" if strict else ""
+    return GateResult(
+        gate="G30", passed=bad == 0, measured=bad,
+        message=(f"same-orientation contacts: {ic['perfect']} perfect, {ic['inherited']} "
+                 f"inherited, {ic['new_misfit']} new-misfit{note}"))
+
+
+def gate_g31_twin_targets(report: dict) -> GateResult:
+    """G31 (warn-only): achieved vs target of every controlled quantity; 'capacity'
+    reports the reached value."""
+    f3, t3, tol = report["f3_coherent"], report["f3_target"], report["tolerance"]
+    parts = []
+    ok = True
+    if isinstance(t3, str):
+        # the reached value is not compared with anything here, so a NaN would stay "ok"
+        ok &= _all_finite(f3)
+        parts.append(f"f3 capacity = {f3:.4f} (stop: {report['build_stop_reason']})"
+                     + ("" if _all_finite(f3) else _NONFINITE_NOTE))
+    else:
+        ok &= abs(f3 - t3) <= tol
+        parts.append(f"f3 {f3:.4f} vs target {t3:.4f} (|err| {abs(f3 - t3):.2e}, tol "
+                     f"{tol:g}; stop: {report['build_stop_reason']})")
+    t9 = report.get("f9_target")
+    if t9 is not None:
+        ok &= abs(report["f9_strict"] - t9) <= tol
+        parts.append(f"f9 {report['f9_strict']:.4f} vs target {t9:.4f}")
+    if report.get("capacity_warning"):
+        parts.append(f"capacity warning: target above f3_max ~ {report['capacity_f3_max_est']:.3f}")
+    level = "ok" if ok else "WARN"
+    return GateResult(gate="G31", passed=True, measured=f3,
+                      message=f"{level}: " + "; ".join(parts))
+
+
+def gate_g32_selfjoin(report: dict, commensurate: bool = False) -> GateResult:
+    """G32 (warn-only): self-join diagnostic level of the untwinned tessellation.
+
+    ``commensurate=True`` (commensurate mode, HARD): the box is commensurate by construction, so the
+    misfit of every same-orientation contact of the FINISHED model (periodic images included) must
+    vanish (max |eps| <= ``COMMENSURATE_EPS_TOL``).  The untwinned parent may be incommensurate along
+    a twin-plane normal (a stack periodic only through its twin planes); that eps0 is reported, not
+    gated."""
+    if commensurate:
+        worst = float(report["final_identity_misfit_max_A"])
+        # |eps| >= 0 and finite: ``-inf <= tol`` / ``-1 <= tol`` would pass a corrupted value
+        return GateResult(
+            gate="G32",
+            passed=math.isfinite(worst) and 0.0 <= worst <= COMMENSURATE_EPS_TOL,
+            measured=worst,
+            message=(f"commensurate self-join: {report['final_identity_contacts_n']} same-orientation "
+                     f"contact(s) of the finished model, max |eps| = {worst:.2e} A (tolerance "
+                     f"{COMMENSURATE_EPS_TOL:g} A; must be 0 by construction); untwinned parent: "
+                     f"{report['selfjoin_n_faces']} self-contact(s), max |eps0| = "
+                     f"{report['selfjoin_eps0_max']:.2e} A"))
+    lvl = report["selfjoin_level"]
+    finite = _all_finite(report["selfjoin_area_share"], report["selfjoin_vol_share"],
+                         report["selfjoin_eps0_aw"])
+    return GateResult(
+        gate="G32", passed=True,
+        measured=report["selfjoin_area_share"] if finite else float("nan"),
+        message=(f"{'WARN' if lvl in ('WARN', 'SEVERE') or not finite else 'ok'}: "
+                 f"self-join level {lvl}: "
+                 f"{report['selfjoin_n_trd']} TRD(s) touch their own periodic image (volume "
+                 f"share {report['selfjoin_vol_share']:.3f}, area share "
+                 f"{report['selfjoin_area_share']:.2e}, area-weighted |eps0| "
+                 f"{report['selfjoin_eps0_aw']:.3f} A)"
+                 + ("" if finite else _NONFINITE_NOTE)))
+
+
+# ---------------------------------------------------------------------------
+# Amorphous-phase gates G33-G35 (``crystal.phase_kind: amorphous`` runs only)
+# ---------------------------------------------------------------------------
+
+
+def gate_g33_glass_cutoff(rows: list[dict], cutoff: float,
+                          expression: str | float) -> GateResult:
+    """G33 (hard): the resolved overlap cutoff lies below the glass cell's OWN
+    shortest pair, for every amorphous phase.
+
+    Why.  Overlap removal (and G7) treat any pair closer than the cutoff as an
+    overlap; a SAME-grain pair closer than the cutoff is, by the code's own
+    construction, a "crystal-build error" (``FillError``).  The atoms of an
+    amorphous grain are exact copies of the glass cell, so the cell's own
+    shortest pair ``d_min`` (all periodic images) is the smallest distance that
+    occurs INSIDE a grain.  A cutoff at or above it would make the glass
+    flag itself -- the intra-grain exemption of the overlap stage is only valid
+    for ``cutoff < d_min``.  With ``cutoff = f * d_ref`` and ``d_ref`` = the
+    g(r) first peak, ``cutoff < d_min`` holds when ``f < d_min / r1`` (A3:
+    0.85 < 2.3278/2.47 = 0.942); a more strongly relaxed packing needs a
+    smaller factor or an absolute cutoff.
+
+    *rows*: one dict per amorphous phase with keys ``name``, ``d_min``,
+    ``r1``, ``d_ref``, ``source``.  ``measured`` = the largest
+    ``cutoff / d_min`` (< 1 passes).  A non-finite cutoff, or a ``d_min`` or ``d_ref`` that is not
+    finite and positive, is refused (the gate fails, ``measured`` is NaN).
+    """
+    bad_rows = [r for r in rows if not (math.isfinite(r["d_min"]) and r["d_min"] > 0)]
+    bad_ref = [r for r in rows if not (math.isfinite(r["d_ref"]) and r["d_ref"] > 0)]
+    if bad_rows or bad_ref or not math.isfinite(cutoff):
+        # fail closed: d_min = inf gives cutoff / d_min = 0 and passes, a NaN is dropped by
+        # ``max``, and a Python-float d_min = 0 raises ZeroDivisionError; d_ref is the length the
+        # cutoff expression and the "use a factor below d_min / d_ref" advice are written in
+        # (d_ref = 0 raised ZeroDivisionError there, d_ref = inf advised a factor below 0)
+        why = []
+        if not math.isfinite(cutoff):
+            why.append(f"overlap cutoff {cutoff} A is not finite")
+        if bad_rows:
+            why.append("glass cell shortest pair d_min must be finite and positive: "
+                       + ", ".join(f"{r['name']}: d_min={r['d_min']} A" for r in bad_rows))
+        if bad_ref:
+            why.append("the cutoff length scale d_ref must be finite and positive: "
+                       + ", ".join(f"{r['name']}: d_ref={r['d_ref']} A" for r in bad_ref))
+        return GateResult(
+            gate="G33", passed=False, measured=float("nan"),
+            message="; ".join(why) + " - the cutoff check cannot be evaluated, refused")
+    worst = max(cutoff / r["d_min"] for r in rows)
+    ok = all(cutoff < r["d_min"] for r in rows)
+    detail = "; ".join(
+        f"{r['name']}: d_min={r['d_min']:.4f} A (own shortest pair), "
+        f"r1={r['r1']:.4f} A, d_ref={r['d_ref']:.4f} A [{r['source']}]"
+        for r in rows)
+    if ok:
+        msg = (f"cutoff {cutoff:.4f} A (from {expression!r}; '<f>*d_nn' resolves to "
+               f"<f>*d_ref for an amorphous phase) < the glass cell's own shortest "
+               f"pair - {detail}")
+    else:
+        lim = min(r["d_min"] / r["d_ref"] for r in rows)
+        msg = (f"cutoff {cutoff:.4f} A is not below the glass cell's own shortest "
+               f"pair ({detail}): the glass would count its own atoms as overlaps. "
+               f"Use a factor below {lim:.3f} (cutoff = factor * d_ref) or an "
+               "absolute boundaries.overlap_removal.cutoff smaller than that "
+               "shortest pair.")
+    return GateResult(gate="G33", passed=ok, measured=worst, message=msg)
+
+
+def gate_g34_glass_periodicity(rows: list[dict], max_fraction: float) -> GateResult:
+    """G34 (hard, evaluated BEFORE the atom fill): no amorphous grain can hold
+    two exact lattice replicas of its glass cell.
+
+    A grain of diameter ``D`` (largest distance between two of its points)
+    contains two points separated by a nonzero lattice vector ``t`` of the
+    cell only if ``D >= |t|``; so ``D < l_min`` (the shortest nonzero lattice
+    vector) excludes every replica pair (constants.
+    AMORPHOUS_PERIODICITY_MAX_FRACTION).  For a larger grain the atoms are
+    periodic copies of one another: an artificial Bragg-like order that the
+    input glass does not have (benchmarks/A3 section 5b).  The remedy is a
+    larger glass cell (or smaller grains).
+
+    *rows*: one dict per amorphous phase with ``name``, ``l_min``,
+    ``grain_ids`` and ``diameters`` (same order).  ``measured`` = the largest
+    ``D / l_min`` over all amorphous grains (< ``max_fraction`` passes).
+
+    The gate FAILS CLOSED on invalid input: a non-finite or non-positive ``l_min`` (also for a
+    phase without grains -- ``shortest_lattice_vector`` starts from ``inf``, and ``D / inf == 0``
+    would pass every grain) or a non-finite or negative diameter is refused, never passed.
+    """
+    if not (math.isfinite(max_fraction) and max_fraction > 0):
+        # fail closed: an infinite threshold passes every grain, a zero one divides by zero below
+        return GateResult(
+            gate="G34", passed=False, measured=float("nan"),
+            message=(f"the periodicity threshold D/l_min < {max_fraction} must be finite and "
+                     "positive - the periodicity check cannot be evaluated, refused"))
+    worst, worst_info = -1.0, ""
+    need = 0.0
+    nonfinite: list[str] = []
+    invalid_phase: list[str] = []
+    for r in rows:
+        l_min = r["l_min"]
+        # a hard gate fails closed: ``shortest_lattice_vector`` starts from ``best = inf`` (so
+        # d / inf == 0 would pass every grain), a non-positive l_min gives a negative or
+        # undefined ratio, and a Python-float 0.0 raises ZeroDivisionError
+        l_ok = math.isfinite(l_min) and l_min > 0
+        if not l_ok and not len(r["grain_ids"]):
+            invalid_phase.append(f"phase {r['name']} (shortest lattice vector {l_min} A)")
+        for gid, d in zip(r["grain_ids"], r["diameters"], strict=True):
+            ratio = d / l_min if (l_ok and math.isfinite(d) and d >= 0) else float("nan")
+            if not math.isfinite(ratio):
+                # NaN compares False with everything: such a grain would be skipped by the
+                # running maximum below and the gate would pass on the others (or on nothing)
+                nonfinite.append(f"grain {int(gid)} of phase {r['name']} (diameter {d} A, "
+                                 f"shortest lattice vector {l_min} A)")
+                continue
+            if ratio > worst:
+                worst = ratio
+                worst_info = (f"grain {int(gid)} of phase {r['name']}: diameter "
+                              f"{d:.2f} A vs shortest lattice vector {l_min:.2f} A")
+            need = max(need, d / max_fraction)
+    ok = worst < max_fraction if max_fraction == 1.0 else worst <= max_fraction
+    n_g = sum(len(r["grain_ids"]) for r in rows)
+    if nonfinite or invalid_phase:
+        parts = []
+        if nonfinite:
+            parts.append(f"non-finite or invalid D/l_min for {len(nonfinite)} amorphous "
+                         "grain(s): " + "; ".join(nonfinite[:5])
+                         + (" ..." if len(nonfinite) > 5 else ""))
+        if invalid_phase:
+            parts.append(f"non-finite or non-positive shortest lattice vector for "
+                         f"{len(invalid_phase)} amorphous phase(s) without grains: "
+                         + "; ".join(invalid_phase))
+        return GateResult(
+            gate="G34", passed=False, measured=float("nan"),
+            message="; ".join(parts) + " - the periodicity check cannot be evaluated, refused")
+    if ok:
+        msg = (f"{n_g} amorphous grain(s): largest D/l_min = {worst:.3f} "
+               f"({worst_info}) < {max_fraction:g} - no grain can contain two "
+               "exact replicas of its glass cell")
+    else:
+        msg = (f"artificial periodicity: {worst_info} (D/l_min = {worst:.3f} >= "
+               f"{max_fraction:g}); such a grain contains exact periodic copies of "
+               f"the glass cell. Provide a larger glass cell (shortest lattice "
+               f"vector > {need:.1f} A) or use smaller grains.")
+    return GateResult(gate="G34", passed=ok, measured=worst, message=msg)
+
+
+def gate_g35_glass_gr(rows: list[dict], warn_level: float) -> GateResult:
+    """G35 (warn-only diagnostic): g(r) of the INTERIOR atoms of the output
+    amorphous grains against the g(r) of the input glass cell.
+
+    The window construction copies the glass exactly, so the two must agree up
+    to the finite sample of centres; a large relative L2 distance means the
+    interior is not a representative sample of the glass (windows too small:
+    few interior atoms) or the construction is faulty.  Atoms closer to a grain
+    boundary, or to a free (non-periodic) box wall, than the compared range ``r_hi``
+    are excluded as centres (their neighbour shells are cut by the boundary or the
+    surface).  Never fails.  A non-finite ``eps`` warns (``NaN`` is never ``ok``).
+
+    *rows*: one dict per amorphous phase with ``name``, ``eps`` (relative L2 or
+    ``None`` = not evaluated), ``n_centres``, ``n_grains``, ``r_hi``,
+    ``shell``.  ``measured`` = the largest evaluated ``eps`` (``None`` when no
+    phase could be evaluated).
+    """
+    parts, eps_all = [], []
+    for r in rows:
+        if r["eps"] is None:
+            parts.append(f"{r['name']}: NOT EVALUATED (fewer than "
+                         f"constants.AMORPHOUS_GR_DIAG_MIN_CENTRES atoms deeper than "
+                         f"the {r['shell']:.2f} A boundary shell; {r['n_centres']} found)")
+        else:
+            eps_all.append(r["eps"])
+            parts.append(f"{r['name']}: relative L2 = {r['eps']:.3f} over "
+                         f"{r['n_centres']} interior atoms of {r['n_grains']} grain(s), "
+                         f"r <= {r['r_hi']:.2f} A, boundary shell {r['shell']:.2f} A")
+    finite = _all_finite(eps_all)
+    # max() of a list drops a NaN that is not its first element: a non-finite eps (the relative
+    # L2 distance could not be computed) is reported as NaN and warns, never 'ok'
+    worst = (max(eps_all) if finite else float("nan")) if eps_all else None
+    level = ("WARN" if worst is not None and (not finite or worst > warn_level)
+             else ("ok" if worst is not None else "NOT EVALUATED"))
+    note = "" if finite else _NONFINITE_NOTE
+    return GateResult(
+        gate="G35", passed=True, measured=worst,
+        message=f"{level}: g(r) output vs input glass - " + "; ".join(parts)
+                + f" (warn > {warn_level:g})" + note)

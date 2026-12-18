@@ -1,0 +1,102 @@
+# ===================== grainsmith run configuration =====================
+# H+ PRODUCTION MODEL, additive family: FCC Cu, 360 A box, 10 twin-related domains (TRDs), coherent
+# {111} Sigma3 lamellae to a control target f3 = 0.4, seed 0.  One of the SIX models of the MD set
+# (benchmarks/md_gpu/models/MODELS.md) used for the large-scale LAMMPS runs; this file reproduces it.
+#
+# HEAVY EXAMPLE: ~3 880 452 atoms (sampled twins engine).  Not a laptop-in-seconds file.
+#   resources: campaign harness (S2_additive_L360_s0_f40): wall 127.5 s, peak RSS 1887 MB
+#   (README ~atoms column = 3.9e6, above the runner's 2e6 per-file limit -> `run_examples.py`
+#   asks before generating; use --jobs 10 and keep ~3 GB of RAM free.)  The laptop-scale twin of this file,
+#   `cu_hplus_L120_additive.yaml` (same family and settings at 120 A), runs in minutes.
+#
+# WHAT THIS TEACHES
+#   * boundaries.curved.method: additive_weights — Apollonius (additively weighted) diagram, boundaries are
+#       hyperboloid sheets (weight_sigma 8 A), with a 4 A / 15 A smooth perturbation; sampled twins engine.
+#   * twins: lamella mode at production scale — 10 TRDs cut into coherent {111} Sigma3 lamellae
+#     (f3_target 0.4 = COHERENT area fraction of the whole boundary network, met to tolerance 2e-3),
+#     max_generation 2 / p_multi 0.5 for Sigma9 (Sigma27), log-normal thickness (median 6 layers,
+#     sigma 0.5), m_min = s_min = 3 and identity_gate lattice_inherit.  Same settings in all six files;
+#     only the boundary geometry differs, which is what the six-model MD comparison varies.
+#   * Reproduction: the delivered model is 3 880 452 atoms, f3_coherent = 0.40127 (archive sha256
+#     1f33d3355e3512c33d3e1a9b1251307b4b64581242a11d26d6fe40a1e70fc683).
+#     Its resolved_config.yaml equals the resolved form of THIS file except for output.directory,
+#     meta.title, meta.verbose and twins.capacity_eta (the archive was made with verbose 0, this
+#     file has 1: verbosity changes only the console/log INFO lines, not the atoms;
+#     capacity_eta is a pre-check constant, report only: the archive predates the 0.515
+#     default, this file resolves to 0.515)
+#   * atom_style molecular: the LAMMPS molecule id is the twin code parent grain number * 1000 +
+#     twin index (twin index 0 = parent orientation; grains.csv molecule_id), so the parent and
+#     its twin lamellae can be selected in LAMMPS / OVITO by molecule id; xyz and gnuplot output
+#     are disabled to keep the output of a ~4e6-atom run small.
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins_production/cu_hplus_L360_additive.yaml     # seconds, schema + crystal
+#   grainsmith generate examples/twins_production/cu_hplus_L360_additive.yaml --jobs 10
+#   (or python examples/run_examples.py twins_production — it asks first.)  Read twins_report.md,
+#   summary.csv (gates G1-G32, atoms, f3) and twins_contacts.csv.
+
+meta:
+  title: "H+ production model, additive, 360 A, seed 0, f3 = 0.4"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 0
+
+box:
+  lengths: [360.0, 360.0, 360.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 10
+  min_seed_distance: auto
+  lloyd_iterations: 0
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: curved
+  curved:
+    method: additive_weights
+    amplitude: 4.0
+    correlation_length: 15.0
+    weight_sigma: 8.0
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella
+  f3_target: 0.4
+  tolerance: 0.002
+  max_generation: 2
+  p_multi: 0.5
+  twinned_fraction: 1.0
+  thickness: {median_layers: 6, sigma: 0.5}
+  m_min: 3
+  s_min: 3
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_hplus_L360_additive
+  lammps:
+    filename: polycrystal.data
+    atom_style: molecular
+  xyz:
+    enabled: true
+    filename: polycrystal.extxyz
+  gnuplot:
+    enabled: false

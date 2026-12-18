@@ -8,7 +8,11 @@ slice_<ax><pos>.csv — EBSD-like 2D section: in-plane coordinates, grain
 microstructure.json — the machine-readable record of the whole run:
                       config echo, provenance, versions, gates, per-grain
                       and per-boundary records (the pinned CSV column
-                      sets), statistics — dataset-repository (Zenodo)
+                      sets PLUS the extra columns the same run appends to
+                      grains.csv / boundaries.csv: the ``twins:`` columns
+                      and the amorphous ``glass_*`` window columns, same
+                      names, same order, same values), statistics —
+                      dataset-repository (Zenodo)
                       ready.  Strict JSON: NaN/±inf are serialized as
                       ``null`` (RFC 8259 has no NaN).  Wall-clock stage
                       timings are deliberately NOT included; the run's UTC
@@ -142,6 +146,28 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def _records(reports: list, cols: list[str], extra: dict[str, list] | None,
+             what: str) -> list[dict[str, Any]]:
+    """One JSON record per report: the pinned *cols* (attributes of the report) followed by
+    the *extra* columns, in the order ``write_grains_csv`` / ``write_boundaries_csv`` append
+    them (``extra[name][i]`` is the value of report ``i``)."""
+    extra = extra or {}
+    clash = sorted(set(extra) & set(cols))
+    if clash:
+        raise ValueError(
+            f"microstructure.json {what}: extra columns {clash} repeat pinned columns")
+    short = sorted(k for k, v in extra.items() if len(v) != len(reports))
+    if short:
+        raise ValueError(
+            f"microstructure.json {what}: extra columns {short} do not have one value per "
+            f"record ({len(reports)})")
+    return [
+        {**{col: getattr(r, col) for col in cols},
+         **{k: v[i] for k, v in extra.items()}}
+        for i, r in enumerate(reports)
+    ]
+
+
 def write_microstructure_json(
     path: Path,
     config,
@@ -153,12 +179,21 @@ def write_microstructure_json(
     multiphase: bool = False,
     curvature: bool = False,
     environment: dict[str, str] | None = None,
+    grains_extra: dict[str, list] | None = None,
+    boundaries_extra: dict[str, list] | None = None,
 ) -> None:
     """microstructure.json — see the module docstring.
 
     Per-grain/per-boundary records carry exactly the pinned CSV column
     sets (GRAINS_COLUMNS[_PHASES] / BOUNDARIES_COLUMNS[_PHASES][_CURVATURE]),
     so the JSON and the CSVs cannot drift apart.
+
+    ``grains_extra`` / ``boundaries_extra`` are the SAME ``extra`` dicts the
+    pipeline hands to ``write_grains_csv`` / ``write_boundaries_csv`` (name ->
+    one value per report): the ``twins:`` columns of a twin run and the
+    ``glass_shift_*`` / ``glass_q_*`` columns of an amorphous run.  They are
+    appended to every record after the pinned columns, in the CSV order; the
+    pinned-column records of a run without them are unchanged byte for byte.
 
     ``environment`` (§R3): the BLAS/OS/numba/jobs record behind this run's
     floating-point bytes. The pipeline builds it once and passes the same
@@ -209,13 +244,9 @@ def write_microstructure_json(
              "message": r.message}
             for r in gates.results()
         ],
-        "grains": [
-            {col: getattr(r, col) for col in gcols} for r in grain_reports
-        ],
-        "boundaries": [
-            {col: getattr(r, col) for col in bcols}
-            for r in boundary_reports
-        ],
+        "grains": _records(grain_reports, gcols, grains_extra, "grains"),
+        "boundaries": _records(boundary_reports, bcols, boundaries_extra,
+                               "boundaries"),
         "statistics": statistics,
     }
     path = Path(path)

@@ -6,6 +6,8 @@ streams deterministic and reproducible).
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.spatial.transform import Rotation as _Rotation
 
@@ -137,10 +139,22 @@ def fiber_texture(
 ) -> np.ndarray:
     """Sample N orientations from a fiber texture (§6.10).
 
-    crystal_axis ⟨uvw⟩ is aligned to sample_direction with Gaussian angular spread;
-    azimuthal rotation is uniform.
+    crystal_axis ⟨uvw⟩ is aligned to sample_direction with a Gaussian angular
+    spread; the rotation about the fiber axis is uniform.
 
-    Returns (N, 4) float64 scalar-first quaternions.
+    Spread law.  *spread_deg* is σ of a Gaussian kernel ON THE SPHERE: the
+    misalignment angle θ between the crystal axis and the sample direction
+    has density per unit solid angle ∝ exp(−θ²/(2σ²)), θ ∈ [0, π] — i.e.
+    θ itself has pdf ∝ sin θ · exp(−θ²/(2σ²)) (:func:`_fiber_tilt_angles`).
+    This is the same Gaussian profile exp(−θ²/(2σ²)) with the same σ as
+    :func:`_haar_gaussian_angles` (there against the SO(3) Haar factor
+    sin²(θ/2), here against the S² area factor sin θ), so a fiber of spread σ
+    has no density singularity at the fiber axis.  The tilt-axis azimuth and
+    the spin about the fiber axis are independent and uniform.
+
+    Returns (N, 4) float64 scalar-first quaternions.  Raises
+    :class:`ConfigError` for a zero axis/direction, or a *spread_deg* that is
+    negative or not finite (rejected before any random draw).
     """
     from grainsmith.orientation.quaternion import axis_angle_to_quat, quat_mul
 
@@ -165,11 +179,12 @@ def fiber_texture(
 
     quats = []
     spread_rad = np.radians(spread_deg)
-    for _ in range(n):
-        # Tilt by Gaussian spread around a perpendicular axis
-        tilt_rad = rng.standard_normal() * spread_rad
+    tilts = _fiber_tilt_angles(n, spread_rad, rng)
+    for i in range(n):
+        # Tilt by the spherical-Gaussian angle around a uniformly random
+        # perpendicular axis
         perp = _perp_to(sd, rng)
-        q_tilt = axis_angle_to_quat(perp, np.degrees(tilt_rad))
+        q_tilt = axis_angle_to_quat(perp, np.degrees(tilts[i]))
         # Azimuthal rotation around sd
         az_deg = rng.uniform(0.0, 360.0)
         q_az = axis_angle_to_quat(sd, az_deg)
@@ -320,6 +335,20 @@ def _uniform_axes(m: int, rng: np.random.Generator) -> np.ndarray:
     return v / norms
 
 
+def _check_spread(sigma_rad: float, caller: str) -> None:
+    """Reject a spread σ that is negative or not finite BEFORE any draw.
+
+    The YAML schema enforces ``0 <= spread_deg <= 180``, but the Python API is
+    direct: a negative σ flips the sign of every sampled angle (σ = -90° gave
+    tilts of -239.6° / -100.9°) and NaN/inf make every proposal fail, burning
+    the whole ``max_proposals`` budget before the sampler gives up.  σ = 0 is
+    valid (all mass on the axis / centre)."""
+    if not math.isfinite(sigma_rad) or sigma_rad < 0.0:
+        raise ConfigError(
+            f"{caller}: spread_deg must be finite and >= 0, "
+            f"got {math.degrees(sigma_rad):.6g}°.")
+
+
 def _haar_gaussian_angles(
     m: int,
     sigma_rad: float,
@@ -338,7 +367,11 @@ def _haar_gaussian_angles(
     leading θ² Jacobian of the Haar factor, so acceptance → 1 as σ → 0
     (a plain half-normal proposal would collapse to acceptance ~σ²/4 —
     same target law, chosen for robustness at small spreads).
+
+    Raises :class:`ConfigError` for a negative or non-finite σ (before any
+    random draw).
     """
+    _check_spread(sigma_rad, "_haar_gaussian_angles")
     out = np.empty(m, dtype=np.float64)
     filled = 0
     proposals = 0
@@ -362,6 +395,50 @@ def _haar_gaussian_angles(
                 f"(spread_deg={np.degrees(sigma_rad):.1f}°). "
                 "The spread is too large for this rejection sampler — "
                 "reduce spread_deg below ~360°."
+            )
+    return out
+
+
+def _fiber_tilt_angles(
+    m: int,
+    sigma_rad: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Sample m fiber misalignment angles from the spherical Gaussian law
+    p(θ) ∝ sin θ · exp(−θ²/(2σ²)) on [0, π]
+    (density per unit solid angle ∝ exp(−θ²/(2σ²)) on S²).
+
+    Exact rejection sampling with the Rayleigh proposal θ = σ·‖N(0, I₂)‖
+    (density ∝ θ exp(−θ²/(2σ²)) — the 2-D tangent-plane Gaussian): accept
+    with probability sin θ / θ ≤ 1 and reject θ > π.  The proposal carries
+    the leading θ of the sin θ Jacobian, so acceptance → 1 as σ → 0.  All
+    draws come from *rng* (batched; deterministic stream consumption).
+
+    Raises :class:`ConfigError` for a negative or non-finite σ (before any
+    random draw).
+    """
+    _check_spread(sigma_rad, "_fiber_tilt_angles")
+    out = np.empty(m, dtype=np.float64)
+    filled = 0
+    proposals = 0
+    max_proposals = max(10_000, RNG_MAX_ATTEMPTS_FACTOR * m)
+    while filled < m:
+        k = m - filled
+        theta = sigma_rad * np.linalg.norm(rng.standard_normal((k, 2)),
+                                           axis=1)
+        u = rng.random(k)
+        # u·θ ≤ sin θ accepts θ → 0 with probability → 1 (0 ≤ 0).
+        ok = (theta <= np.pi) & (u * theta <= np.sin(theta))
+        n_ok = int(np.sum(ok))
+        out[filled:filled + n_ok] = theta[ok]
+        filled += n_ok
+        proposals += k
+        if proposals >= max_proposals and filled < m:
+            raise ConfigError(
+                f"_fiber_tilt_angles: rejection sampling failed to collect "
+                f"{m} samples after {proposals} proposals "
+                f"(spread_deg={np.degrees(sigma_rad):.1f}°). "
+                "The spread is too large for this rejection sampler."
             )
     return out
 

@@ -217,11 +217,17 @@ def expected_outputs(cfg: dict, summary: dict[str, str]) -> list[tuple[str, bool
         want.append(("slice_*.csv", True))
     if cfg.get("doping"):
         want += [("doping.csv", True), ("doping_profile.csv", True)]
-    phases = [p.get("name") for p in (cfg.get("phases") or []) if p.get("name")]
-    if phases:  # per-phase texture files replace the single-phase pair
-        for name in phases:
-            want += [(f"mdf_{name}.csv", True), (f"odf_mtex_{name}.txt", True)]
-    else:
+    # An amorphous phase (crystal.phase_kind: amorphous, Rule 30) has no orientation, so no MDF / ODF
+    # file is written for it (examples/amorphous/README.md).
+    def amorphous(crystal: dict | None) -> bool:
+        return (crystal or {}).get("phase_kind") == "amorphous"
+
+    phase_list = [p for p in (cfg.get("phases") or []) if p.get("name")]
+    if phase_list:  # per-phase texture files replace the single-phase pair
+        for ph in phase_list:
+            if not amorphous(ph.get("crystal")):
+                want += [(f"mdf_{ph['name']}.csv", True), (f"odf_mtex_{ph['name']}.txt", True)]
+    elif not amorphous(cfg.get("crystal")):
         want += [("mdf.csv", True), ("odf_mtex.txt", True)]
     return want
 

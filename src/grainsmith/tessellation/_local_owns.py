@@ -20,9 +20,35 @@ exactly — same per-coordinate accumulation order, same ``sqrt``, same
 (IEEE-compliant) — so its boolean mask is bit-identical to the NumPy path and
 to the ``_owns_global`` reference.  ``_USE_NUMBA`` selects the path and is
 monkeypatched in the equality tests to prove the two agree on every scenario.
-If Numba is absent the driver silently uses NumPy.
+If Numba is absent, or ``GRAINSMITH_NO_NUMBA`` is set (as in ``weighted.py`` and
+``perturbed.py``), the driver uses NumPy.
+
+The local competitor set
+------------------------
+The driver is exact for a point exactly when the competitor set holds every
+replica that is within the tie band of the nearest one at that point, and only
+the lowest replica index of that band wins.  A set of face neighbours is
+enough for a generic seed arrangement (four cells meet at a Voronoi vertex,
+and any two of them share a face).  It is NOT enough where more than four cells
+meet in one point or along one edge (cospherical seeds: cubic, body- and
+face-centred lattices, any regular arrangement): there two cells that share only
+the vertex or an edge are both within the tie band of the point, and the lower
+index of the two may be missing from the other's face set, so both claim the
+point and a position is filled twice.  :func:`vertex_tie_replicas` returns the
+replicas that are tied, within ``TIE_BAND_FACTOR`` tie tolerances, with the home
+replica at a vertex of the home cell.  Two closed cells of a convex tiling that
+intersect share a face of both, and every face of a bounded convex cell holds a
+vertex of it; so every replica whose closed cell meets the home cell is returned
+by the vertex query, and a point of the tie band (distance O(tol) from the
+cell) can reach a replica that does not touch the cell only across a face,
+edge or vertex shorter than that band, whose end points are vertices of the
+home cell as well.  Adding replicas to a competitor set never makes the
+result differ from the global one (the global set is the limit), it only costs
+time, so the factor is a generous constant rather than a fitted bound.
 """
 from __future__ import annotations
+
+import os
 
 import numpy as np
 
@@ -32,9 +58,23 @@ try:
 except ImportError:                       # pragma: no cover - env without numba
     _HAVE_NUMBA = False
 
-# Default: use the Numba kernel when it is importable.  The equality tests flip
-# this to compare the two backends; nothing in the engine mutates it.
-_USE_NUMBA: bool = _HAVE_NUMBA
+def _numba_disabled_by_env() -> bool:
+    """``GRAINSMITH_NO_NUMBA=1`` (or ``true``/``yes``/``on``, case-insensitive) forces
+    the NumPy path -- the same escape hatch, with the same spelling, as
+    ``weighted.py`` and ``perturbed.py``.  Read once at import time into
+    :data:`_USE_NUMBA`."""
+    return os.environ.get("GRAINSMITH_NO_NUMBA", "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+# Default: use the Numba kernel when it is importable and not disabled by
+# GRAINSMITH_NO_NUMBA.  The equality tests flip this to compare the two
+# backends; nothing in the engine mutates it after import.
+_USE_NUMBA: bool = _HAVE_NUMBA and not _numba_disabled_by_env()
+
+TIE_BAND_FACTOR: float = 64.0
+"""Width of the vertex tie band of :func:`vertex_tie_replicas`, in units of the
+ownership tie tolerance (``OWNS_TIE_TOL · max L``)."""
 
 
 if _HAVE_NUMBA:
@@ -79,6 +119,28 @@ if _HAVE_NUMBA:
         return out
 else:                                      # pragma: no cover - env without numba
     _owns_kernel = None
+
+
+def vertex_tie_replicas(tree, pts, home_idx, vertices, tol):
+    """Replica indices tied with the home replica, within the tie band, at any vertex.
+
+    ``tree`` is a KD-tree over ``pts`` (all replicas, in the dimension of the
+    ownership metric: 3D for Flat, the 4D power lifting for Power; ``vertices``
+    must then be lifted the same way, 4th coordinate 0), ``home_idx`` the home
+    replica and ``vertices`` the ``(V, dim)`` vertices of the home cell in that
+    space.  Returns the sorted unique indices ``k`` with
+    ``|v - pts[k]| <= |v - pts[home_idx]| + TIE_BAND_FACTOR * tol`` for some
+    vertex ``v`` -- the replicas whose closed cell touches the home cell (module
+    docstring).  The home replica itself is always included.
+    """
+    vertices = np.asarray(vertices, dtype=np.float64)
+    if len(vertices) == 0:
+        return np.array([home_idx], dtype=np.int64)
+    d_home = np.linalg.norm(vertices - pts[home_idx], axis=1)
+    found = tree.query_ball_point(vertices, r=d_home + TIE_BAND_FACTOR * tol)
+    parts = [np.array([home_idx], dtype=np.int64)]
+    parts.extend(np.asarray(f, dtype=np.int64) for f in found)
+    return np.unique(np.concatenate(parts))
 
 
 def local_owns(Q, P, nbr, home_idx, tol, n_replicas, chunk, use_numba=None,

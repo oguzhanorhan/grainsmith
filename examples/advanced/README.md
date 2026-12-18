@@ -22,7 +22,7 @@ measured.
 | file | expands | what the extra scale buys |
 |---|---|---|
 | `huge_pdau_perturbed.yaml` | `adv_pdau_perturbed.yaml` | self-affine boundary roughness measured over 4 octaves at 256 grains instead of 28 |
-| `huge_cu_rolling_twin.yaml` | `adv_cu_rolling_twin.yaml` | a four-component ODF and a misorientation-angle histogram built from ~1700 boundaries, not a few hundred |
+| `huge_cu_rolling_twin.yaml` | `adv_cu_rolling_twin.yaml` | a four-component ODF and a misorientation-angle histogram built from ~1900 boundaries, not a few hundred |
 | `huge_cufe_composite.yaml` | `adv_cufe_composite.yaml` | a 60/40 phase split whose granularity is set by the grain volumes — 256 grains land far closer than 48 |
 
 ## Scaling a box is not a multiplication

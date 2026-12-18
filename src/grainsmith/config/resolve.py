@@ -12,21 +12,29 @@ import hashlib
 import logging
 import math
 import warnings
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 import numpy as np
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from grainsmith.config.schema import RunConfig
-from grainsmith.constants import ATOMIC_MASSES
+from grainsmith.config.schema import CurvedBoundaryConfig, RunConfig
+from grainsmith.constants import (
+    AMORPHOUS_P1_ATOMS_MIN,
+    ATOMIC_MASSES,
+    WARP_DEFAULT_CORRELATION_LENGTH_A,
+)
 from grainsmith.errors import ConfigError
 
 if TYPE_CHECKING:
     from grainsmith.io.common import Provenance
 
 log = logging.getLogger(__name__)
+
+_MAX_SPECIES_LABEL_LEN = 2
+"""Atom species are stored in two-character arrays (``atoms/fill.py``, ``atoms/doping.py``)."""
 
 
 def _model_at(loc: tuple[Any, ...]) -> type[BaseModel] | None:
@@ -77,6 +85,33 @@ def _schema_error_message(exc: ValidationError) -> str:
     if hints:
         msg += "\n" + "\n".join(hints)
     return msg
+
+
+def resolve_curved_block(
+    curved: CurvedBoundaryConfig | None,
+) -> CurvedBoundaryConfig:
+    """Resolve ``boundaries.curved`` defaults for ``geometry: curved``.
+
+    When *curved* is ``None``, returns ``CurvedBoundaryConfig()`` with
+    ``correlation_length = WARP_DEFAULT_CORRELATION_LENGTH_A`` (80.0 Å).  When
+    *curved* uses ``method: warp`` and ``correlation_length`` was not set in the
+    input (``"correlation_length" not in curved.model_fields_set``), returns a
+    copy with ``correlation_length = WARP_DEFAULT_CORRELATION_LENGTH_A``.
+    Explicit ``correlation_length`` values (including ``15.0``) and non-warp
+    methods keep their ``CurvedBoundaryConfig`` field values unchanged.
+    """
+    if curved is None:
+        return CurvedBoundaryConfig(
+            correlation_length=WARP_DEFAULT_CORRELATION_LENGTH_A,
+        )
+    if (
+        curved.method == "warp"
+        and "correlation_length" not in curved.model_fields_set
+    ):
+        return curved.model_copy(
+            update={"correlation_length": WARP_DEFAULT_CORRELATION_LENGTH_A},
+        )
+    return curved
 
 
 def resolve_config(
@@ -143,7 +178,8 @@ def resolve_config(
     # (a provided value is cross-checked against the derived count at
     # run time).  Checked early — later rules compare against it.
     if (config.grains.number is None
-            and config.boundaries.geometry != "voxel_import"):
+            and config.boundaries.geometry != "voxel_import"
+            and not _is_commensurate(config)):          # Rule 37: derived from the geometry
         raise ConfigError(
             "grains.number is required (it is derived from the label "
             "field only for boundaries.geometry 'voxel_import')."
@@ -187,8 +223,24 @@ def resolve_config(
             "slab / thin-film setup (e.g. periodic: [true, true, false])."
         )
 
-    # Rule 3: from_list length == grains.number — enforced in the
-    # orientation stage (pipeline._stage_orientation) with a clear message.
+    # Rule 3: an orientation scheme needs its parameter block (fixed / fiber / from_list).  A scheme
+    # without its block used to pass G1 (``grainsmith validate`` printed OK) and die in
+    # ``pipeline._stage_orientation`` after the tessellation.  ('odf_components' is Rule 13, 'imported'
+    # Rule 19.)  The from_list LENGTH == grains.number stays a generation-time check
+    # (pipeline._stage_orientation; schema: "checked at generation time"), so a list of the wrong
+    # length still reaches Rule 30b/Rule 22 first where those apply.
+    _orient_block = {"fixed": config.orientation.fixed, "fiber": config.orientation.fiber,
+                     "from_list": config.orientation.from_list}
+    if config.orientation.scheme in _orient_block and _orient_block[config.orientation.scheme] is None:
+        _sch = config.orientation.scheme
+        raise ConfigError(
+            f"orientation.scheme is '{_sch}' but the 'orientation.{_sch}' block is missing (Rule 3). "
+            + {"fixed": "Give exactly one of hkl_uvw, euler_bunge_deg, axis_angle, quaternion, e.g. "
+                        "'fixed: {euler_bunge_deg: [0, 0, 0]}'.",
+               "fiber": "Give at least the crystal axis, e.g. 'fiber: {crystal_axis: [1, 1, 1]}' "
+                        "(sample_direction and spread_deg are optional).",
+               "from_list": "Give one entry per grain (grains.number entries), each with exactly one of "
+                            "hkl_uvw, euler_bunge_deg, axis_angle, quaternion."}[_sch])
 
     # Rule 27: crystal.cif is mutually exclusive with the manual
     # space_group/lattice/wyckoff_sites trio; when given, the CIF is read
@@ -208,6 +260,12 @@ def resolve_config(
     # box.cells (triclinic lattice-multiple single-crystal box)
     # preconditions.  Runs AFTER Rule 27 so config.crystal.lattice is
     # resolved for both the CIF and manual input paths.
+    # Rules 30b-30f (amorphous phases): checked BEFORE the rules that would
+    # refuse the same option with a crystal-centred message (e.g. Rule 4's
+    # "not cubic" for a P1 glass), and before the twins rules.
+    _resolve_amorphous_rules(config)
+    if _is_commensurate(config):
+        _resolve_commensurate(config)        # Rules 36-40: derives box.lengths / grains.number
     _resolve_box_cells(config)
 
     # Rule 4: csl=true requires a cubic point group (§6.10).  The
@@ -251,6 +309,16 @@ def resolve_config(
     for label, crys in crystal_blocks:
         assert crys.wyckoff_sites is not None  # Rule 27 resolved this
         for k, site in enumerate(crys.wyckoff_sites):
+            # Atom species live in fixed-width two-character arrays (atoms/fill.py, atoms/doping.py): a longer
+            # label would be cut to two characters and merged with another species (its mass override and
+            # type map would silently be those of the shorter symbol).
+            for sp in (site.element if isinstance(site.element, dict) else {site.element: 1.0}):
+                if len(sp) > _MAX_SPECIES_LABEL_LEN:
+                    raise ConfigError(
+                        f"{label}.wyckoff_sites[{k}]: species label {sp!r} has {len(sp)} characters; atom "
+                        f"species are stored as chemical symbols of at most {_MAX_SPECIES_LABEL_LEN} "
+                        "characters (a longer label would be silently truncated and merged with another "
+                        "species). Use the element symbol.")
             if not isinstance(site.element, dict):
                 continue
             if any((not math.isfinite(x)) or x <= 0.0
@@ -280,6 +348,17 @@ def resolve_config(
             "boundaries.geometry: 'curved' to use it, or remove the "
             "curved block."
         )
+
+    # geometry 'curved' without a 'curved' block means "the curved defaults"
+    # (method warp, amplitude 4 Å, ℓ = WARP_DEFAULT_CORRELATION_LENGTH_A = 80 Å);
+    # an explicit 'curved' block with method 'warp' and no 'correlation_length'
+    # likewise resolves ℓ to 80 Å (non-warp methods keep the schema default
+    # 15 Å, and any explicitly given correlation_length is preserved).  Resolve
+    # the block HERE, before Rules 7–9, so every rule, METHODS.md, summary.csv
+    # and resolved_config.yaml see the parameters the run uses (the config echo
+    # is explicit).
+    if config.boundaries.geometry == "curved":
+        config.boundaries.curved = resolve_curved_block(config.boundaries.curved)
 
     # Rules 7–9: curved-boundary parameter constraints (§6.6, §7).
     # min_seed_distance resolves to 1.0·r_ws when "auto".
@@ -339,14 +418,20 @@ def resolve_config(
                     "the warp bijectivity guard (G6) may trip at run time."
                 )
 
-        if curved.method == "additive_weights":
-            # Rule 9 (hard): empty-cell guard (§6.6).
+        # Rule 9 (hard): empty-cell guard (§6.6).  It binds the additive_weights
+        # method AND a warp over an additive_weights base (the base is the same
+        # WeightedTessellation, built with the same min_seed_distance guard —
+        # before this the warp spelling passed G1 and died at construction).
+        if curved.method == "additive_weights" or (
+                curved.method == "warp" and curved.base == "additive_weights"):
             limit = msd / 6.0
             if curved.weight_sigma > limit:
+                where = ("" if curved.method == "additive_weights"
+                         else " (warp base 'additive_weights')")
                 raise ConfigError(
                     f"boundaries.curved.weight_sigma={curved.weight_sigma:.4g} Å "
-                    f"exceeds min_seed_distance/6 = {limit:.4g} Å (empty-cell "
-                    "guard, §6.6). Reduce weight_sigma."
+                    f"exceeds min_seed_distance/6 = {limit:.4g} Å{where} "
+                    "(empty-cell guard, §6.6). Reduce weight_sigma."
                 )
 
         if curved.method == "perturbed_distance":
@@ -500,6 +585,19 @@ def resolve_config(
                     "grains.size_distribution requires flat geometry or "
                     f"the warp method (got curved method {method!r}): only "
                     "the power/Laguerre diagram offers volume control."
+                )
+            # size_distribution replaces the warp base by the volume-fitted
+            # power diagram (pipeline._stage_tessellation), so an
+            # additive_weights / anisotropic base would be discarded without a
+            # word (and summary.csv used to keep naming it).
+            if curved_blk is not None and curved_blk.base in (
+                    "additive_weights", "anisotropic"):
+                raise ConfigError(
+                    "grains.size_distribution replaces the warp base by a "
+                    "volume-fitted power diagram, so boundaries.curved.base "
+                    f"{curved_blk.base!r} would be discarded. Use base "
+                    "'flat' (implied) or 'power', or remove "
+                    "grains.size_distribution."
                 )
         # Rule 11: explicit volumes must match the grain count.
         if size_dist.type == "volumes":
@@ -680,6 +778,8 @@ def resolve_config(
                 "boundaries.voxel_import.euler_dataset requires a "
                 "DREAM.3D HDF5 file — .npy carries no orientation data."
             )
+        # the content digest of the label field (streamed; a re-loaded resolved config is checked)
+        _pin_input_digest(vi, vi.file, "boundaries.voxel_import")
         # Rule 18: generation-only grain controls are ignored — warn.
         if config.grains.lloyd_iterations > 0:
             log.warning(
@@ -688,6 +788,13 @@ def resolve_config(
         if config.boundaries.curved is not None:
             log.warning(
                 "boundaries.curved is ignored for voxel_import geometry.")
+        if isinstance(config.analysis.voxel_grid, int):
+            log.warning(
+                "analysis.voxel_grid=%d is ignored for voxel_import: the "
+                "imported label field IS the geometry, so every analysis "
+                "output is measured on its own grid (resampling it would add "
+                "no information and could drop small grains).",
+                config.analysis.voxel_grid)
     elif vi is not None:
         log.warning(
             "boundaries.voxel_import is set but geometry is %r — the "
@@ -805,6 +912,12 @@ def resolve_config(
         preset_sg = {"fcc": 225, "bcc": 229, "hcp": 194}
         for k, d in enumerate(config.doping.dopants):
             where = f"doping.dopants[{k}] ({d.element})"
+            if len(d.element) > _MAX_SPECIES_LABEL_LEN:
+                raise ConfigError(
+                    f"{where}: species label {d.element!r} has {len(d.element)} characters; atom species "
+                    f"are stored as chemical symbols of at most {_MAX_SPECIES_LABEL_LEN} characters (a longer "
+                    "label would be silently truncated and merged with another species). Use the element "
+                    "symbol.")
             if (d.element not in ATOMIC_MASSES
                     and d.element not in masses_override):
                 raise ConfigError(
@@ -864,7 +977,454 @@ def resolve_config(
                         f"the host crystal {sorted(host_species)}."
                     )
 
+    # Rules 31-35: coherent twins (``twins:`` block).  Number 30 (+30a-30g) is
+    # the amorphous-phase rule family (above); these follow it.
+    if config.twins is not None:
+        _resolve_twins(config)
+
     return config
+
+
+def _twins_rule31(config: RunConfig) -> None:
+    """Rule 31: coherent twins need ONE centrosymmetric monatomic FCC phase (v1)."""
+    if config.phases is not None:
+        raise ConfigError(
+            "twins cannot be combined with 'phases' (v1): a twin is the mirror image of "
+            "ONE lattice; interphase twin relationships are not defined. Remove 'twins' "
+            "or the multiphase definition.")
+    crys = config.crystal
+    assert crys is not None and crys.space_group is not None   # Rules 21/27
+    assert crys.wyckoff_sites is not None                      # Rule 27
+    lat = crys.lattice
+    sites = crys.wyckoff_sites
+    if len(sites) == 1 and isinstance(sites[0].element, dict) and len(sites[0].element) > 1:
+        raise ConfigError(
+            "twins (Rule 31): the coherent-twin generator supports MONATOMIC FCC crystals only, but the 4a "
+            f"site carries a mixed occupancy {sites[0].element}: the species of every lattice site is drawn "
+            "independently, so a {111} twin plane is not a mirror plane of the decorated lattice. Give one "
+            "element (or an occupancy with a single element), or remove 'twins'.")
+    ok = (crys.space_group.number == 225 and lat is not None and lat.a is not None
+          and len(sites) == 1
+          and all(abs(((x + 0.5) % 1.0) - 0.5) < 1e-9 for x in sites[0].coords)
+          and (sites[0].letter is None or sites[0].letter.lstrip("0123456789") == "a"))
+    if not ok:
+        raise ConfigError(
+            "twins (Rule 31): the coherent-twin generator supports centrosymmetric "
+            "monatomic FCC crystals only (space group 225, Fm-3m, ONE 4a site at "
+            "[0, 0, 0], cubic lattice parameter a): the {111} twin is the mirror image "
+            "of the lattice through an atomic layer, an exact symmetry of that lattice "
+            "only. Got space group "
+            f"{crys.space_group.number} with {len(sites)} Wyckoff site(s). "
+            "Remove 'twins' for other structures.")
+
+
+def _resolve_twins(config: RunConfig) -> None:
+    """Rules 31-35: cross-field rules of the ``twins:`` block (coherent-twin generator).
+
+    The physics behind each restriction (v1 scope): the twin construction mirrors a
+    FCC lattice through a {111} layer, which is an exact symmetry operation only for a
+    centrosymmetric monatomic FCC lattice (Rule 31); the periodic partner bookkeeping and
+    the atom fill assume an orthogonal, fully periodic box (Rule 32); quantities the
+    twin pieces would silently invalidate -- the MDF target is defined on TRD
+    boundaries, dopant segregation on random GBs -- are rejected, not approximated
+    (Rule 33); a lamella must physically fit inside a grain (Rule 34); targets must be
+    reachable by construction (Rule 35).
+    """
+    import math
+
+    tw = config.twins
+    assert tw is not None
+    if tw.mode == "commensurate":
+        return        # Rules 31, 32a-c, 33 and 36-40 were applied by _resolve_commensurate
+    if tw.commensurate is not None:
+        raise ConfigError(
+            "twins (Rule 36a): the 'twins.commensurate' block is only valid with "
+            "mode: commensurate (got mode '" + tw.mode + "').")
+
+    _twins_rule31(config)
+    crys = config.crystal
+    assert crys is not None
+    lat = crys.lattice
+    assert lat is not None and lat.a is not None
+
+    # Rule 32: orthogonal, fully periodic box; >= 2 grains; polytope or sample path.
+    if config.box.cells is not None:
+        raise ConfigError(
+            "twins (Rule 32a): triclinic boxes (box.cells) are not supported; the "
+            "periodic-partner bookkeeping is orthogonal. Use box.lengths.")
+    if not all(config.box.periodic) or config.box.vacuum > 0:
+        raise ConfigError(
+            "twins (Rule 32b): twins need a fully periodic box without vacuum "
+            "(box.periodic all true, box.vacuum 0): free surfaces are not part of the "
+            "periodic partner matching.")
+    if config.boundaries.geometry == "voxel_import":
+        raise ConfigError(
+            "twins (Rule 32c): boundaries.geometry 'voxel_import' is not supported: an "
+            "imported label field carries no envelope ownership predicate that is "
+            "consistent with the lattice-exact cut planes. Generate the TRDs with a "
+            "built-in tessellation instead.")
+    if config.grains.number is None or config.grains.number < 2:
+        raise ConfigError(
+            "twins (Rule 32d): grains.number >= 2 is required for the random-TRD modes "
+            "(lamella, bsp); N = 1 / N = 2 models with exact box commensurability are "
+            "twins.mode: commensurate (Rules 36-40).")
+    if config.boundaries.geometry == "curved":
+        try:
+            import skimage  # noqa: F401
+        except ImportError as exc:  # pragma: no cover - environment dependent
+            raise ConfigError(
+                "twins (Rule 32e): non-convex (curved) envelopes use the sample-based "
+                "engine, which needs scikit-image (pip install 'grainsmith[mesh]').") from exc
+        if tw.wedge_rule.enabled:
+            raise ConfigError(
+                "twins (Rule 32f): twins.wedge_rule is implemented on exact convex "
+                "polytopes only; curved envelopes cannot enable it (thin-tip shares are "
+                "still reported).")
+
+    # Rule 33: incompatible combinations.
+    if config.orientation.mdf_target is not None:
+        raise ConfigError(
+            "twins (Rule 33a): orientation.mdf_target cannot be combined with twins: the "
+            "target is defined on the TRD boundary network, and the final network "
+            "(twin pieces) is dominated by Sigma3 boundaries, so gate G12 would measure "
+            "a different distribution than the one targeted.")
+    if config.doping is not None:
+        raise ConfigError(
+            "twins (Rule 33b): doping cannot be combined with twins (v1): GB segregation "
+            "is defined on the final boundary network and coherent twin planes are not "
+            "random HAGBs.")
+
+    # Rule 34: lamella thickness vs TRD size.
+    a = float(lat.a)
+    d111 = a / math.sqrt(3.0)
+    box_vol = _twins_box_volume(config)
+    n = int(config.grains.number)
+    d_eq = (6.0 * box_vol / (math.pi * n)) ** (1.0 / 3.0)
+    # Every piece is >= m_min layers; the twin slab of a lamella (two PARALLEL coherent planes) also has a
+    # mirror-layer separation >= s_min (engine.py).  A bsp operation has no parallel pair.
+    lamella = tw.mode == "lamella"
+    twin_layers = max(tw.s_min, tw.m_min) if lamella else tw.m_min
+    need = ((2 * tw.m_min + twin_layers) if lamella else 2 * tw.m_min) * d111
+    if d_eq < need:
+        if twin_layers == tw.m_min:
+            stack = f"{3 if lamella else 2} pieces x m_min={tw.m_min} layers"
+            lower = "lower m_min (m_min >= 3 is mandatory)"
+        else:
+            stack = (f"m_min={tw.m_min} + s_min={tw.s_min} + m_min={tw.m_min} layers (matrix | twin "
+                     "slab | matrix)")
+            lower = "lower m_min or s_min (both >= 3 are mandatory)"
+        raise ConfigError(
+            f"twins (Rule 34a): the mean TRD (equivalent-sphere diameter {d_eq:.1f} A) is "
+            f"smaller than the {need:.1f} A needed to host one {tw.mode} operation "
+            f"({stack} x d111={d111:.3f} A). Enlarge the box, reduce grains.number or {lower}.")
+    if tw.thickness is not None and tw.thickness.median_layers * d111 > d_eq:
+        log.warning(
+            "twins (Rule 34b): the median lamella thickness (%.1f layers = %.1f A) exceeds "
+            "the mean TRD equivalent diameter (%.1f A); most thickness draws will be "
+            "rejected as 'thickness'.", tw.thickness.median_layers,
+            tw.thickness.median_layers * d111, d_eq)
+
+    # Rule 35: target feasibility.
+    assert tw.f3_target is not None
+    if tw.f9_target is not None:
+        if tw.max_generation < 2 or tw.p_multi <= 0.0:
+            raise ConfigError(
+                "twins (Rule 35a): twins.f9_target (strict Sigma9) needs non-parallel "
+                "{111} crossings: set max_generation >= 2 and p_multi > 0 (Sigma9 = two "
+                "twin operations about different {111} variants).")
+        if isinstance(tw.f3_target, str):
+            raise ConfigError(
+                "twins (Rule 35b): f9_target cannot be combined with f3_target: "
+                "'capacity' (the capacity build has no f3 target to pair with).")
+        if tw.f3_target + tw.f9_target > 1.0:
+            raise ConfigError(
+                f"twins (Rule 35b): f3_target + f9_target = "
+                f"{tw.f3_target + tw.f9_target:.3f} > 1 (coherent Sigma3 and Sigma9 "
+                "areas are disjoint parts of the boundary network).")
+    # B3: the sample-based engine's build-time gates judge every sample group of ANY area (the
+    # same threshold-0 measurement as the final audit).  ``sample.min_area_A2`` therefore no
+    # longer affects any gate decision; a non-default value set by the user is reported once
+    # (a re-loaded resolved_config.yaml carries the default and stays silent).
+    _ma = type(tw.sample).model_fields["min_area_A2"].default
+    if "min_area_A2" in tw.sample.model_fields_set and tw.sample.min_area_A2 != _ma:
+        log.warning(
+            "twins.sample.min_area_A2=%g has no effect on gate decisions: the "
+            "build-time gates now judge every contact of any area, exactly as the final "
+            "audit does (default %g). The key is kept for configuration compatibility only.",
+            tw.sample.min_area_A2, _ma)
+    if not isinstance(tw.f3_target, str):
+        # Capacity pre-check (warning, not an error): f3_max ~ 1/(1 + x/eta),
+        # x = S_V * lambda_min, S_V ~ 2.78 N^(1/3)/L_box (power-diagram law of the CPC
+        # size benchmark), eta = twins.capacity_eta.  The pipeline repeats it with the
+        # REAL area.
+        eta = float(tw.capacity_eta)
+        L_eff = box_vol ** (1.0 / 3.0)
+        # lambda_min: the thinnest twin piece the engine can make -- the twin slab of a lamella has
+        # >= max(s_min, m_min) layers (Rule 34a), a bsp piece >= m_min
+        lam_layers = max(tw.s_min, tw.m_min) if tw.mode == "lamella" else tw.m_min
+        x = 2.78 * n ** (1.0 / 3.0) / L_eff * lam_layers * d111
+        f3_max = 1.0 / (1.0 + x / eta)
+        if tw.f3_target > f3_max:
+            log.warning(
+                "twins (Rule 35c): f3_target=%.3f exceeds the estimated capacity "
+                "f3_max ~ 1/(1+x/eta) = %.3f (x = S_V*lambda_min = %.3f, eta = %.3f); the "
+                "build will probably stop on its reject streak below the target. Use "
+                "'capacity' to obtain the reachable value.", tw.f3_target, f3_max, x,
+                eta)
+
+
+
+# ---------------------------------------------------------------------------
+# Commensurate mode (Rules 36-40)
+# ---------------------------------------------------------------------------
+_COMM_KEYS: dict[str, tuple[str, ...]] = {
+    "single_crystal": ("cells", "families", "random_families"),
+    "film": ("lateral_cells", "layers", "n_domains", "total_layers"),
+    "bicrystal": ("boundary_plane", "sigma", "tilt_axis", "lateral_multiples", "grain_periods",
+                  "grain_thickness_A", "grain2_translation", "translation_steps", "families",
+                  "random_families"),
+}
+_COMM_ALL = sorted({k for v in _COMM_KEYS.values() for k in v})
+_COMM_DEFAULTS = {"grain2_translation": "scan", "translation_steps": 8}
+
+
+def _is_commensurate(config: RunConfig) -> bool:
+    return config.twins is not None and config.twins.mode == "commensurate"
+
+
+def _resolve_commensurate(config: RunConfig) -> None:
+    """Rules 36-40: the commensurate mode of the ``twins:`` block.
+
+    Why a separate mode.  A random-orientation crystal never fits a periodic box (its lattice
+    is not periodic with the box: the self-join defect).  Here the box vectors are, BY
+    DEFINITION, exact lattice vectors (of the crystal, and for bicrystals of the coincidence-site
+    lattice), so the user only chooses discrete parameters and the geometry (box lengths,
+    orientations, twin planes) is derived and written back (``box.lengths``, ``grains.number``,
+    ``twins.commensurate.resolved``).  Re-loading ``resolved_config.yaml`` is idempotent: the
+    derived values are recomputed and must agree.
+
+    Rule 36: applicability (36a block <-> mode, 36b keys per kind, 36c twins controls that have
+    no meaning here, 36d global blocks that are derived, 36e identity gate).
+    Rule 37: derived box / grain count (37a user values must agree, 37b minimum box).
+    Rule 38: film stacking (38a thickness >= s_min, 38b mod-3 rule).
+    Rule 39: bicrystal geometry (39a plane / Sigma / tilt axis, 39b lateral multiples,
+    39c grain widths and translation).
+    Rule 40: periodic twin families (40a feasibility, 40b exclusivity).
+    """
+    import numpy as np
+
+    from grainsmith.tessellation.twins import crystallography as xtal
+    from grainsmith.tessellation.twins.commensurate import families as fam
+    from grainsmith.tessellation.twins.commensurate import plan as cplan
+
+    tw = config.twins
+    assert tw is not None
+    cm = tw.commensurate
+    # Rule 36a
+    if cm is None:
+        raise ConfigError(
+            "twins (Rule 36a): mode 'commensurate' needs the 'twins.commensurate' block "
+            "(kind: single_crystal | film | bicrystal).")
+    _twins_rule31(config)
+    # shared twins rules 32a-c and 33 (same meaning in every twins mode)
+    if config.box.cells is not None:
+        raise ConfigError("twins (Rule 32a): triclinic boxes (box.cells) are not supported; the "
+                          "commensurate boxes are orthogonal and derived (Rule 36d).")
+    if not all(config.box.periodic) or config.box.vacuum > 0:
+        raise ConfigError("twins (Rule 32b): twins need a fully periodic box without vacuum "
+                          "(box.periodic all true, box.vacuum 0).")
+    if config.boundaries.geometry != "flat":
+        raise ConfigError(
+            f"twins (Rule 36d): mode 'commensurate' builds flat slab geometry; boundaries.geometry "
+            f"must be 'flat', got {config.boundaries.geometry!r} (Rule 32c for voxel_import).")
+    if config.orientation.mdf_target is not None:
+        raise ConfigError("twins (Rule 33a): orientation.mdf_target cannot be combined with twins.")
+    if config.doping is not None:
+        raise ConfigError("twins (Rule 33b): doping cannot be combined with twins (v1).")
+
+    # Rule 36b: only the keys of the chosen kind
+    allowed = set(_COMM_KEYS[cm.kind])
+    for key in _COMM_ALL:
+        val = getattr(cm, key)
+        if val is None or val == _COMM_DEFAULTS.get(key):
+            continue
+        if key not in allowed:
+            raise ConfigError(
+                f"twins.commensurate (Rule 36b): '{key}' does not apply to kind '{cm.kind}' "
+                f"(keys of {cm.kind}: {', '.join(_COMM_KEYS[cm.kind])}).")
+    # Rule 36c: stochastic H+ controls have no meaning in commensurate mode
+    from grainsmith.config.schema import TwinsConfig
+
+    for key in ("f3_target", "f9_target", "tolerance", "max_generation", "p_multi",
+                "twinned_fraction", "min_piece_volume_A3", "capacity_eta"):
+        default = TwinsConfig.model_fields[key].default
+        if getattr(tw, key) != default:
+            raise ConfigError(
+                f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate' (no random "
+                "tessellation, no f3/f9 target); remove it.")
+    for key in ("wedge_rule", "crofton", "budget", "sample"):
+        factory = cast(Callable[[], Any], TwinsConfig.model_fields[key].default_factory)
+        default = factory()
+        if getattr(tw, key) != default:
+            raise ConfigError(f"twins.{key} (Rule 36c) has no meaning in mode 'commensurate'; remove it.")
+    film_random = cm.kind == "film" and cm.layers is None
+    if film_random and (cm.n_domains is None or cm.total_layers is None):
+        raise ConfigError(
+            "twins.commensurate (film) (Rule 36b): give either 'layers: [t_1, ..., t_J]' or the "
+            "random stack 'n_domains' + 'total_layers' (+ twins.thickness for the thickness law).")
+    if tw.thickness is not None and not film_random:
+        raise ConfigError(
+            "twins.thickness (Rule 36c) applies in commensurate mode only to a random film stack "
+            "(kind: film without 'layers'); remove it.")
+    if film_random and tw.thickness is None:
+        raise ConfigError(
+            "twins.thickness (Rule 36c): a random film stack (n_domains + total_layers) needs the "
+            "thickness law twins.thickness: {median_layers, sigma}.")
+    # Rule 36e
+    if tw.identity_gate != "lattice_inherit":
+        raise ConfigError(
+            "twins.identity_gate (Rule 36e): commensurate mode requires 'lattice_inherit' (the "
+            "default): periodic images of a commensurate crystal are same-orientation contacts that "
+            "are PERFECT continuations; 'reject' would refuse them. Self-join defects are excluded "
+            "by construction and re-measured (gates G30, G32).")
+    # Rule 36d: global blocks are derived, not user input
+    from grainsmith.config.schema import BoundariesConfig, GrainsConfig, OrientationConfig
+
+    gd = GrainsConfig().model_dump()
+    gu = config.grains.model_dump()
+    gd.pop("number"), gu.pop("number")
+    if gu != gd:
+        raise ConfigError("grains (Rule 36d): in mode 'commensurate' only grains.number (optional "
+                          "cross-check) is meaningful; the grain count and sizes follow from the "
+                          "geometry. Remove the other grains keys.")
+    if config.orientation.model_dump() != OrientationConfig().model_dump():
+        raise ConfigError("orientation (Rule 36d): in mode 'commensurate' orientations are derived "
+                          "from the geometry (film z||[111]; bicrystal (hk0)[001]); remove the "
+                          "orientation block.")
+    if config.boundaries.model_dump() != BoundariesConfig().model_dump():
+        # overlap_removal is allowed to differ (its cutoff is a user choice of the gate G7)
+        bd, bu = BoundariesConfig().model_dump(), config.boundaries.model_dump()
+        bd.pop("overlap_removal", None), bu.pop("overlap_removal", None)
+        if bd != bu:
+            raise ConfigError("boundaries (Rule 36d): in mode 'commensurate' only "
+                              "boundaries.overlap_removal can be set (geometry is flat slabs).")
+
+    assert (config.crystal is not None
+            and config.crystal.lattice is not None
+            and config.crystal.lattice.a is not None)
+    a = float(config.crystal.lattice.a)
+    plan = cplan.make_plan(cm, a, tw.s_min, tw.m_min)  # Rules 37b, 38, 39 raise ConfigError
+    # Rule 40: families
+    if cm.families is not None and cm.random_families is not None:
+        raise ConfigError("twins.commensurate (Rule 40b): 'families' and 'random_families' are "
+                          "mutually exclusive.")
+    if cm.kind == "film" and (cm.families or cm.random_families):
+        raise ConfigError("twins.commensurate (Rule 40b): a film is defined by its layer stack; "
+                          "'families' / 'random_families' do not apply.")
+    d111 = a / np.sqrt(3.0)
+    for i, f in enumerate(cm.families or []):
+        if f.grain >= plan.n_grains:
+            raise ConfigError(f"twins.commensurate.families[{i}].grain = {f.grain}: the model has "
+                              f"{plan.n_grains} grain(s) (Rule 40a).")
+        k = fam.VARIANT_NAMES.index(f.variant)
+        n = plan.slabs[f.grain].R @ xtal.VARIANTS[k]
+        n = n / np.linalg.norm(n)
+        Pn = fam.image_period_layers(n, plan.vecs, d111)
+        opts = fam.period_options(Pn, tw.s_min, tw.m_min)
+        # the floor of every slab is max(s_min, m_min); name the one that sets it (s_min: stacking fault,
+        # not a twin; m_min: the creation thickness that gate G29 checks)
+        lo_name = "s_min" if tw.m_min <= tw.s_min else "m_min"
+        where = f"twins.commensurate.families[{i}] (variant {f.variant}, grain {f.grain})"
+        if Pn is None:
+            raise ConfigError(
+                f"{where} (Rule 40a): the images of this {{111}} plane under the periodic box vectors "
+                "do not fall on atomic {111} layers, so the plane cannot be made periodic in this box. "
+                "Choose another variant or other box multiples.")
+        if f.period_layers not in opts:
+            raise ConfigError(
+                f"{where} (Rule 40a): period_layers = {f.period_layers} is not admissible. The plane "
+                f"images repeat every {Pn} layer(s) in this box, so the family period must divide "
+                f"{Pn} and leave room for two slabs of >= {lo_name} = {max(tw.s_min, tw.m_min)} layers, "
+                f"the twin slab a multiple of 3 (so period >= {fam.period_floor(tw.s_min, tw.m_min)}): "
+                f"admissible periods = {opts}.")
+        if f.thickness_layers % 3 != 0:
+            raise ConfigError(
+                f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} is not a multiple of 3. "
+                "The lamella and the matrix on its two sides differ by the offset 2 s d111 along the "
+                "plane normal, which is a lattice vector only if 3 | s (mod-3 rule): use "
+                f"{[h for h in fam.thickness_options(f.period_layers, tw.s_min, tw.m_min)]}.")
+        if not fam.thickness_admissible(f.thickness_layers, f.period_layers, tw.s_min, tw.m_min):
+            # a m_min above s_min used to pass G1 and trip the hard gate G29 after the build
+            raise ConfigError(
+                f"{where} (Rule 40a): thickness_layers = {f.thickness_layers} and period_layers = "
+                f"{f.period_layers} leave a slab thinner than {lo_name} = {max(tw.s_min, tw.m_min)} "
+                "layers (s_min: stacking fault, not a twin; m_min: the minimum domain thickness "
+                "checked by gate G29).")
+        if f.period_layers and f.offset_layers >= f.period_layers:
+            raise ConfigError(f"{where} (Rule 40a): offset_layers must be < period_layers.")
+    if cm.random_families is not None and cm.random_families.generation > 1:
+        log.warning("twins.commensurate.random_families.generation = %d: generation-g planes need "
+                    "box multiples of 3^(g-1) cells to be admissible; proposals that are not are "
+                    "rejected (counts in the twins report).", cm.random_families.generation)
+
+    # Rule 37a: derived box and grain count; user values (e.g. a re-loaded resolved_config) must agree
+    L = [float(v) for v in plan.L]
+    if config.box.lengths is not None and not np.allclose(config.box.lengths, L, rtol=1e-9, atol=0.0):
+        raise ConfigError(
+            f"box.lengths (Rule 37a): in mode 'commensurate' the box is derived from the lattice "
+            f"(derived {L}); remove box.lengths or use the derived value (given "
+            f"{list(config.box.lengths)}).")
+    if config.grains.number is not None and int(config.grains.number) != plan.n_grains:
+        raise ConfigError(
+            f"grains.number (Rule 37a): kind '{cm.kind}' has {plan.n_grains} grain(s); remove "
+            f"grains.number or set it to {plan.n_grains} (given {config.grains.number}).")
+    config.box.lengths = L
+    config.grains.number = plan.n_grains
+    info = dict(plan.info)
+    info.update(units="lengths in Angstrom, angles in degrees, quaternions scalar-first",
+                orientation_convention="R = crystal->lab rotation: atom = c + R @ (a (T + f)); rows of R "
+                                       "are the lab axes in the crystal frame",
+                s_min=int(tw.s_min), m_min=int(tw.m_min))
+    cm.resolved = info
+
+
+def _twins_box_volume(config: RunConfig) -> float:
+    lengths = config.box.lengths
+    assert lengths is not None   # Rule 32a: box.cells excluded above
+    return float(lengths[0]) * float(lengths[1]) * float(lengths[2])
+
+
+# Rule 28, ``box.resolved_h`` is DERIVED: a value that is present on input (a re-loaded resolved_config.yaml, or
+# a hand edit) must agree with the box it is derived from.  Tolerance = the Rule 37a value for the relative part
+# (rtol 1e-9) plus an absolute 1e-9 A for the entries that are exactly zero in exact arithmetic (tilts of a box
+# whose cell angles are 90 deg come out as ~1e-16 from cos(90 deg)): both are far below any physical resolution,
+# and they absorb the last-bit libm differences between the machine that wrote an archived file and the one that
+# re-loads it.  Exact float equality would reject such an archive for no scientific reason.
+_RESOLVED_H_RTOL = 1.0e-9
+_RESOLVED_H_ATOL_A = 1.0e-9
+
+
+def _check_given_resolved_h(box, derived: np.ndarray, source: str) -> None:
+    """Rule 28: refuse a given ``box.resolved_h`` that contradicts the *derived* (3, 3) box matrix.
+    *source* names where *derived* comes from, for the message."""
+    given = box.resolved_h
+    if given is None:
+        return
+    try:
+        arr = np.asarray(given, dtype=np.float64)
+    except (TypeError, ValueError):
+        arr = None
+    if arr is None or arr.shape != (3, 3):
+        shape = "ragged" if arr is None else "x".join(str(n) for n in arr.shape)
+        raise ConfigError(
+            f"box.resolved_h (Rule 28): must be a 3 x 3 matrix (row i = box vector component i), got a {shape} "
+            f"value. It is DERIVED from {source}: remove it, or use the derived value {derived.tolist()}.")
+    if not np.allclose(arr, derived, rtol=_RESOLVED_H_RTOL, atol=_RESOLVED_H_ATOL_A):
+        raise ConfigError(
+            f"box.resolved_h (Rule 28): the given matrix {arr.tolist()} contradicts the box derived from "
+            f"{source}, {derived.tolist()} (tolerance: rtol {_RESOLVED_H_RTOL:g}, atol {_RESOLVED_H_ATOL_A:g} A). "
+            "resolved_h is a derived cache (re-loading a resolved_config.yaml is consistent): remove it, or "
+            "change the box input and the matrix together.")
 
 
 def _resolve_box_cells(config: RunConfig) -> None:
@@ -895,7 +1455,10 @@ def _resolve_box_cells(config: RunConfig) -> None:
             "cell matrix — remove one of the two."
         )
     if box.cells is None:
-        return  # orthogonal path (box.lengths) — nothing further here
+        # orthogonal path (box.lengths): nothing to derive.  A given resolved_h (derived-only field of the
+        # box.cells path) must still not contradict the box: it would be echoed into resolved_config.yaml.
+        _check_given_resolved_h(box, np.diag(np.asarray(box.lengths, dtype=np.float64)), "box.lengths")
+        return
 
     # --- box.cells preconditions ---
     if config.grains.number != 1:
@@ -1035,6 +1598,9 @@ def _resolve_box_cells(config: RunConfig) -> None:
                 "cell/space-group inputs."
             )
 
+    # a resolved_h given on input (a re-loaded resolved_config.yaml) must agree with the matrix derived here;
+    # the freshly derived value then replaces it, so the echo stays bit-identical run to run
+    _check_given_resolved_h(box, H, f"box.cells {list(box.cells)} and the crystal cell")
     box.resolved_h = H.tolist()
     log.info(
         "box.cells: %dx%dx%d lattice multiples of the %s cell -> "
@@ -1046,6 +1612,58 @@ def _resolve_box_cells(config: RunConfig) -> None:
         H[0, 0], H[0, 1], H[1, 1], H[0, 2], H[1, 2], H[2, 2],
         xy, xz, yz,
     )
+
+
+_HASH_BLOCK_BYTES = 1 << 20     # 1 MiB: the digest of a multi-GB DREAM.3D file never holds more than this
+
+
+def _sha256_file(path: str | Path, field: str) -> str:
+    """Full SHA-256 (64 lower-case hex) of the bytes of *path*, streamed in 1 MiB blocks (OOM-safe for
+    multi-GB HDF5).  An unreadable file (directory, permission) is a ConfigError naming *field*."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(_HASH_BLOCK_BYTES), b""):
+                h.update(block)
+    except OSError as exc:
+        raise ConfigError(f"{field}: cannot read {path} to compute its SHA-256: {exc}") from exc
+    return h.hexdigest()
+
+
+def _pin_input_digest(owner, path: str, field: str) -> None:
+    """Bind an input file to the resolved config by its content.
+
+    *owner* is the ``CifConfig`` / ``VoxelImportConfig`` whose ``sha256`` is a DERIVED field (the pattern of
+    ``box.resolved_h``).  Absent: the digest of the file as it is NOW is written back, so it lands in
+    ``resolved_config.yaml`` and thereby in ``config_sha256`` / ``provenance_sha256`` (the path alone never
+    identified the input).  Given (a re-loaded resolved config, or a user lock): it must equal the digest
+    of the file on disk.  ``config_sha256()`` and the MANIFEST are untouched: ``grainsmith verify`` recomputes
+    the config digest from ``resolved_config.yaml`` alone and never needs the input file."""
+    actual = _sha256_file(path, f"{field}.sha256")
+    if owner.sha256 is None:
+        owner.sha256 = actual
+    elif owner.sha256 != actual:
+        raise ConfigError(
+            f"{field}.sha256: the file {path} has SHA-256 {actual}, but the configuration records "
+            f"{owner.sha256}. The input changed since the configuration (or the resolved_config.yaml it "
+            "was loaded from) was written, so a run would not reproduce it. Restore the original file, or "
+            "remove 'sha256' to re-resolve against the file as it is now.")
+
+
+def verify_input_digest(path: str | Path, expected: str | None, field: str) -> None:
+    """Re-check, at the moment an input file has been READ, that it still has the SHA-256 recorded by the
+    configuration (``_pin_input_digest``).  ``expected is None`` (a configuration that never went through
+    ``resolve_config``) records nothing to compare with and returns.  A mismatch means the file changed
+    between resolution and reading, so the run would not reproduce its own ``provenance_sha256``: a clear
+    ``ConfigError`` naming the path and both digests."""
+    if expected is None:
+        return
+    actual = _sha256_file(path, f"{field}.sha256")
+    if actual != expected:
+        raise ConfigError(
+            f"{field}: the file {path} changed after the configuration was resolved: it now has SHA-256 "
+            f"{actual}, but the configuration records {expected}. A run on it would not reproduce the "
+            "recorded provenance_sha256. Restore the original file, or re-resolve the configuration.")
 
 
 def _resolve_path_with_base_dir(
@@ -1092,6 +1710,114 @@ def _resolve_path_with_base_dir(
     raise ConfigError(f"{field} not found: {as_given}")
 
 
+def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
+                       n_atoms: int | None) -> None:
+    """Rule 30 (hard): ``phase_kind``, the P1-cell guard and Rule 30a/30g.
+
+    Why.  Orientation, disorientation and CSL only exist for a crystal, and
+    ``d_nn`` (the overlap-cutoff length) is a crystal nearest-neighbour
+    distance; a periodic amorphous (melt-quench) cell is detected by spglib as
+    P1 -- exactly like a genuine low-symmetry P1 crystal -- and used to pass
+    every gate silently (benchmarks/A3).  The group tested is the one spglib
+    DETECTED (or, on the manual path, the one declared: it is what the
+    manual path builds), never the CIF-header group, so a CIF exported under
+    a P1 header whose true symmetry is higher (TiO2, TiNi3) is unaffected.
+
+    * detected P1, more than ``AMORPHOUS_P1_ATOMS_MIN`` atoms and
+      ``phase_kind`` unset -> refused with the two explicit alternatives.
+    * ``phase_kind: amorphous`` (Rule 30a) -> accepted only for a cell whose
+      DETECTED group is P1: a symmetric cell is a crystal, not a glass, and
+      would be given a random window of a periodic crystal and no orientation.
+      Called with ``sg_number=None`` (before the file is read) it only checks
+      what needs no cell.
+    * ``crystal.amorphous`` options without ``phase_kind: amorphous``
+      (Rule 30g) -> refused: the options would be silently ignored.
+    * ``phase_kind: crystalline`` (explicit) or any other cell -> accepted.
+    """
+    kind = crystal_cfg.phase_kind
+    if crystal_cfg.amorphous is not None and kind != "amorphous":
+        raise ConfigError(
+            f"{label}.amorphous (Rule 30g): the amorphous-phase options "
+            "(d_ref, random_rotation) only apply together with "
+            "'phase_kind: amorphous'; remove the block or declare the phase "
+            "amorphous."
+        )
+    if kind == "amorphous" and sg_number is not None and sg_number != 1:
+        raise ConfigError(
+            f"{label}.phase_kind: 'amorphous' (Rule 30a): the cell's detected "
+            f"space group is {sg_number}, not P1 (1). A glass has no crystal "
+            "symmetry; a cell with symmetry is a crystal and is not turned "
+            "into a glass by declaring it one. Use 'phase_kind: crystalline' "
+            "(or leave it unset), or supply a disordered P1 cell."
+        )
+    if (kind is None and sg_number == 1 and n_atoms is not None
+            and n_atoms > AMORPHOUS_P1_ATOMS_MIN):
+        raise ConfigError(
+            f"{label}: P1 cell with {n_atoms} atoms (more than "
+            f"constants.AMORPHOUS_P1_ATOMS_MIN = {AMORPHOUS_P1_ATOMS_MIN}) "
+            "- spglib detects no crystal symmetry (Rule 30). If this cell is "
+            "amorphous (a glass / melt-quench model), write "
+            f"'{label}.phase_kind: amorphous'; if it really is a P1 crystal, "
+            f"write '{label}.phase_kind: crystalline'."
+        )
+
+
+def _resolve_amorphous_rules(config: RunConfig) -> None:
+    """Rules 30b-30f: what is undefined for a phase without crystal symmetry.
+
+    Applies as soon as ANY phase has ``phase_kind: amorphous``.  Each refused
+    option needs a crystal frame (a point group, a lattice orientation) that a
+    glass does not have, or acts on a crystal lattice:
+
+    * 30b  ``orientation.scheme`` must be ``random_uniform``: fixed / fiber /
+      from_list / odf_components / imported all assign CRYSTAL orientations, so
+      a texture cannot be applied to (or silently skip) a glass grain.  With
+      ``random_uniform`` the crystalline grains of a mixed run draw their
+      orientation exactly as without the amorphous phase.
+    * 30c  ``orientation.mdf_target``: a misorientation distribution is defined
+      within one point group.
+    * 30d  ``analysis.csl``: a CSL needs a crystal lattice and a point group.
+    * 30e  ``doping``: interstitial presets, segregation and concentration
+      targets are defined against a crystal host lattice.
+    * 30f  ``twins``: a twin is a lattice reflection of a crystal.
+    """
+    kinds = ([("crystal", config.crystal)] if config.crystal is not None
+             else [(f"phases[{p.name}].crystal", p.crystal)
+                   for p in (config.phases or [])])
+    amorphous = [lab for lab, c in kinds if c.phase_kind == "amorphous"]
+    if not amorphous:
+        return
+    who = ", ".join(amorphous)
+    if config.orientation.scheme != "random_uniform":
+        raise ConfigError(
+            f"orientation.scheme (Rule 30b): {config.orientation.scheme!r} "
+            f"assigns crystal orientations, which do not exist for the "
+            f"amorphous phase ({who}); only 'random_uniform' is accepted "
+            "with an amorphous phase (the glass windows use their own random "
+            "translation/rotation, the crystalline grains draw as usual).")
+    if config.orientation.mdf_target is not None:
+        raise ConfigError(
+            f"orientation.mdf_target (Rule 30c): a misorientation "
+            f"distribution is defined within one crystal point group; the "
+            f"amorphous phase ({who}) has none. Remove mdf_target.")
+    if config.analysis.csl:
+        raise ConfigError(
+            f"analysis.csl (Rule 30d): a coincidence-site lattice needs a "
+            f"crystal lattice and point group; the amorphous phase ({who}) "
+            "has neither. Set analysis.csl: false.")
+    if config.doping is not None:
+        raise ConfigError(
+            f"doping (Rule 30e): dopant sites, segregation shells and "
+            f"concentration targets are defined against a crystal host "
+            f"lattice; not available with the amorphous phase ({who}). "
+            "Remove the doping section.")
+    if config.twins is not None:
+        raise ConfigError(
+            f"twins (Rule 30f): a coherent twin is a lattice reflection of a "
+            f"crystal and is not defined with the amorphous phase ({who}). "
+            "Remove the twins block.")
+
+
 def _resolve_crystal_cif(
     crystal_cfg, label: str, *, base_dir: Path | None = None,
 ) -> None:
@@ -1119,6 +1845,9 @@ def _resolve_crystal_cif(
         SpaceGroupConfig,
         WyckoffSiteConfig,
     )
+
+    # Rule 30 (amorphous declaration) is decided before any file is read.
+    _rule30_phase_kind(crystal_cfg, label, sg_number=None, n_atoms=None)
 
     manual_fields = (crystal_cfg.space_group, crystal_cfg.lattice,
                       crystal_cfg.wyckoff_sites)
@@ -1150,6 +1879,23 @@ def _resolve_crystal_cif(
                 f"space_group, lattice, AND wyckoff_sites all set — "
                 f"missing: {missing}."
             )
+        # The space_group.setting must be one spglib has for this number
+        # ("H"/"R" ignore case; "R" only for the R-centred groups): checked here,
+        # at G1, so a misspelled setting fails `grainsmith validate` with this
+        # block's label instead of falling through to the G2 crystal build.
+        # family_from_sg applies the one setting rule (normalise_setting) that
+        # the crystal build and the symmetry operations share.
+        from grainsmith.crystal.cell import family_from_sg
+        try:
+            family_from_sg(crystal_cfg.space_group.number,
+                           crystal_cfg.space_group.setting)
+        except ConfigError as exc:
+            raise ConfigError(f"{label}.space_group.setting: {exc}") from exc
+        # Rule 30, manual path: P1 has a single (general) position, so the
+        # cell holds one atom per listed site.
+        _rule30_phase_kind(crystal_cfg, label,
+                           sg_number=crystal_cfg.space_group.number,
+                           n_atoms=len(crystal_cfg.wyckoff_sites))
         return  # manual path — nothing to resolve
 
     # cif path.
@@ -1159,9 +1905,14 @@ def _resolve_crystal_cif(
         crystal_cfg.cif.file, base_dir, f"{label}.cif.file")
     if used_fallback:
         crystal_cfg.cif.file = resolved
+    # the digest of the file bytes is part of the resolved config (checked BEFORE the file is parsed, so a
+    # changed CIF is reported as such rather than as whatever the parser makes of it)
+    _pin_input_digest(crystal_cfg.cif, crystal_cfg.cif.file, f"{label}.cif")
 
+    # the digest pinned above is re-checked against the bytes the parser actually reads
     spec = read_cif_crystal(crystal_cfg.cif.file,
-                             symprec=crystal_cfg.cif.symprec)
+                             symprec=crystal_cfg.cif.symprec,
+                             expected_sha256=crystal_cfg.cif.sha256)
 
     log.info(
         "%s.cif: %s -> space group %d (%s)%s, %d atoms/cell, symprec=%g "
@@ -1177,6 +1928,10 @@ def _resolve_crystal_cif(
             label, spec.declared_sg_number, spec.sg_number,
             spec.international,
         )
+
+    # Rule 30, CIF path: the spglib-DETECTED group, not the header group.
+    _rule30_phase_kind(crystal_cfg, label, sg_number=spec.sg_number,
+                       n_atoms=spec.n_atoms_conventional)
 
     crystal_cfg.space_group = SpaceGroupConfig(
         number=spec.sg_number, setting=spec.setting,

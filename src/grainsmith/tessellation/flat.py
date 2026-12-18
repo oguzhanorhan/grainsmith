@@ -39,7 +39,7 @@ from scipy.spatial import KDTree, Voronoi
 
 from grainsmith.constants import EULER_TOL, OWNS_TIE_TOL, VOL_REL_TOL
 from grainsmith.errors import TessellationError
-from grainsmith.tessellation._local_owns import local_owns
+from grainsmith.tessellation._local_owns import local_owns, vertex_tie_replicas
 from grainsmith.tessellation._shell_knn import SHELL_KNN_K as _SHELL_KNN_K
 from grainsmith.tessellation._shell_knn import certified_knn_shell_mask
 from grainsmith.tessellation.base import Tessellation
@@ -156,6 +156,10 @@ class FlatTessellation(Tessellation):
 
         vor = Voronoi(all_pts, qhull_options="Qbb Qc Qz")
 
+        # Replica tree: grain_of / _owns_global use it, and the local competitor sets
+        # below take their vertex ties from it (built before the cells for that reason).
+        self._tree = KDTree(all_pts)
+
         # Index ridges by point once (avoids O(N·R) rescans per cell)
         ridges_by_point: dict[int, list[int]] = defaultdict(list)
         for r_idx, (p1, p2) in enumerate(vor.ridge_points):
@@ -164,7 +168,8 @@ class FlatTessellation(Tessellation):
 
         # Per-grain local competitor sets for the fast owns() path.
         # _cell_nbr_idx[gid] = int64 array of replica indices in self._all_pts
-        # that are the home replica plus every face-neighbour replica.
+        # that are the home replica, every face-neighbour replica and every
+        # replica tied with the home one at a vertex of the cell.
         self._cell_nbr_idx: dict[int, np.ndarray] = {}
 
         self._cells: list[FlatCell] = []
@@ -175,10 +180,10 @@ class FlatTessellation(Tessellation):
 
         self._volume_check()                 # gate G3
 
-        self._adj = self._build_adjacency(vor)
+        self._adj = self._build_adjacency()
+        self._ridge_pairs = self._scan_ridge_pairs(vor)
 
-        # Trees for membership queries (grain_of still uses these)
-        self._tree = KDTree(all_pts)
+        # Home tree for membership queries (grain_of)
         if all(self._periodic):
             seeds_wrapped = self._seeds % self._L
             seeds_wrapped[seeds_wrapped >= self._L] = 0.0
@@ -253,16 +258,22 @@ class FlatTessellation(Tessellation):
             ))
             nbr_idxs.append(neighbor_idx)
 
-        # Store local competitor set: home replica + every face-neighbour replica.
-        # Proof of exactness: see module docstring and the owns() implementation.
-        self._cell_nbr_idx[gid] = np.unique(
-            np.array([home_pt_idx, *nbr_idxs], dtype=np.int64)
-        )
-
         if not vertex_idx_set:
             all_cell_verts = np.empty((0, 3))
         else:
             all_cell_verts = vor.vertices[sorted(vertex_idx_set)]
+
+        # Local competitor set: home replica + every face-neighbour replica + every
+        # replica tied with the home one at a vertex of the cell (cells that meet the
+        # home cell only in an edge or a vertex: cospherical seeds, see
+        # ``_local_owns``).  Exactness: see the owns() implementation.
+        local = np.unique(np.array([home_pt_idx, *nbr_idxs], dtype=np.int64))
+        if len(all_cell_verts):
+            ties = vertex_tie_replicas(
+                self._tree, self._all_pts, home_pt_idx, all_cell_verts,
+                OWNS_TIE_TOL * float(np.max(self._L)))
+            local = np.union1d(local, ties)
+        self._cell_nbr_idx[gid] = local
 
         cell_verts_rel = all_cell_verts - self._seeds[gid]
         vol = _cell_volume(faces, self._seeds[gid])
@@ -288,9 +299,34 @@ class FlatTessellation(Tessellation):
                 f"{box_vol:.6g} Å³ (rel. err {rel_err:.3e} > {VOL_REL_TOL:g}, G3)."
             )
 
-    def _build_adjacency(self, vor: Voronoi) -> list[tuple[int, int]]:
-        """Grain adjacency from ridge topology.  Wall ridges (mirror
-        replicas) and self-image ridges are not grain pairs."""
+    def _build_adjacency(self) -> list[tuple[int, int]]:
+        """Grain adjacency = the grain pairs that share a positive-area face.
+
+        Read from the HOME cells' own faces (``neighbor_id >= 0``, not the grain
+        itself, ``area > 0``), never from the raw Qhull ridge list: the replica set
+        is truncated at its outer shell, so the cells of the outermost replicas are
+        too large and Qhull reports ridges between two outer replicas that the real
+        tiling does not have.  Taking those ridges made grain pairs "adjacent" that
+        share no face at all (ghost pairs: zero-area ``undefined`` rows of
+        boundaries.csv, inflated ``n_neighbors`` / ``n_boundaries``; flat N = 50 in a
+        periodic box: 87 of 470).  The home cells lie in the middle of the replica set,
+        so their faces are exact (gate G3 certifies that they tile the box) -- and every
+        true contact, also one that goes through a periodic image, is a face of some
+        home cell.  Wall faces (mirror replicas,
+        ``neighbor_id == WALL_NEIGHBOR_ID``) and a grain's own periodic image
+        (``neighbor_id == grain_id``) are not pairs."""
+        adj: set[tuple[int, int]] = set()
+        for cell in self._cells:
+            for face in cell.faces:
+                j = face.neighbor_id
+                if j >= 0 and j != cell.grain_id and face.area > 0.0:
+                    adj.add((min(cell.grain_id, j), max(cell.grain_id, j)))
+        return sorted(adj)
+
+    def _scan_ridge_pairs(self, vor: Voronoi) -> list[tuple[int, int]]:
+        """Every grain pair with a Qhull ridge anywhere in the replica set (what
+        ``adjacency()`` used to return): a SUPERSET of the true pairs that also holds the ghost pairs of
+        the truncated outer shell."""
         adj: set[tuple[int, int]] = set()
         for p1, p2 in vor.ridge_points:
             p1, p2 = int(p1), int(p2)
@@ -371,10 +407,16 @@ class FlatTessellation(Tessellation):
 
         Exactness proof (see module docstring): any replica that could be
         nearer to a query point than the home replica must share a face with
-        cell i (it lies on the other side of that bisector plane).  Points on
-        a face are equidistant only to the face's two neighbours (both in the
-        local set).  So restricting the search to the local set reproduces the
-        global argmin exactly, including the lowest-replica-index tie-break.
+        cell i (it lies on the other side of that bisector plane).  A point on
+        a face is equidistant to the face's two neighbours (both in the local
+        set), and a point on an edge or a vertex to every cell that meets
+        there: those cells touch cell i, and the local set holds every replica
+        tied with the home one at a vertex of cell i
+        (:func:`~grainsmith.tessellation._local_owns.vertex_tie_replicas`), so
+        the cospherical cells that share only an edge or a vertex with cell i
+        are in it too.  So restricting the search to the local set reproduces
+        the global argmin exactly, including the lowest-replica-index
+        tie-break.
 
         Implementation: delegates the per-row distance/argmin to
         :func:`grainsmith.tessellation._local_owns.local_owns` — a chunked,
@@ -494,6 +536,10 @@ class FlatTessellation(Tessellation):
 
     def adjacency(self) -> list[tuple[int, int]]:
         return list(self._adj)
+
+    def ridge_pairs(self) -> list[tuple[int, int]]:
+        """Superset of :meth:`adjacency`: every pair with a ridge in the truncated replica set."""
+        return list(getattr(self, "_ridge_pairs", self._adj))
 
     def bounding_radius(self, i: int) -> float:
         return self._cells[i].bounding_radius

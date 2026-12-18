@@ -56,8 +56,11 @@ grainsmith generate examples/basics/b2_nial_flat.yaml    # full run → ./out_*/
 grainsmith verify ./out_b2_flat                          # re-check the outputs' digests
 ```
 
-`generate` prints `OK: N/N QA gates passed` (or `WARN: …` with the failed warn
-gates). Then read `summary.csv` first, then `grains.csv` / `boundaries.csv`, and
+`generate` prints one summary line, `OK: … N/N QA gates passed`; the status word is
+`WARN` and the line ends the gate count with `[WARN gates: G…]` only when a gate recorded a
+failure. A warn-only gate that warned does not change the status word: it is listed as
+`[warnings: G…]` after the gate count (`OK: … 12/12 QA gates passed [warnings: G9]`), so a warning is
+never hidden behind the count. Then read `summary.csv` first, then `grains.csv` / `boundaries.csv`, and
 visualize with `gnuplot view.plt` → `view.png` or by loading `polycrystal.data`
 in OVITO (colour by molecule-id = grain).
 
@@ -111,6 +114,15 @@ unaffected by which input form was used. `crystal.cif` requires the optional
 (partial/mixed occupancy needs the manual `wyckoff_sites` path with an
 explicit occupancy dict).
 
+The CIF must describe the **conventional standard cell**. The crystal is built from spglib's conventional
+cell and orientations refer to its frame, so a CIF that lists a *primitive* cell of a centred lattice (a
+Materials Project fcc / bcc export, the 60° / 109.47° rhombohedral setting of a cubic crystal, an I- or
+C-centred primitive cell, a one-atom P1 file) is rejected at G1 with the conversion recipe (pymatgen
+`SpacegroupAnalyzer(structure).get_conventional_standard_structure()`, or
+`spglib.standardize_cell(cell, to_primitive=False)`); it is not re-standardised for you, since that can
+rotate the crystal frame, and no `symprec` repairs it. A primitive rhombohedral cell of an R-centred group
+keeps its own message (re-export in hexagonal axes).
+
 Traceability: the detected space-group number + Hermann–Mauguin symbol, the
 `symprec` used, and the per-site Wyckoff letters are written to
 `summary.csv` (section `crystal`, rows `cif_file` / `cif_symprec` alongside
@@ -121,6 +133,60 @@ assumption. See `examples/cif/tini_cif_polycrystal.yaml`,
 `examples/cif/ti2ni_cif_single_crystal.yaml`, and
 `examples/cif/tini3_cif_polycrystal.yaml` for worked examples (the last
 demonstrates the declared-vs-detected mismatch WARNing).
+
+#### Mixed site occupancy: the order of the species
+
+A `wyckoff_sites` entry whose `element` is a mapping (`{Cu: 0.90, Ni: 0.10}`) gets its species drawn
+per atom, with those probabilities, from the `occupancy` stream. The draw runs over the species in
+alphabetical order of their symbols, whatever order the mapping is written in: `{Cu: 0.9, Ni: 0.1}`
+and `{Ni: 0.1, Cu: 0.9}` give the same model for the same seed, and a re-run from
+`resolved_config.yaml` (which lists the species alphabetically, as `config_sha256` does) regenerates it.
+LAMMPS atom types follow the same alphabetical order of the species present.
+
+#### P1 cells and `phase_kind` (Rule 30)
+
+Every phase is built from a periodic **crystal** cell, so a periodic *amorphous*
+(melt-quenched) cell is not a valid input: orientation, disorientation and CSL are
+undefined without crystal symmetry, and the overlap cutoff `0.85*d_nn` would be set by the
+single closest pair of the cell. spglib reports such a cell as P1 — exactly as it does for a
+genuine low-symmetry P1 crystal — so grainsmith asks once. If the **detected** space group
+is P1 (the CIF header's own group is irrelevant) and the cell holds more than
+`constants.AMORPHOUS_P1_ATOMS_MIN` = 64 atoms, the config is refused (`ConfigError`, Rule 30)
+unless the crystal block says what it is:
+
+```yaml
+crystal:
+  cif: {file: my_triclinic_crystal.cif}
+  phase_kind: crystalline   # I assert this P1 cell is a real crystal
+```
+
+Write `phase_kind: amorphous` instead if the cell is a glass (see below). The key is also
+accepted in each `phases[].crystal` block. Cells of 64 atoms or fewer, and every cell with a
+detected group other than P1, need no `phase_kind`; leaving it unset is the default and is not
+written to `resolved_config.yaml`.
+
+### Amorphous phases (`phase_kind: amorphous`)
+
+```yaml
+crystal:                                  # or any phases[].crystal
+  cif: {file: my_glass.cif}               # periodic glass cell, detected space group P1
+  phase_kind: amorphous
+  amorphous:                              # optional
+    d_ref: 2.47                           # A; default: first g(r) peak of the cell
+    random_rotation: true                 # default: translate AND rotate each grain's window
+```
+
+Each grain of an amorphous phase is a randomly translated (and, by default, rotated) window of the
+periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30a–30g refuse a
+texture, `mdf_target`, `analysis.csl`, doping and twins together with it). The overlap cutoff
+`0.85*d_nn` uses `d_ref` — the first g(r) peak, **not** the cell's shortest pair — for this
+phase, and `summary.csv` / METHODS.md say so. Grains must be smaller than the glass cell (gate
+G34: grain diameter below the shortest lattice vector, else "provide a larger glass cell"), and the
+cutoff must stay below the cell's own shortest pair (G33). `grains.csv` records the window of every
+amorphous grain (`glass_shift_*`, `glass_q_*`); `boundaries.csv` labels amorphous–amorphous
+boundaries `amorphous` (undefined misorientation) and crystalline–amorphous ones `interphase`.
+`examples/amorphous/` builds a Cu + amorphous nanocomposite from a synthetic model glass;
+`docs/physics.md` §11 gives the construction and its limits.
 
 ### Triclinic boxes for single crystals (`box.cells`)
 
@@ -192,11 +258,66 @@ and the extended-XYZ `Lattice=` string carries the full 3×3 matrix
 `examples/cif/tini3_cif_hexagonal_single.yaml` (hexagonal, xy tilt) for worked
 examples.
 
+### Coherent twin lamellae (`twins:`)
+
+Add a `twins:` block to any FCC (Fm-3m, one 4a site) config and every grain becomes a
+twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent area fraction:
+
+```yaml
+twins:
+  f3_target: 0.30          # or: capacity  (largest reachable fraction, reported)
+  max_generation: 2        # twin-of-twin depth; p_multi sets the Σ9/Σ27 yield
+  thickness: {median_layers: 6, sigma: 0.5}   # optional log-normal lamella thickness
+```
+
+Every default (m_min = s_min = 3, `identity_gate: lattice_inherit`, tolerance 2e-3,
+budgets instead of wall-clock caps, Crofton line design, …) is explicit and overridable; see
+`docs/config_reference.md` (`TwinsConfig`) and the worked example
+`examples/twins/cu_hplus_twins.yaml`. The build draws from its own `twins` random stream, so
+the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
+to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
+addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `coherent`,
+`boundary_type` and `sigma_exact` columns. Every twin piece is its own grain; to tell parent
+and twin pieces apart per atom, the LAMMPS molecule id of a twin run is `parent grain number ×
+1000 + twin index` (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
+pieces of that parent; the extxyz file has the integer columns `parent_grain` and `twin_id`
+and `grains.csv` the columns `twin_id`, `molecule_id`, `grain_twin` (`"P_k"`); see
+`docs/outputs.md`). Scope in v1: monatomic FCC, orthogonal fully
+periodic box, ≥ 2 grains, no multiphase/doping/`mdf_target`/`voxel_import`.
+
+### Commensurate models: single crystals, nanotwinned films, CSL bicrystals (`twins.mode: commensurate`)
+
+A random-orientation crystal never fits a periodic box (the *self-join* defect, G32). For interface
+and nanotwin studies with N = 1 or N = 2 grains, the commensurate mode makes the box vectors exact lattice
+(or coincidence-site-lattice) vectors, so the misfit is 0 by construction. You give discrete parameters; the
+box, orientations and twin planes are derived and written to `resolved_config.yaml` (`box.lengths`,
+`grains.number`, `twins.commensurate.resolved`):
+
+```yaml
+box: {periodic: [true, true, true]}      # lengths are derived
+grains: {number: 1}                      # optional cross-check
+twins:
+  mode: commensurate
+  commensurate:
+    kind: film                           # single_crystal | film | bicrystal
+    lateral_cells: [8, 5]                # Lx = 8 a/sqrt2, Ly = 5 a sqrt6/2, z || [111]
+    layers: [9, 6, 9, 6]                 # twin-plane separations in {111} layers (mod-3 rule)
+```
+
+`kind: single_crystal` takes `cells: [n1, n2, n3]` and optional periodic twin `families` (or seeded
+`random_families`); `kind: bicrystal` takes a symmetric tilt `boundary_plane: [h, k, 0]` (and/or `sigma`),
+`lateral_multiples: [m_y, m_z]` of the CSL periods, grain widths, an optional explicit grain-2 translation and
+optional internal `families`. A stack that violates the mod-3 rule, a family whose period does not divide the
+image period, or a box below 3 d_nn is a clear `ConfigError` naming the rule (36–40) and the admissible values.
+See `docs/physics.md` §10.1, `docs/config_reference.md` (`CommensurateConfig`) and `examples/twins/cu_commensurate_*.yaml`.
+Random choices (random film stack, random families) use the same `twins` stream (same seed → bit-identical model);
+the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogonal box, geometric validation only.
+
 ## The four subcommands
 
 - **`grainsmith info --sg <N> [--setting S] [--site "x,y,z"]`** — inspect a space
-  group: point group, and (with `--site`) the Wyckoff orbit of a position. No
-  config needed.
+  group: point group, and (with `--site`) the Wyckoff orbit of a position (three finite
+  numbers; `nan` and `inf` are refused). No config needed.
 - **`grainsmith validate <config.yaml>`** — run only the cheap gates G1 (schema +
   cross-field rules) and G2 (crystal symmetry round-trip). Use it to check a
   config before a long run.
@@ -207,8 +328,8 @@ examples.
   sets the thread count for the overlap-removal neighbour search and gate G7's
   fresh query; outputs are bit-identical for every `--jobs` value (see
   *Determinism*).
-  `--max-rss` sets a soft WARN ceiling (GB) for the best-effort total-RSS
-  monitor (needs the optional `psutil` extra); it only logs a warning and never
+  `--max-rss` sets a soft WARN ceiling (GB, a positive finite number) for the best-effort
+  total-RSS monitor (needs the optional `psutil` extra); it only logs a warning and never
   changes the output (see *Performance notes*).
 - **`grainsmith verify <outdir> [--strict] [--expect-version X.Y.Z] [--quiet]`**
   — check an output directory against its own `MANIFEST.txt`: recompute every
@@ -259,6 +380,11 @@ of each:
    `docs/physics.md` §5b), or an imported voxel field. Gates G3–G6.
 4. **orientation** — assign each grain an orientation (random, fixed, fiber,
    explicit list, or ODF components); optional MDF assignment annealing (G12).
+4a. **twins** (optional, `twins:`) — cut every grain into coherent {111} Σ3 lamellae
+   (twin-related domains, G27–G32; see `docs/physics.md` §10). The fill and
+   everything after it then see the twin pieces as the grains. With `twins.mode:
+   commensurate` the seeding, tessellation and orientation stages are replaced by the
+   derived slab geometry (§10.1) and this stage builds the twin planes.
 5. **fill** — fill each grain with atoms by tiling the rotated lattice into its
    cell (the `owns()` torus-tiling rule — no wrap-and-dedupe). Parallelized by
    `--jobs`.
@@ -307,7 +433,8 @@ reproduced later.
 `SOURCE_DATE_EPOCH` is the standard [reproducible-builds][rb] environment
 variable: an integer count of seconds since the Unix epoch, interpreted as UTC.
 When it is set, grainsmith stamps that instant into every provenance header
-instead of the wall clock. An unparseable value is an error, not a silent
+instead of the wall clock. An unparseable value, a negative one, or one beyond 253402300799
+(9999-12-31T23:59:59Z, the last second a timestamp can be formatted for) is an error, not a silent
 fallback.
 
 It does **not** freeze the two row families in `summary.csv` that are a
@@ -362,7 +489,7 @@ Each output records two SHA-256 digests:
   value.
 - **`provenance_sha256`** — of a payload that **contains the grainsmith version
   string** alongside `config_sha256`. It identifies *input + producer*, so an
-  output's claim to have been "produced with 1.1.0" is cryptographically bound
+  output's claim to have been "produced with 1.1.1" is cryptographically bound
   to its digest and cannot be edited after the fact without detection.
 
 Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
@@ -370,7 +497,7 @@ Both are stored full-length (64 hex) in `MANIFEST.txt`, `summary.csv` and
 commented file shows the first 12 hex of each:
 
 ```
-# grainsmith 1.1.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+# grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
 ```
 
 ### Checking an archived run
@@ -379,7 +506,9 @@ commented file shows the first 12 hex of each:
 grainsmith verify ./out
 ```
 
-`verify` works from the shipped files alone — no config, no network, no re-run.
+`verify` works from the shipped files alone — no config, no network, no re-run, and
+no input files either (a CIF or imported label field is bound to the run by the
+`sha256` recorded in `resolved_config.yaml`, not by the file's presence).
 It re-reads `MANIFEST.txt`, recomputes the SHA-256 of every listed file,
 re-derives `config_sha256` from the shipped `resolved_config.yaml`, recomputes
 `provenance_sha256` from that digest plus the recorded version string, and
@@ -387,6 +516,10 @@ checks that the version agrees across `MANIFEST.txt`, `resolved_config.yaml`,
 `summary.csv` and `microstructure.json`. It exits **0** when everything checks
 out, **1** on any mismatch, and **2** when the directory cannot be verified at
 all (no `MANIFEST.txt`, or an unreadable one).
+
+`run.log` is the only file `MANIFEST.txt` may list without a digest (its log handler is still open
+when the manifest is written); a digest-less line for any other file is a mismatch, because it would let
+that file be edited unnoticed.
 
 Files left over in a reused output directory are reported as a warning, not a
 failure, because `MANIFEST.txt` deliberately lists only the files *this* run

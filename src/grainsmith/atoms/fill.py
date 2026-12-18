@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from grainsmith.constants import FILL_CHUNK, FILL_POOL_RAM_FRACTION
+from grainsmith.constants import FILL_CHUNK, FILL_POOL_RAM_FRACTION, SINGLE_WINDOW_TOL
 from grainsmith.errors import TessellationError
 from grainsmith.memory import (
     build_memory_guard_message,
@@ -235,9 +235,16 @@ def fill_grain(
     rng: np.random.Generator,
     store_margin: bool = False,
     a_clip: float = 0.0,
+    frac_shift: np.ndarray | None = None,
 ) -> AtomBlock:
     """
     Fill grain i with lattice atoms (§6.8).
+
+    *frac_shift* (amorphous phases only; ``None`` = unchanged code path) is a
+    translation of the periodic cell in fractional cell coordinates: every basis
+    point ``f`` becomes ``(f + t) mod 1`` -- the grain then shows the window of
+    the glass at offset ``t`` (see :mod:`grainsmith.atoms.amorphous`).  A
+    crystal never passes it.
 
     Algorithm:
         R_b = bounding_radius(i) + a_clip + max|A @ frac_basis|
@@ -245,9 +252,17 @@ def fill_grain(
         Enumerate lattice translations T in ∏ [-n_max, n_max] (chunked §13)
         For each basis atom f: X_lab = R(q_i) @ A @ (T + f) + c_i
         Keep if tess.owns(X_lab, grain_id)            # compact home cell
-                and box-clipped on non-periodic axes.
+                (``owns_home_frame`` when the tessellation has one)
+                and box-clipped on non-periodic axes: the closed window
+                [-tol*L, (1+tol)*L] (tol = SINGLE_WINDOW_TOL, the same band
+                ``SingleCrystalTessellation.owns`` uses) keeps BOTH wall planes of a
+                commensurate lattice, whose coordinates float64 rounding puts at
+                -9e-16 or L + 1e-15; the atoms kept in the bands are CLAMPED onto the
+                wall (a LAMMPS ``boundary f`` box loses atoms outside [0, L]).  Atoms
+                strictly inside are untouched, bit for bit.
         Species: fixed per site, or sampled from the site occupancy dict
-        (vectorized, one rng draw batch per basis site, deterministic order).
+        (vectorized, one rng draw batch per basis site, over the species sorted by
+        symbol, so the written order of the occupancy mapping does not matter).
 
     Positions are returned unwrapped (§1); each torus point appears exactly
     once by the owns() tiling property.
@@ -257,6 +272,9 @@ def fill_grain(
     Ainv = np.linalg.inv(A)
     L = np.asarray(box_lengths, dtype=np.float64)
     frac_basis = np.asarray(frac_basis, dtype=np.float64).reshape(-1, 3)
+    if frac_shift is not None:
+        frac_basis = (frac_basis
+                      + np.asarray(frac_shift, dtype=np.float64)) % 1.0
     n_basis = len(frac_basis)
 
     # Basis extent in Cartesian and in lattice-index space
@@ -306,6 +324,14 @@ def fill_grain(
     all_pos: list[np.ndarray] = []
     all_site: list[np.ndarray] = []
 
+    # Image-exact ownership where the backend offers it: a perturbed_distance
+    # tessellation with G5-repaired voxels answers ``owns`` per WRAPPED voxel
+    # (every periodic image of a repaired voxel is "owned"), which would place the
+    # same torus site once per image inside the grain's lattice range;
+    # ``owns_home_frame`` keeps only the voxel's home image.  Every other backend is
+    # image-exact already and is queried through ``owns`` (duck-typed stubs too).
+    owns_fn = getattr(tess, "owns_home_frame", None) or tess.owns
+
     # Process in chunks to bound memory (§13: ≤ FILL_CHUNK candidate rows)
     chunk_t = max(1, FILL_CHUNK // max(n_basis, 1))
     site_pattern = np.arange(n_basis, dtype=np.int64)
@@ -318,15 +344,22 @@ def fill_grain(
         X_cryst = (A @ F_flat.T).T
         X_lab = (R_rot @ X_cryst.T).T + c_i                    # unwrapped
 
-        keep = tess.owns(X_lab, grain_id)
+        keep = owns_fn(X_lab, grain_id)
         for ax in range(3):
             if not periodic[ax]:
-                keep &= (X_lab[:, ax] >= 0.0) & (X_lab[:, ax] <= L[ax])
+                # closed window with the tessellation's own tolerance band: an exact
+                # ``0 <= x <= L`` deleted a whole commensurate wall plane at random
+                keep &= ((X_lab[:, ax] >= -SINGLE_WINDOW_TOL * L[ax])
+                         & (X_lab[:, ax] <= (1.0 + SINGLE_WINDOW_TOL) * L[ax]))
 
         if not np.any(keep):
             continue
 
-        all_pos.append(X_lab[keep])
+        X_keep = X_lab[keep]                                   # a copy: safe to clamp in place
+        for ax in range(3):
+            if not periodic[ax]:
+                X_keep[:, ax] = np.clip(X_keep[:, ax], 0.0, L[ax])
+        all_pos.append(X_keep)
         sites = np.tile(site_pattern, len(T_chunk))
         all_site.append(sites[keep])
 
@@ -351,8 +384,12 @@ def fill_grain(
         count = int(mask.sum())
         if count == 0:
             continue
-        symbols = list(occ.keys())
-        probs = np.array(list(occ.values()), dtype=np.float64)
+        # The draw is made over the species sorted by symbol, the order in which
+        # ``resolved_config.yaml`` and ``config_sha256`` list them, so the written
+        # order of the ``element`` mapping never changes the model.  The
+        # probabilities are permuted along and normalised in that order.
+        symbols = sorted(occ)
+        probs = np.array([occ[sp] for sp in symbols], dtype=np.float64)
         probs /= probs.sum()
         species_arr[mask] = rng.choice(symbols, size=count, p=probs)
 
@@ -394,6 +431,7 @@ def _fill_one(args: tuple[int, np.random.Generator]) -> AtomBlock:
         c["basis_occupancy"], c["A"], c["quats"][grain_id],
         c["box_lengths"], c["periodic"], rng,
         store_margin=c["store_margin"], a_clip=c["a_clip"],
+        frac_shift=(c.get("window_shift") or {}).get(grain_id),
     )
 
 
@@ -407,6 +445,7 @@ def _fill_one_phases(args: tuple[int, np.random.Generator]) -> AtomBlock:
         c["occ_list"][p], c["A_list"][p], c["quats"][grain_id],
         c["box_lengths"], c["periodic"], rng,
         store_margin=c["store_margin"], a_clip=c["a_clip"],
+        frac_shift=(c.get("window_shift") or {}).get(grain_id),
     )
 
 
@@ -509,8 +548,13 @@ def fill_grains(
     store_margin: bool = False,
     a_clip: float = 0.0,
     jobs: int = 1,
+    window_shift: dict[int, np.ndarray] | None = None,
 ) -> list[AtomBlock]:
     """Fill every grain (§6.8), serial or process-parallel (§13).
+
+    *window_shift* ``{grain_id: t}`` (amorphous phases only; ``None`` = the
+    unchanged crystal path) translates the periodic cell of the listed grains
+    by the fractional vector ``t`` before filling (see :func:`fill_grain`).
 
     Parameters
     ----------
@@ -528,7 +572,8 @@ def fill_grains(
         return [
             fill_grain(i, tess, frac_basis, basis_species, basis_occupancy,
                        A, quats[i], box_lengths, periodic, rngs[i],
-                       store_margin=store_margin, a_clip=a_clip)
+                       store_margin=store_margin, a_clip=a_clip,
+                       frac_shift=(window_shift or {}).get(i))
             for i in range(n)
         ]
 
@@ -543,10 +588,14 @@ def fill_grains(
         "periodic": list(periodic),
         "store_margin": store_margin,
         "a_clip": a_clip,
+        "window_shift": window_shift,
     }
-    workers, peak = _resolve_fill_workers(
-        estimate_fill_grid_bytes(tess, frac_basis, A, quats, a_clip),
-        jobs, n, tess)
+    est = estimate_fill_grid_bytes(tess, frac_basis, A, quats, a_clip)
+    for i, t in (window_shift or {}).items():
+        est[i] = estimate_fill_grid_bytes(
+            tess, (np.asarray(frac_basis, dtype=np.float64) + t) % 1.0, A,
+            quats, a_clip, grain_ids=[i])[0]
+    workers, peak = _resolve_fill_workers(est, jobs, n, tess)
     return _run_fill_pool(_fill_one, ctx, rngs, n, workers, peak)
 
 
@@ -564,11 +613,13 @@ def fill_grains_phases(
     store_margin: bool = False,
     a_clip: float = 0.0,
     jobs: int = 1,
+    window_shift: dict[int, np.ndarray] | None = None,
 ) -> list[AtomBlock]:
     """Multiphase fill: like :func:`fill_grains` but each grain
     builds the crystal of ITS phase — ``phase_of[i]`` indexes the per-phase
     basis/cell lists.  Same per-grain rng streams and grain-order results,
-    so the output stays bit-identical for every *jobs* value."""
+    so the output stays bit-identical for every *jobs* value.
+    *window_shift* as in :func:`fill_grains` (amorphous grains only)."""
     n = len(quats)
     if len(rngs) != n:
         raise ValueError(f"need one rng per grain: {len(rngs)} != {n}")
@@ -577,7 +628,8 @@ def fill_grains_phases(
         return [
             fill_grain(i, tess, frac_list[p], species_list[p], occ_list[p],
                        A_list[p], quats[i], box_lengths, periodic, rngs[i],
-                       store_margin=store_margin, a_clip=a_clip)
+                       store_margin=store_margin, a_clip=a_clip,
+                       frac_shift=(window_shift or {}).get(i))
             for i in range(n)
             for p in (int(phase_of[i]),)
         ]
@@ -594,6 +646,7 @@ def fill_grains_phases(
         "periodic": list(periodic),
         "store_margin": store_margin,
         "a_clip": a_clip,
+        "window_shift": window_shift,
     }
     # Per-grain grid cost, priced with THAT grain's phase cell/basis —
     # a multiphase run can mix a dense and a sparse lattice, and it is the
@@ -608,5 +661,10 @@ def fill_grains_phases(
                 tess, frac_list[p], A_list[p], quats, a_clip,
                 grain_ids=members), strict=True):
             est[i] = b
+    for i, t in (window_shift or {}).items():
+        p = int(phase_ids[i])
+        est[i] = estimate_fill_grid_bytes(
+            tess, (np.asarray(frac_list[p], dtype=np.float64) + t) % 1.0,
+            A_list[p], quats, a_clip, grain_ids=[i])[0]
     workers, peak = _resolve_fill_workers(est, jobs, n, tess)
     return _run_fill_pool(_fill_one_phases, ctx, rngs, n, workers, peak)

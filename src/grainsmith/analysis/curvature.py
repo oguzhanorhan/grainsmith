@@ -1,9 +1,9 @@
 """Per-boundary GB curvature.
 
 Local mean (H, 1/Å) and Gaussian (K, 1/Å²) curvature of the boundary
-between grains i < j, from the level set φ = margin_i − margin_j
-(margin is positive INSIDE its grain, §6.7).  The unit normal
-n̂ = −∇φ/|∇φ| points from i toward j, and
+between grains i < j, from a smooth boundary level set φ oriented with
+φ > 0 inside grain i (margin is positive INSIDE its grain, §6.7).  The
+unit normal n̂ = −∇φ/|∇φ| points from i toward j, and
 
     H = (∇φᵀ·Hφ·∇φ − |∇φ|²·tr Hφ) / (2|∇φ|³)     [Goldman 2005]
     K = (∇φᵀ·adj(Hφ)·∇φ) / |∇φ|⁴
@@ -21,6 +21,57 @@ degenerate: dropped, counted, and reported through gate G16.
 Flat runs never reach this kernel: FlatTessellation.margin is piecewise
 planar (kinks at face edges), so the flat path writes literal zeros
 from the exact face polygons instead (H = K = 0 by construction).
+
+Area weight.  Every sample sits on a label-change voxel face of area
+A_f = ∏h/h_k.  On a smooth surface the staircase faces over-count the
+surface by the projection factor, dA_stair = ‖n̂‖₁ dA, so integrating K
+(or averaging H, K) with A_f converges to ∫‖n̂‖₁ K dA — 6π instead of 4π
+for a closed sphere, a +50 % bias that is a property of the weight, not of
+the stencil.  The integrals therefore weight each sample by A_f / ‖n̂‖₁
+(``PairCurvature.weights``), with n̂ the unit normal of the level set at the
+sample, taken from the same gradient the curvature stencil computes; the
+weights of a closed smooth surface then sum to its true area.
+``PairCurvature.areas`` keeps the raw voxel-face area;
+``gb_curvature.csv`` reports the weights (``integration_weights``).  Flat samples are exact polygons and carry no
+weights (``weights is None`` ⇒ ``areas`` are the weights).
+
+Frozen-pair level set and analysis-only C² field.  ``margin()`` is a minimum
+over competing seeds and periodic images (and, for ``perturbed_distance``, is
+clipped at 0 inside G5-repaired voxels), so φ_min = margin_i − margin_j has C⁰
+ridges wherever the minimising competitor or image switches; in addition, the
+trilinear field interpolants of ``warp`` and ``perturbed_distance`` carry C¹
+gradient kinks on every field-grid plane.  To prevent stencils near triple
+lines, periodic seams, G5-repaired voxels, or field-grid planes from
+differentiating across those kinks, curved analytic backends
+(``WeightedTessellation``, ``AnisotropicTessellation``,
+``PerturbedDistanceTessellation``, and ``WarpTessellation`` over ``flat``,
+``power``, ``additive_weights``, or ``anisotropic`` bases) implement
+``frozen_pair_phi`` (``estimator = 'frozen_pair_c2'``): at each sample centre p
+of pair (i, j), the periodic replica shifts (r_i, r_j) in {−1, 0, 1}³·L (0 on
+free axes) that minimise D_i and D_j at p are chosen using the structure's own
+trilinear fields, and φ(X) = D_j^{r_j}(X) − D_i^{r_i}(X) is then evaluated at
+all 19 stencil points using an analysis-only C² cubic B-spline reconstruction
+of the same grid values (``tessellation/_c2_field.py``).  Structure generation
+(``grain_of``, ``owns``, ``margin``, G5 repair, and atomistic cuts) is never
+altered and remains trilinear.
+
+Remaining limits of the voxel estimator:
+- O(h) off-surface residual: sample points sit on voxel-face midpoints up to
+  h/2 off the smooth φ = 0 surface, leaving an O(h) local curvature residual
+  that converges linearly with grid refinement.
+- ``margin`` fallback for twin tessellations: sampled twin envelopes
+  (``TwinSampledTessellation``, and any custom/unsupported tessellation without
+  ``frozen_pair_phi``) fall back to ``φ = margin_i − margin_j``
+  (``estimator = 'margin'``), which retains competitor-switch and plane-cut
+  kinks near piece edges.
+- Self-affine resolution requirement: resolving the face-interior curvature of
+  a band-limited ``self_affine`` boundary requires an analysis voxel spacing
+  ``h ≤ l_min / 8`` (the default ``auto`` grid ``h ≈ l_min / 4`` under-resolves
+  the shortest roughness band and inflates per-grain Gauss–Bonnet residuals).
+
+An imported label field (``VoxelTessellation``) is refused: its margin is the
+distance transform of a staircase, whose stencil derivatives give K too large
+by ~1/h² (33×, 130×, 500× at 32, 64, 128 voxels for a sphere).
 """
 from __future__ import annotations
 
@@ -65,10 +116,10 @@ def _adjugate3(A: np.ndarray) -> np.ndarray:
     return adj
 
 
-def _hk_from_stencil(
+def _hk_l1_from_stencil(
     phi: np.ndarray, h_vec: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(H, K, ok) from φ stencil values.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(H, K, ok, l1) from φ stencil values.
 
     Parameters
     ----------
@@ -77,7 +128,10 @@ def _hk_from_stencil(
 
     Returns
     -------
-    H (M,), K (M,) float64 (0.0 where degenerate), ok (M,) bool.
+    H (M,), K (M,) float64 (0.0 where degenerate), ok (M,) bool, and
+    l1 (M,) float64 = ‖∇φ‖₁/‖∇φ‖₂ = ‖n̂‖₁ ∈ [1, √3] of the level-set normal
+    (1.0 where degenerate) — the factor by which an axis-aligned voxel face
+    over-counts the surface patch it samples.
     """
     m = phi.shape[0]
     g = np.empty((m, 3), dtype=np.float64)
@@ -104,6 +158,18 @@ def _hk_from_stencil(
         gAg = np.einsum("ma,mab,mb->m", g[ok], _adjugate3(hess[ok]), g[ok])
         H[ok] = (gHg - g2[ok] * tr) / (2.0 * gnorm[ok] ** 3)
         K[ok] = gAg / gnorm[ok] ** 4
+    l1 = np.ones(m, dtype=np.float64)
+    if np.any(ok):
+        l1[ok] = np.abs(g[ok]).sum(axis=1) / gnorm[ok]
+    return H, K, ok, l1
+
+
+def _hk_from_stencil(
+    phi: np.ndarray, h_vec: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(H, K, ok) from φ stencil values — see :func:`_hk_l1_from_stencil`
+    (this drops the normal-norm factor the area weight needs)."""
+    H, K, ok, _ = _hk_l1_from_stencil(phi, h_vec)
     return H, K, ok
 
 
@@ -111,22 +177,41 @@ _CHUNK = 50_000
 """Samples per margin batch (19 stencil points each) — memory guard."""
 
 
-def _pair_curvature(
+def _pair_curvature_l1(
     tess, i: int, j: int, pts: np.ndarray, h_vec: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(H, K, ok) at the boundary sample points of pair (i, j)."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(H, K, ok, l1) at the boundary sample points of pair (i, j); l1 is
+    ‖n̂‖₁ of the level-set normal (the staircase over-count of the face
+    each sample sits on)."""
     h_vec = np.asarray(h_vec, dtype=np.float64)
     offsets = _STENCIL * h_vec[None, :]
     n = len(pts)
     H = np.empty(n, dtype=np.float64)
     K = np.empty(n, dtype=np.float64)
     ok = np.empty(n, dtype=bool)
+    l1 = np.empty(n, dtype=np.float64)
+    frozen_fn = getattr(tess, "frozen_pair_phi", None)
     for s in range(0, n, _CHUNK):
         p = pts[s:s + _CHUNK]
-        X = (p[:, None, :] + offsets[None, :, :]).reshape(-1, 3)
-        phi = (tess.margin(X, i) - tess.margin(X, j)).reshape(len(p), 19)
-        H[s:s + len(p)], K[s:s + len(p)], ok[s:s + len(p)] = \
-            _hk_from_stencil(phi, h_vec)
+        phi: np.ndarray | None = None
+        if frozen_fn is not None:
+            try:
+                phi = frozen_fn(i, j, p, offsets)
+            except NotImplementedError:
+                frozen_fn = None
+        if phi is None:
+            X = (p[:, None, :] + offsets[None, :, :]).reshape(-1, 3)
+            phi = (tess.margin(X, i) - tess.margin(X, j)).reshape(len(p), 19)
+        (H[s:s + len(p)], K[s:s + len(p)], ok[s:s + len(p)],
+         l1[s:s + len(p)]) = _hk_l1_from_stencil(phi, h_vec)
+    return H, K, ok, l1
+
+
+def _pair_curvature(
+    tess, i: int, j: int, pts: np.ndarray, h_vec: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(H, K, ok) at the boundary sample points of pair (i, j)."""
+    H, K, ok, _ = _pair_curvature_l1(tess, i, j, pts, h_vec)
     return H, K, ok
 
 
@@ -134,9 +219,18 @@ def _pair_curvature(
 class PairCurvature:
     """Retained local curvature samples of one (i, j) boundary."""
     points: np.ndarray   # (M, 3) f64 lab Å, wrapped to [0, L)
-    areas: np.ndarray    # (M,) f64 Å² (voxel-face / exact-polygon weight)
+    areas: np.ndarray    # (M,) f64 Å² (voxel-face / exact-polygon area)
     H: np.ndarray        # (M,) f64 1/Å — H > 0: grain i locally convex
     K: np.ndarray        # (M,) f64 1/Å²
+    weights: np.ndarray | None = None
+    """(M,) f64 Å² surface-area weights of the voxel path, areas/‖n̂‖₁ (see
+    the module docstring); ``None`` ⇒ ``areas`` are already the weights
+    (flat exact polygons, hand-built results)."""
+
+    @property
+    def integration_weights(self) -> np.ndarray:
+        """The weights every H/K mean and curvature integral uses."""
+        return self.areas if self.weights is None else self.weights
 
 
 @dataclass
@@ -145,6 +239,18 @@ class CurvatureResult:
     pairs: dict[tuple[int, int], PairCurvature]  # tess.adjacency() order
     n_raw: int
     n_dropped: int
+    grain_volumes: np.ndarray | None = None
+    """(n_grains,) f64 Å³ — exact cell volumes (flat) or voxel volumes; the
+    label-independent orientation of the global signed mean curvature
+    needs them.  ``None`` (hand-built results) ⇒ the i < j convention."""
+    estimator: str = "margin"
+    """Curvature estimator used: ``'exact'`` (flat exact polygon zeros and
+    empty adjacency), ``'frozen_pair_c2'`` (voxel frozen-pair level set with
+    analysis-only C² fields), or ``'margin'`` (voxel ``margin_i - margin_j``
+    fallback; dataclass default for hand-built results)."""
+    g5_repaired_samples: int = 0
+    """Number of retained curvature samples whose centre voxel was reassigned
+    by ``perturbed_distance`` G5 connectivity repair (0 for other backends)."""
 
     @property
     def dropped_fraction(self) -> float:
@@ -197,6 +303,10 @@ def analyze_curvature(tess, box_lengths, periodic,
     crystal) returns an empty result before any dispatch — in the flat
     single-crystal case *vg* is legitimately None.
 
+    The result also carries the per-grain volumes (exact for flat, voxel
+    counts otherwise) for the label-independent global mean-curvature sign,
+    and on the voxel path each sample's surface weight (area/‖n̂‖₁).
+
     jobs : worker processes for the voxel path's per-(i, j)-pair
         stencils (§13; CLI ``--jobs``). 1 = in-process serial (default;
         the flat path is always serial regardless — see _curvature_flat,
@@ -208,7 +318,8 @@ def analyze_curvature(tess, box_lengths, periodic,
         as atoms.fill.fill_grains's jobs.
     """
     if not tess.adjacency():
-        return CurvatureResult(pairs={}, n_raw=0, n_dropped=0)
+        return CurvatureResult(pairs={}, n_raw=0, n_dropped=0,
+                               estimator="exact")
     from grainsmith.tessellation.flat import FlatTessellation
     if isinstance(tess, FlatTessellation):
         return _curvature_flat(tess, box_lengths, periodic)
@@ -232,7 +343,11 @@ def _curvature_flat(tess, box_lengths, periodic) -> CurvatureResult:
             areas=np.array(areas, dtype=np.float64),
             H=np.zeros(n, dtype=np.float64),
             K=np.zeros(n, dtype=np.float64))
-    return CurvatureResult(pairs=pairs, n_raw=n_raw, n_dropped=0)
+    return CurvatureResult(
+        pairs=pairs, n_raw=n_raw, n_dropped=0,
+        grain_volumes=np.array([c.volume for c in tess.cells],
+                               dtype=np.float64),
+        estimator="exact")
 
 
 def _assemble_pairs(
@@ -244,7 +359,7 @@ def _assemble_pairs(
 
     *samples* is the per-pair (pts, areas) tuples in *adjacency* order
     (as returned by ``faces.get((i, j), _EMPTY)``). *results* supplies
-    one (H, K, ok) tuple per NON-empty pair and None for an empty-pts
+    one (H, K, ok, l1) tuple per NON-empty pair and None for an empty-pts
     pair, in that same order — it may be any iterable, not just a list:
     the parallel driver passes a generator that pulls from the worker
     pool's result stream lazily, so each pair's masking/wrapping runs as
@@ -262,16 +377,49 @@ def _assemble_pairs(
             adjacency, samples, results, strict=True):
         n_raw += len(pts)
         if len(pts):
-            H, K, ok = result
+            H, K, ok, l1 = result
             n_dropped += int(np.count_nonzero(~ok))
             pairs[(i, j)] = PairCurvature(
                 points=_wrap(pts[ok], box_lengths, periodic),
-                areas=areas[ok], H=H[ok], K=K[ok])
+                areas=areas[ok], H=H[ok], K=K[ok],
+                weights=areas[ok] / l1[ok])
         else:
             pairs[(i, j)] = PairCurvature(
                 points=np.empty((0, 3)), areas=np.empty(0),
                 H=np.empty(0), K=np.empty(0))
     return pairs, n_raw, n_dropped
+
+
+def _prepare_voxel_estimator(tess, h_vec: np.ndarray) -> str:
+    """Resolve the voxel curvature estimator and pre-warm any lazy C² cache.
+
+    Pre-warming before serial evaluation or ProcessPoolExecutor creation builds
+    spline coefficients once on the parent instance so worker processes share
+    or pickle identical pre-filtered arrays.
+    """
+    frozen_fn = getattr(tess, "frozen_pair_phi", None)
+    if frozen_fn is None:
+        return "margin"
+    offsets = _STENCIL * np.asarray(h_vec, dtype=np.float64)[None, :]
+    try:
+        frozen_fn(0, 0, np.empty((0, 3), dtype=np.float64), offsets)
+    except NotImplementedError:
+        return "margin"
+    return "frozen_pair_c2"
+
+
+def _count_g5_repaired_samples(
+    tess, pairs: dict[tuple[int, int], PairCurvature]
+) -> int:
+    """Count retained boundary samples whose centre lies in a G5-repaired voxel."""
+    counter = getattr(tess, "_g5_repaired_center_count", None)
+    if counter is None:
+        return 0
+    return sum(
+        int(counter(pc.points))
+        for pc in pairs.values()
+        if len(pc.points)
+    )
 
 
 def _curvature_voxel(tess, box_lengths, periodic, vg,
@@ -290,19 +438,36 @@ def _curvature_voxel(tess, box_lengths, periodic, vg,
         raise GrainsmithError(
             "gb_curvature on a curved run requires the analysis "
             "VoxelGrid built from its tessellation")
+    if not getattr(tess, "margin_is_smooth", True):
+        raise GrainsmithError(
+            "gb_curvature needs a differentiable boundary level set, but "
+            "this tessellation (an imported label field) measures its margin "
+            "as the distance transform of a voxel staircase: the stencil "
+            "derivatives of that field are not curvatures (K is too large by "
+            "~1/h^2).  Use an analytic backend (flat, weighted, anisotropic, "
+            "warp, perturbed_distance) for boundary curvature.")
+    estimator = _prepare_voxel_estimator(tess, vg.h_vec)
     faces = vg.gb_face_samples(periodic)
     adjacency = tess.adjacency()
     if jobs > 1 and len(adjacency) > 1:
         return _curvature_voxel_parallel(
-            tess, box_lengths, periodic, vg, faces, adjacency, jobs)
+            tess, box_lengths, periodic, vg, faces, adjacency, jobs,
+            estimator=estimator)
     samples = [faces.get((i, j), _EMPTY) for (i, j) in adjacency]
     results = [
-        _pair_curvature(tess, i, j, pts, vg.h_vec) if len(pts) else None
+        _pair_curvature_l1(tess, i, j, pts, vg.h_vec) if len(pts) else None
         for (i, j), (pts, _areas) in zip(adjacency, samples, strict=True)
     ]
     pairs, n_raw, n_dropped = _assemble_pairs(
         adjacency, samples, results, box_lengths, periodic)
-    return CurvatureResult(pairs=pairs, n_raw=n_raw, n_dropped=n_dropped)
+    return CurvatureResult(
+        pairs=pairs,
+        n_raw=n_raw,
+        n_dropped=n_dropped,
+        grain_volumes=vg.volumes(),
+        estimator=estimator,
+        g5_repaired_samples=_count_g5_repaired_samples(tess, pairs),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -326,15 +491,16 @@ def _init_curvature_worker(ctx: dict) -> None:
 
 def _curvature_pair_task(
     args: tuple[int, int, np.ndarray],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     i, j, pts = args
     c = _CURVATURE_CTX
     assert c is not None  # initializer ran before any task
-    return _pair_curvature(c["tess"], i, j, pts, c["h_vec"])
+    return _pair_curvature_l1(c["tess"], i, j, pts, c["h_vec"])
 
 
 def _curvature_voxel_parallel(
     tess, box_lengths, periodic, vg, faces, adjacency, jobs: int,
+    *, estimator: str = "margin",
 ) -> CurvatureResult:
     """Process-parallel counterpart of _curvature_voxel's loop.
 
@@ -378,7 +544,14 @@ def _curvature_voxel_parallel(
         pairs, n_raw, n_dropped = _assemble_pairs(
             adjacency, samples, results, box_lengths, periodic)
 
-    return CurvatureResult(pairs=pairs, n_raw=n_raw, n_dropped=n_dropped)
+    return CurvatureResult(
+        pairs=pairs,
+        n_raw=n_raw,
+        n_dropped=n_dropped,
+        grain_volumes=vg.volumes(),
+        estimator=estimator,
+        g5_repaired_samples=_count_g5_repaired_samples(tess, pairs),
+    )
 
 
 def _weighted_stats(values: np.ndarray,
@@ -395,7 +568,11 @@ def _weighted_stats(values: np.ndarray,
 
 
 def attach_curvature(reports, result: CurvatureResult) -> None:
-    """Fill the six curvature fields of each BoundaryReport in place."""
+    """Fill the six curvature fields of each BoundaryReport in place.
+
+    Per-boundary H is signed by the documented i < j convention (H > 0 ⇔
+    grain i locally convex); the statistics are weighted by the sample's
+    surface weight (``PairCurvature.integration_weights``)."""
     for r in reports:
         pc = result.pairs.get((r.grain_i, r.grain_j))
         if pc is None or len(pc.H) == 0:
@@ -404,20 +581,65 @@ def attach_curvature(reports, result: CurvatureResult) -> None:
             r.K_mean_invA2 = r.K_std_invA2 = nan
             r.curv_n_samples = 0
             continue
+        w = pc.integration_weights
         (r.H_mean_invA, r.H_std_invA,
-         r.H_abs_mean_invA) = _weighted_stats(pc.H, pc.areas)
-        r.K_mean_invA2, r.K_std_invA2, _ = _weighted_stats(pc.K, pc.areas)
+         r.H_abs_mean_invA) = _weighted_stats(pc.H, w)
+        r.K_mean_invA2, r.K_std_invA2, _ = _weighted_stats(pc.K, w)
         r.curv_n_samples = len(pc.H)
+
+
+_VOLUME_TIE_RTOL: float = 1e-9
+"""Two grain volumes closer than this (relative) are tied for the
+orientation of the global signed mean curvature (voxel volumes are integer
+multiples of the voxel volume, so a genuine tie is exact)."""
+
+
+def _pair_orientation_signs(result: CurvatureResult) -> dict[
+        tuple[int, int], float]:
+    """Sign applied to each pair's stored H (i < j convention) so that the
+    global signed mean curvature does not depend on the grain numbering.
+
+    The normal points OUT of the SMALLER grain of the pair: +1 when grain i
+    is the smaller (stored sign kept), −1 when j is — convex small grains
+    then read positive, whatever their ids.  Volumes closer than
+    ``_VOLUME_TIE_RTOL`` leave that undecided; the tie is resolved by the
+    pair's own weighted mean H (oriented non-negative), which no label
+    enters either.  A result without grain volumes (hand-built) keeps the
+    stored i < j signs."""
+    vol = result.grain_volumes
+    signs: dict[tuple[int, int], float] = {}
+    for (i, j), pc in result.pairs.items():
+        if vol is None:
+            signs[(i, j)] = 1.0
+            continue
+        vi, vj = float(vol[i]), float(vol[j])
+        if abs(vi - vj) > _VOLUME_TIE_RTOL * max(vi, vj):
+            signs[(i, j)] = 1.0 if vi < vj else -1.0
+        else:
+            pair_mean = float(np.sum(pc.integration_weights * pc.H))
+            signs[(i, j)] = 1.0 if pair_mean >= 0.0 else -1.0
+    return signs
 
 
 def global_curvature_rows(
     result: CurvatureResult,
 ) -> list[tuple[str, str, object]]:
-    """summary.csv (section, key, value) rows for the curvature section."""
+    """summary.csv (section, key, value) rows for the curvature section.
+
+    ``H_mean_invA`` is the surface-weighted mean of H with each pair
+    oriented outward from its smaller grain (:func:`_pair_orientation_signs`),
+    so it is invariant under relabelling the grains; ``H_abs_mean_invA`` and
+    ``K_mean_invA2`` never depended on the labels.  The per-boundary
+    ``H_mean_invA`` of boundaries.csv keeps the i < j convention."""
     if result.pairs:
-        all_h = np.concatenate([p.H for p in result.pairs.values()])
+        signs = _pair_orientation_signs(result)
+        # "+ 0.0": a flipped exact zero (flat geometry) must stay +0.0
+        # (−1·0.0 = −0.0 would print "-0.0" in summary.csv).
+        all_h = np.concatenate(
+            [signs[key] * p.H + 0.0 for key, p in result.pairs.items()])
         all_k = np.concatenate([p.K for p in result.pairs.values()])
-        all_w = np.concatenate([p.areas for p in result.pairs.values()])
+        all_w = np.concatenate(
+            [p.integration_weights for p in result.pairs.values()])
     else:
         all_h = all_k = all_w = np.empty(0)
     h_mean, _, h_abs = _weighted_stats(all_h, all_w)
@@ -428,6 +650,8 @@ def global_curvature_rows(
         ("curvature", "K_mean_invA2", k_mean),
         ("curvature", "n_samples", int(len(all_h))),
         ("curvature", "dropped_fraction", result.dropped_fraction),
+        ("curvature", "estimator", result.estimator),
+        ("curvature", "g5_repaired_samples", int(result.g5_repaired_samples)),
     ]
 
 
@@ -436,8 +660,8 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     """Per-grain face-interior Gauss-curvature integral Σ_faces K·dA
     (input to gate G21, qa.gate_g21_gauss_bonnet).
 
-    Why a SMALL residual is the design intent, and why it isn't reality
-    --------------------------------------------------------------------
+    What this total is, and what it is not
+    --------------------------------------
     The Gauss-Bonnet theorem fixes ``∮_S K dA = 2π·χ(S) = 4π·(1 − g)``
     EXACTLY for any closed orientable surface S of genus g (every grain
     under periodic boundary conditions is one such closed 2-manifold).
@@ -445,25 +669,32 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     points on purpose (module docstring above, §6.7): the level set φ
     is not twice-differentiable at a polyhedral-like grain's edges and
     vertices, so those samples are excluded rather than evaluated on a
-    singular stencil. The DESIGN INTENT is that the excluded
-    edges/vertices carry the dominant share of the budget (Dirac-mass
-    angle defects — a cube's corners alone sum to 4π), leaving a small
-    face-interior remainder.
+    singular stencil; the angle-defect Dirac masses at those edges and
+    vertices are not part of this sum.  What is integrated is therefore a
+    surface-patch quantity, ``∫_face K dA = 2π·χ(face) − ∮ k_g ds −
+    Σ turning angles``: a property of the boundary network's geometry,
+    nonzero in general, and on rough (self_affine) boundaries able to
+    exceed 4π at converged resolution.  Each face is weighted by the true
+    surface area (``PairCurvature.integration_weights = area / ‖n̂‖₁`` on
+    the voxel path; the raw staircase face area over-counts a surface of
+    unit normal n̂ by ‖n̂‖₁, which inflated every closed-surface total by
+    ≈ 1.5 on average: a sphere integrated to 6π instead of 4π).
 
-    THIS FUNCTION'S OWN CALIBRATION (gate_g21_gauss_bonnet's validation
-    sweep, full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``)
-    shows that intent is NOT met at the current estimator's noise/
-    leakage floor: six near-FLAT baselines (amplitude 0.01) landed
-    their worst-grain ratio at 0.977-1.041x the 4pi tolerance —
-    clustered AT one full topological unit, not comfortably below it —
-    and ordinary curved runs routinely reach 5-14x. A 2-grain bicrystal
-    with ONE smooth boundary and NO triple junctions still measured
-    8-13x across a 32-128 voxel_grid range, and that range shows no
-    trend toward 0. So: do not read a returned value near or above 4pi
-    as proof of a defect, and do not expect a well-behaved curved run
-    to land near 0 — the realistic floor for this estimator is closer
-    to "about one topological unit," with routine excursions several
-    times higher.
+    CALIBRATION (full numbers in ``constants.CURV_G21_GAUSS_BONNET_TOL``;
+    worst-grain |Σ K·dA| / 4π, old margin-difference estimator → frozen-
+    pair C² estimator, measured 2026-12-17 on perturbed_distance
+    self_affine runs in a 40 Å box): near-flat (amplitude 0.01) 0.20-2.01
+    → ≤ 0.001; ordinary curved (amplitude 1.0, auto grid) 0.55-1.38 →
+    0.76-1.61; one geometry over voxel_grid 32/48/64/96/128
+    [1.18, 0.99, 0.77, 1.17, 0.37] → [1.61, 0.57, 0.21, 0.44, 0.44].
+    Near-flat runs and smooth closed surfaces therefore integrate to ≈ 0;
+    the old 0.2-2x floor was the ridge artefact of ``margin_i − margin_j``.
+    On curved boundaries the value converges with ``voxel_grid`` once the
+    boundary is resolved (for self_affine: voxel spacing h ≤ l_min/8), and
+    it is not a residual that should vanish, so do not read a value near
+    or above 4π as proof of a defect: it means strongly curved or rough
+    boundaries on a resolved grid, and also discretisation error on an
+    under-resolved one.
 
     K is invariant under the (i, j) normal flip (module docstring), so
     one boundary sample contributes the SAME K·area term to both
@@ -486,15 +717,14 @@ def per_grain_gauss_bonnet(result: CurvatureResult,
     (n_grains,) float64 — Σ_faces K·dA per grain; 0.0 for a grain with
     no retained samples (this is an EXACT 0.0 only for flat geometry,
     whose kernel writes literal zeros — see test_per_grain_gauss_bonnet_
-    flat_is_zero; a curved grain with retained samples routinely lands
-    at or above one multiple of 4π per the calibration above, not near
-    0.0).
+    flat_is_zero; a curved grain with retained samples can land at or
+    above one multiple of 4π per the calibration above).
     """
     totals = np.zeros(n_grains, dtype=np.float64)
     for (i, j), pc in result.pairs.items():
         if len(pc.K) == 0:
             continue
-        contrib = float(np.sum(pc.areas * pc.K))
+        contrib = float(np.sum(pc.integration_weights * pc.K))
         totals[i] += contrib
         totals[j] += contrib
     return totals

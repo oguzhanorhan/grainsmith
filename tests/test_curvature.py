@@ -463,9 +463,13 @@ def test_global_rows_shape():
     rows = global_curvature_rows(res)
     keys = [k for (_, k, _) in rows]
     assert keys == ["H_mean_invA", "H_abs_mean_invA", "K_mean_invA2",
-                    "n_samples", "dropped_fraction"]
+                    "n_samples", "dropped_fraction", "estimator",
+                    "g5_repaired_samples"]
     assert all(section == "curvature" for (section, _, _) in rows)
-    assert dict((k, v) for (_, k, v) in rows)["dropped_fraction"] == 0.5
+    row_map = dict((k, v) for (_, k, v) in rows)
+    assert row_map["dropped_fraction"] == 0.5
+    assert row_map["estimator"] == "margin"
+    assert row_map["g5_repaired_samples"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +682,8 @@ def test_e2e_curved_rerun_byte_identical_across_jobs(tmp_path):
 # PERTURBED_DISTANCE_SAFETY * min_seed_distance / (2*ETA_CLIP), see
 # constants.py) reliably lands the worst-grain face-interior residual
 # above the 4π tolerance (measured directly at this exact config:
-# worst per-grain |∮K dA| ≈ 30.4 vs 4π ≈ 12.57 — NOTE per the gate's own
+# worst per-grain |∮K dA| ≈ 18.2 ≈ 1.45 × 4π (4π ≈ 12.57) with the
+# frozen-pair estimator — NOTE per the gate's own
 # calibration, this is not unique to aggressive configs: even mild
 # curved runs land on either side of 4π depending on seed/geometry, see
 # gate_g21_gauss_bonnet/CURV_G21_GAUSS_BONNET_TOL docstrings; this
@@ -826,7 +831,10 @@ def test_e2e_curvature_methods_and_gnuplot(tmp_path):
     run(cfg)
     methods = (tmp_path / "out" / "METHODS.md").read_text()
     assert "curvature" in methods.lower()
-    assert "1/(2h)" in methods                  # resolution limit stated
+    # flat run: exact face polygons, no voxel stencil, so no 1/(2h) resolution limit; the limit
+    # is pinned for curved runs in tests/test_review3_a1_methods_curvature.py
+    assert "face polygon" in methods and "H = K = 0" in methods
+    assert "1/(2h)" not in methods
     assert "GateResult(" not in methods         # no dataclass repr leak
     assert "None" not in methods.split("G16")[1][:40]
     plt = tmp_path / "out" / "curvature_hist.plt"

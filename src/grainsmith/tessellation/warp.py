@@ -18,6 +18,28 @@ Guards (G6):
 3. Config-time: warn if A_rms > 0.3 × ℓ
 4. Connectivity (G5): each grain = 1 connected voxel component
 
+Free (non-periodic) axes: the wall-normal component of u is tapered
+------------------------------------------------------------------
+A free axis is a planar free surface of the generated sample, and the
+tessellation backends model it with wall MIRROR seeds (``flat.py``): a
+query point that leaves the box on that axis lands in a mirror cell, so
+``base.owns`` is False for every real grain there while ``base.grain_of``
+folds the mirror back onto a real grain -- the two disagree and ``owns``
+carves holes at the walls.  The warp must therefore keep the box invariant
+on free axes: it curves the grain boundaries, it does not move the free
+surface.  The wall-normal component of u on a free axis ``a`` is multiplied
+by ``w(x_a) = S(x_a/D) · S((L_a - x_a)/D)`` with the C¹ smoothstep
+S(t) = 3t² − 2t³ on [0, 1] (0 below, 1 above) and ``D = max(ℓ, 2·max‖u‖)``.
+Since S(t) ≤ 1.125·t and ``|u_a| ≤ max‖u‖ ≤ D/2``, ``|u_a|·w ≤ 0.57·min(x_a,
+L_a − x_a)``: x + u stays inside [0, L_a], the wall is mapped to itself, and
+the map is the identity for the wall-normal coordinate ON the wall.  The
+tangential components (and every periodic axis) are untouched, so a fully
+periodic run is bit-identical to the untapered map.  The G6 bijectivity
+guard is evaluated on the tapered field (product rule, see
+``_compute_grad_max``): the taper adds the term ``u_a·w'(x_a)``, |w'| ≤
+1.5/D, to one Jacobian entry.  ``bounding_radius`` is unchanged:
+``‖u·w‖ ≤ ‖u‖ ≤ max‖u‖``.
+
 Why no ``self_affine`` spectrum here
 -------------------------------------
 ``spectrum: self_affine`` (a band-limited power law
@@ -56,6 +78,7 @@ import numpy as np
 
 from grainsmith.constants import VOXEL_GRID_MAX, WARP_GRAD_MAX
 from grainsmith.errors import ConfigError, TessellationError
+from grainsmith.tessellation._c2_field import CubicBSplineField3D
 from grainsmith.tessellation.base import Tessellation
 
 log = logging.getLogger(__name__)
@@ -73,6 +96,36 @@ def _k_magnitude(
     kz = np.fft.fftfreq(Nz) * Nz / L[2] * (2 * np.pi)
     KX, KY, KZ = np.meshgrid(kx, ky, kz, indexing='ij')
     return np.sqrt(KX**2 + KY**2 + KZ**2)
+
+
+def _smoothstep(t: np.ndarray) -> np.ndarray:
+    """C¹ S-curve S(t) = 3t² − 2t³ on [0, 1]; 0 for t ≤ 0 and 1 for t ≥ 1."""
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _smoothstep_slope(t: np.ndarray) -> np.ndarray:
+    """S'(t) = 6t(1 − t) on (0, 1), 0 outside (max 1.5 at t = 1/2)."""
+    t = np.asarray(t, dtype=np.float64)
+    return np.where((t > 0.0) & (t < 1.0), 6.0 * t * (1.0 - t), 0.0)
+
+
+def _wall_taper(
+    x: np.ndarray, length: float, taper_len: float, slope: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Free-surface taper w(x) = S(x/D)·S((L−x)/D) of a wall-normal
+    displacement component (module docstring), and optionally its slope w'(x).
+
+    w is 0 on and outside the walls, 1 at distance ≥ D from both.
+    """
+    a = _smoothstep(x / taper_len)
+    b = _smoothstep((length - x) / taper_len)
+    w = a * b
+    if not slope:
+        return w
+    dw = (_smoothstep_slope(x / taper_len) * b
+          - a * _smoothstep_slope((length - x) / taper_len)) / taper_len
+    return w, dw
 
 
 def synthesize_grf(
@@ -229,7 +282,11 @@ def estimate_hurst(
     log_k: list[float] = []
     log_p: list[float] = []
     for b in range(n_bins):
-        sel = band & (k_mag >= edges[b]) & (k_mag < edges[b + 1])
+        # shells are half-open [edge_b, edge_b+1) except the last, which is closed at
+        # k_hi: ``band`` is closed there, so a mode exactly on the upper edge (a box
+        # that holds a whole number of l_min wavelengths) belongs to the last shell
+        upper = (k_mag <= edges[b + 1]) if b == n_bins - 1 else (k_mag < edges[b + 1])
+        sel = band & (k_mag >= edges[b]) & upper
         if not np.any(sel):
             continue
         log_k.append(np.log(float(np.mean(k_mag[sel]))))
@@ -386,6 +443,15 @@ def amplitude_to_total_rms(amplitude_reference: float, kappa: float) -> float:
     return float(amplitude_reference) / float(kappa)
 
 
+def is_warp_geometry(tess: Tessellation) -> bool:
+    """True exactly when ``tess`` realizes ``boundaries.curved.method: warp`` -- a
+    :class:`WarpTessellation` or a wrapper built on one (the sampled twin wrapper).  The
+    answer is the polymorphic ``Tessellation.is_warp_geometry`` property (see there); this
+    function is the single named entry point the reports use, kept next to the warp
+    implementation it describes."""
+    return tess.is_warp_geometry
+
+
 class WarpTessellation(Tessellation):
     """Domain-warped Voronoi tessellation (§6.6, method M5).
 
@@ -527,8 +593,19 @@ class WarpTessellation(Tessellation):
         # Max displacement (vector L2 norm) — used by bounding_radius
         self._u_max = float(np.max(np.sqrt(np.sum(self._field**2, axis=0))))
 
-        # Guard 2: bijectivity check via finite differences
-        grad_max = self._compute_grad_max()
+        # Free axes keep the box invariant: the wall-normal displacement is
+        # tapered to zero at the walls (module docstring).  Fully periodic
+        # boxes have no free axis, so ``_displacement`` IS ``_interpolate_u``
+        # and nothing below changes for them.
+        self._free_axes: tuple[int, ...] = tuple(
+            ax for ax in range(3) if not self._periodic[ax])
+        self._taper_len: float = (
+            max(float(ell), 2.0 * self._u_max) if self._free_axes else 0.0)
+
+        # Guard 2: bijectivity check via finite differences, on the field
+        # actually used (tapered on free axes)
+        grad_max = self._compute_grad_max(
+            taper_len=self._taper_len if self._free_axes else None)
         if grad_max >= WARP_GRAD_MAX:
             advice = ("Reduce amplitude or increase correlation_length."
                       if spectrum == "gaussian" else
@@ -555,32 +632,126 @@ class WarpTessellation(Tessellation):
             self._voxel.check_connectivity(self._periodic)
             log.info("WarpTessellation: G5 OK — all grains singly connected.")
 
-    def _compute_grad_max(self) -> float:
-        """Compute max‖∇u‖₂ via finite differences on the grid.
+    def _compute_grad_max(self, taper_len: float | None = None) -> float:
+        """Upper bound of max‖∇u‖₂ (Frobenius norm of the Jacobian) over every point of the
+        field the tessellation evaluates (``_displacement``): the trilinear interpolant
+        of the grid, with the wall-normal component tapered on free axes.
 
-        The per-axis stencil matches _interpolate_u's boundary handling so the
-        guard measures the gradient of the field actually evaluated at query
-        time: a PERIODIC axis uses the wrap-around (np.roll) central difference,
-        while a FREE axis uses one-sided differences at the first/last layer
-        (np.gradient), because the interpolant clamps there.  Rolling a free
-        axis instead measures a spurious wrap-around jump across the wall and
-        can miss a genuine gradient spike at the free surface, silently passing
-        a non-bijective warp (G6).
+        Untapered (``taper_len=None``) the value is the exact supremum.  Inside one cell
+        the interpolant is trilinear, so every Jacobian entry ∂_b u_α is a multi-affine
+        function of the three cell fractions (affine in each, constant in the one along
+        ``b``) whose corner values are the FORWARD differences ``(u_{j+1} − u_j)/h_b``
+        along the cell edges.  ‖∇u‖ is convex in each fraction separately, so its
+        maximum over the cell is reached at a cell vertex, where the three columns are
+        the differences along the three edges that meet there.  The maximum over all
+        cells and vertices is therefore what is returned: a central difference
+        ``(u_{j+1} − u_{j−1})/2h`` is the mean of two of these edge differences, so it
+        under-estimates (by ``cos(kh/2)`` for a plane wave) and is blind to a pattern
+        that alternates from voxel to voxel (λ = 2h).
+
+        With a taper length ``D`` (free axes, module docstring) the field actually
+        used is ``û_a(x)·w(x_a)`` on every free axis ``a`` (``w`` the wall taper at the
+        continuous position ``x_a``), and ∂_b(û_a w) = w ∂_b û_a + δ_ab û_a w'.  In each
+        cell the entries are bounded by ``W|∂_b û_a| + δ_ab Û DW`` with ``W`` = max |w|,
+        ``DW`` = max |w'| over the cell's interval on that axis and ``Û`` = max |u_a| over
+        the cell's eight corner values (the interpolant is a convex combination of them);
+        this bound is again convex in each fraction, so the vertex maximum is a
+        certificate for the whole cell (it can exceed the exact supremum where the peaks
+        of ``û_a`` and ``w'`` do not coincide).
+
+        The per-axis geometry matches ``_interpolate_u``: a PERIODIC axis wraps around
+        (cell ``j`` joins nodes ``j`` and ``j+1 mod N``); a FREE axis clamps, i.e. the
+        interpolant is constant on ``[0, h/2]`` and ``[L − h/2, L]``, which is a cell
+        between a node and a replicated ghost node (zero edge difference along the axis,
+        but the taper still acts there).  Rolling a free axis instead would measure a
+        spurious wrap-around jump across the wall (G6).
         """
         N = self._grid_shape
         L = self._L
-        h = [L[ax] / N[ax] for ax in range(3)]
-        grad2 = np.zeros(N, dtype=np.float64)
-        for alpha in range(3):
-            u = self._field[alpha]
+        per = self._periodic
+        h = [float(L[ax]) / N[ax] for ax in range(3)]
+        n_cell = [N[ax] if per[ax] else N[ax] + 1 for ax in range(3)]
+
+        def node_of(ax: int, j: np.ndarray) -> np.ndarray:
+            """Grid node read by the (cell-aligned) node number ``j`` of axis ``ax``."""
+            if per[ax]:
+                return j % N[ax]
+            return np.clip(j - 1, 0, N[ax] - 1)          # ghost nodes repeat the edge node
+
+        # per-cell taper bounds (W, DW) along every tapered axis
+        taper: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        if taper_len is not None:
             for ax in range(3):
-                if self._periodic[ax]:
-                    d = (np.roll(u, -1, axis=ax)
-                         - np.roll(u, 1, axis=ax)) / (2 * h[ax])
-                else:
-                    d = np.gradient(u, h[ax], axis=ax)
-                grad2 += d**2
-        return float(np.max(np.sqrt(grad2)))
+                if not per[ax]:
+                    taper[ax] = self._taper_cell_bounds(
+                        h[ax], N[ax], float(L[ax]), float(taper_len))
+
+        rows = max(1, 2_000_000 // max(1, n_cell[1] * n_cell[2]))   # cells of axis 0 per slab
+        best = 0.0
+        for c0 in range(0, n_cell[0], rows):
+            n0 = min(rows, n_cell[0] - c0)
+            cells = (n0, n_cell[1], n_cell[2])
+            ix = np.ix_(node_of(0, np.arange(c0, c0 + n0 + 1)),
+                        node_of(1, np.arange(n_cell[1] + 1)),
+                        node_of(2, np.arange(n_cell[2] + 1)))
+            # acc[o] : Σ_{α,b} E_{αb}² at vertex o = (o0, o1, o2) of every cell of the slab
+            acc = {o: np.zeros(cells) for o in np.ndindex(2, 2, 2)}
+            for alpha in range(3):
+                U = self._field[alpha][ix]                       # nodes of the slab, (n0+1, ., .)
+                if alpha in taper:
+                    W_a, DW_a = taper[alpha]
+                    shp = [1, 1, 1]
+                    shp[alpha] = -1
+                    sl = slice(c0, c0 + n0) if alpha == 0 else slice(None)
+                    W_c = W_a[sl].reshape(shp)
+                    DW_c = DW_a[sl].reshape(shp)
+                    Uabs = np.abs(U)
+                    U_hat = np.maximum.reduce([
+                        Uabs[o0:o0 + cells[0], o1:o1 + cells[1], o2:o2 + cells[2]]
+                        for o0, o1, o2 in np.ndindex(2, 2, 2)])
+                for b in range(3):
+                    G = np.diff(U, axis=b) / h[b]                # edge differences along b
+                    others = [c for c in range(3) if c != b]
+                    for oc, od in np.ndindex(2, 2):
+                        sel = [slice(None)] * 3
+                        sel[others[0]] = slice(oc, oc + cells[others[0]])
+                        sel[others[1]] = slice(od, od + cells[others[1]])
+                        T = G[tuple(sel)]
+                        if alpha in taper:
+                            E = W_c * np.abs(T)
+                            if b == alpha:
+                                E = E + U_hat * DW_c
+                            T2 = E * E
+                        else:
+                            T2 = T * T
+                        for ob in (0, 1):
+                            o = [0, 0, 0]
+                            o[b], o[others[0]], o[others[1]] = ob, oc, od
+                            acc[tuple(o)] += T2
+            best = max(best, max(float(a.max()) for a in acc.values()))
+        return float(np.sqrt(best))
+
+    @staticmethod
+    def _taper_cell_bounds(
+        h: float, n: int, length: float, taper_len: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``(W, DW)`` over the cells of a free axis (``_compute_grad_max``): for each
+        interval between consecutive (ghost-padded) voxel centres an upper bound of
+        ``max |w|`` and of ``max |w'|`` of the wall taper ``w``.
+
+        Each interval is sampled at 1025 points and the sampled maximum is raised by
+        ``(spacing/2) · sup|derivative|``: ``|w'| ≤ 3/D`` and ``|w''| ≤ 16.5/D²`` (the
+        taper is a product of two C¹ smoothsteps of slope ≤ 1.5/D and curvature ≤ 6/D²),
+        so both bounds hold on the whole interval, not only at the samples.
+        """
+        xp = (np.arange(n + 2) - 0.5) * h                    # padded node positions, -h/2 … L + h/2
+        t = np.linspace(0.0, 1.0, 1025)
+        x = xp[:-1, None] + (xp[1:, None] - xp[:-1, None]) * t[None, :]      # (n + 1, 1025)
+        w, dw = _wall_taper(x, length, taper_len, slope=True)
+        spacing = h / 1024.0
+        W = np.minimum(1.0, np.max(np.abs(w), axis=1) + 0.5 * spacing * 3.0 / taper_len)
+        DW = np.max(np.abs(dw), axis=1) + 0.5 * spacing * 16.5 / taper_len**2
+        return W, DW
 
     def _interpolate_u(self, X: np.ndarray) -> np.ndarray:
         """Trilinear interpolation of u at lab positions X (any frame).
@@ -632,14 +803,26 @@ class WarpTessellation(Tessellation):
             )
         return u_interp
 
+    def _displacement(self, X: np.ndarray) -> np.ndarray:
+        """The displacement u(x) the tessellation actually applies: the
+        interpolated GRF field, with the wall-normal component tapered to zero
+        at the walls of every free axis (module docstring).  Periodic axes and
+        fully periodic boxes are the untouched ``_interpolate_u``."""
+        u = self._interpolate_u(X)
+        for ax in self._free_axes:
+            u[:, ax] *= _wall_taper(X[:, ax], float(self._L[ax]), self._taper_len)
+        return u
+
     def grain_of(self, X: np.ndarray) -> np.ndarray:
         """Membership via domain warp: grain_of(x) = base.grain_of(x + u(x)).
 
         u is periodic and the base handles wrapping/min-image internally,
-        so no explicit wrapping is needed here.
+        so no explicit wrapping is needed here.  On a free axis x + u stays
+        inside the box (``_displacement``), so ``owns`` and ``grain_of`` read
+        the same, wall-mirror-free part of the base diagram.
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
-        u = self._interpolate_u(X)
+        u = self._displacement(X)
         return self._base.grain_of(X + u)
 
     def owns(self, X: np.ndarray, i: int) -> np.ndarray:
@@ -650,7 +833,7 @@ class WarpTessellation(Tessellation):
         bounding_radius(i) = base radius + max‖u‖ of the seed.
         """
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
-        u = self._interpolate_u(X)
+        u = self._displacement(X)
         return self._base.owns(X + u, i)
 
     def margin(self, X: np.ndarray, i: int) -> np.ndarray:
@@ -660,7 +843,7 @@ class WarpTessellation(Tessellation):
         monotone proxy for the true warped-boundary distance (exact up to
         the local metric distortion ‖∇u‖ < 0.5)."""
         X = np.asarray(X, dtype=np.float64).reshape(-1, 3)
-        u = self._interpolate_u(X)
+        u = self._displacement(X)
         return self._base.margin(X + u, i)
 
     def gb_shell_lower_bound(
@@ -685,6 +868,186 @@ class WarpTessellation(Tessellation):
     def bounding_radius(self, i: int) -> float:
         return self._base.bounding_radius(i) + self._u_max
 
+    def _ensure_c2_splines(
+        self,
+    ) -> tuple[CubicBSplineField3D, CubicBSplineField3D, CubicBSplineField3D]:
+        """Lazily pre-filter 3-component C² cubic B-splines for curvature evaluation only."""
+        splines: (
+            tuple[CubicBSplineField3D, CubicBSplineField3D, CubicBSplineField3D] | None
+        ) = getattr(self, "_c2_splines", None)
+        if splines is None:
+            splines = (
+                CubicBSplineField3D(self._field[0], self._L, self._periodic),
+                CubicBSplineField3D(self._field[1], self._L, self._periodic),
+                CubicBSplineField3D(self._field[2], self._L, self._periodic),
+            )
+            self._c2_splines = splines
+        return splines
+
+    def _displacement_c2(self, X: np.ndarray) -> np.ndarray:
+        """Analysis-only C² warp displacement ``u(X)``, including free-axis wall tapers."""
+        splines = self._ensure_c2_splines()
+        u = np.empty((len(X), 3), dtype=np.float64)
+        for alpha in range(3):
+            u[:, alpha] = splines[alpha](X)
+        for ax in self._free_axes:
+            wt = _wall_taper(X[:, ax], float(self._L[ax]), self._taper_len)
+            assert isinstance(wt, np.ndarray)
+            u[:, ax] *= wt
+        return u
+
+    def frozen_pair_phi(
+        self,
+        i: int,
+        j: int,
+        centres: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        _fields: str = "c2",
+    ) -> np.ndarray:
+        r"""Smooth frozen-pair level set in Å on stencils (``phi > 0`` inside grain ``i``).
+
+        Equation & sign convention
+        --------------------------
+        Supported base tessellations (all others raise ``NotImplementedError``):
+        - ``FlatTessellation``: ``D_k^r(y) = ||y - s_k - r||_2^2`` (Å²);
+        - ``PowerTessellation``: ``D_k^r(y) = ||y - s_k - r||_2^2 - w_k`` (Å²);
+        - ``WeightedTessellation``: ``D_k^r(y) = ||y - s_k - r||_2 - w_k`` (Å);
+        - ``AnisotropicTessellation``: ``D_k^r(y) = sqrt((y - s_k - r)^T M_k (y - s_k - r))`` (Å).
+
+        Units & scaling: the returned ``phi`` is in Å for every supported base. For the
+        additive and anisotropic bases ``phi(X) = D_j^{r_j}(y(X)) - D_i^{r_i}(y(X))``
+        directly. For the flat and power bases ``D`` is a squared distance (Å²), so each
+        sample row is multiplied by ``c = 1 / ||(s_j + r_j) - (s_i + r_i)||`` (Å⁻¹; base
+        seeds ``s``, replica shifts ``r`` chosen at the sample centre and frozen for the
+        whole stencil), i.e. ``phi(X) = c * (D_j^{r_j}(y(X)) - D_i^{r_i}(y(X)))``. With
+        trilinear fields this equals ``phi_min = margin_i - margin_j`` on mutual samples
+        (``|grad phi| ~ 2`` on a clean boundary), so ``CURV_GRAD_MIN`` tests the same
+        quantity on every backend. ``H``, ``K`` and ``l1`` are invariant under this
+        constant-per-stencil scaling.
+
+        At each sample centre ``p = centres[m]`` (Å), selects periodic shifts
+        ``r_i, r_j in {-1, 0, 1}^3 * L`` (0 on free axes) independently minimising
+        ``D_k^r(p + u_lin(p))`` using the structure's trilinear displacement
+        (including free-axis ``_wall_taper``), then evaluates the (scaled) level set
+        across ``X = p + offset`` with ``y(X) = X + u_{C^2}(X)`` (or trilinear ``u``
+        when ``_fields="trilinear"``). Returns ``(M, K)`` float64 in Å with
+        ``phi > 0`` inside grain ``i``.
+
+        Sources: M. Unser, IEEE Signal Process. Mag. 16(6), 22-38 (1999),
+        DOI: 10.1109/79.799930; R. Goldman, Comput. Aided Geom. Des. 22(7),
+        632-658 (2005), DOI: 10.1016/j.cagd.2005.06.005.
+        """
+        from grainsmith.tessellation.flat import FlatTessellation
+        from grainsmith.tessellation.power import PowerTessellation
+        from grainsmith.tessellation.weighted import (
+            AnisotropicTessellation,
+            WeightedTessellation,
+            _periodic_translations,
+        )
+
+        if _fields not in ("c2", "trilinear"):
+            raise ValueError(f"Unsupported _fields mode {_fields!r}")
+
+        base = self._base
+        base_type = type(base)
+        if base_type not in (
+            FlatTessellation,
+            PowerTessellation,
+            WeightedTessellation,
+            AnisotropicTessellation,
+        ):
+            raise NotImplementedError(
+                f"WarpTessellation.frozen_pair_phi supports only flat, power, "
+                f"additive_weights, and anisotropic bases; got {base_type.__name__}."
+            )
+
+        if _fields == "c2":
+            self._ensure_c2_splines()
+
+        pts = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+        offs = np.asarray(offsets, dtype=np.float64).reshape(-1, 3)
+        m, n_st = len(pts), len(offs)
+        if m == 0 or n_st == 0:
+            return np.empty((m, n_st), dtype=np.float64)
+
+        shifts, _ = _periodic_translations(self._L, self._periodic)
+        y_c = pts + self._displacement(pts)
+        base_seeds = base.seeds
+        dri_c = y_c[:, None, :] - (base_seeds[i][None, :] + shifts)[None, :, :]
+        drj_c = y_c[:, None, :] - (base_seeds[j][None, :] + shifts)[None, :, :]
+
+        X_flat = (pts[:, None, :] + offs[None, :, :]).reshape(-1, 3)
+        y = X_flat + (
+            self._displacement_c2(X_flat)
+            if _fields == "c2"
+            else self._displacement(X_flat)
+        )
+
+        c_scale: np.ndarray | None = None
+        if base_type is PowerTessellation:
+            assert isinstance(base, PowerTessellation)
+            wi = float(base._weights[i])
+            wj = float(base._weights[j])
+            di_c = np.einsum("mbi,mbi->mb", dri_c, dri_c) - wi
+            dj_c = np.einsum("mbi,mbi->mb", drj_c, drj_c) - wj
+            ri_m = shifts[np.argmin(di_c, axis=1)]
+            rj_m = shifts[np.argmin(dj_c, axis=1)]
+            ri_rep = np.repeat(ri_m, n_st, axis=0)
+            rj_rep = np.repeat(rj_m, n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.einsum("mi,mi->m", dri, dri) - wi
+            dj = np.einsum("mi,mi->m", drj, drj) - wj
+            c_scale = 1.0 / np.linalg.norm(
+                (base_seeds[j][None, :] + rj_m) - (base_seeds[i][None, :] + ri_m),
+                axis=1,
+            )
+        elif base_type is FlatTessellation:
+            di_c = np.einsum("mbi,mbi->mb", dri_c, dri_c)
+            dj_c = np.einsum("mbi,mbi->mb", drj_c, drj_c)
+            ri_m = shifts[np.argmin(di_c, axis=1)]
+            rj_m = shifts[np.argmin(dj_c, axis=1)]
+            ri_rep = np.repeat(ri_m, n_st, axis=0)
+            rj_rep = np.repeat(rj_m, n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.einsum("mi,mi->m", dri, dri)
+            dj = np.einsum("mi,mi->m", drj, drj)
+            c_scale = 1.0 / np.linalg.norm(
+                (base_seeds[j][None, :] + rj_m) - (base_seeds[i][None, :] + ri_m),
+                axis=1,
+            )
+        elif base_type is WeightedTessellation:
+            assert isinstance(base, WeightedTessellation)
+            wi = float(base._weights[i])
+            wj = float(base._weights[j])
+            di_c = np.linalg.norm(dri_c, axis=2) - wi
+            dj_c = np.linalg.norm(drj_c, axis=2) - wj
+            ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+            rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.linalg.norm(dri, axis=1) - wi
+            dj = np.linalg.norm(drj, axis=1) - wj
+        else:
+            assert isinstance(base, AnisotropicTessellation)
+            mi = base._M[i]
+            mj = base._M[j]
+            di_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", dri_c, mi, dri_c))
+            dj_c = np.sqrt(np.einsum("mbi,ij,mbj->mb", drj_c, mj, drj_c))
+            ri_rep = np.repeat(shifts[np.argmin(di_c, axis=1)], n_st, axis=0)
+            rj_rep = np.repeat(shifts[np.argmin(dj_c, axis=1)], n_st, axis=0)
+            dri = y - (base_seeds[i][None, :] + ri_rep)
+            drj = y - (base_seeds[j][None, :] + rj_rep)
+            di = np.sqrt(np.einsum("mi,ij,mj->m", dri, mi, dri))
+            dj = np.sqrt(np.einsum("mi,ij,mj->m", drj, mj, drj))
+
+        phi = (dj - di).reshape(m, n_st)
+        if c_scale is not None:
+            phi = c_scale[:, None] * phi
+        return phi
+
     @property
     def seeds(self) -> np.ndarray:
         return self._base.seeds
@@ -692,6 +1055,10 @@ class WarpTessellation(Tessellation):
     @property
     def n_grains(self) -> int:
         return self._base.n_grains
+
+    @property
+    def is_warp_geometry(self) -> bool:
+        return True
 
     @property
     def grad_max(self) -> float:

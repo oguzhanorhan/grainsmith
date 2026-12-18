@@ -10,7 +10,7 @@
 # code base that are most obviously sample-size limited. At 64 grains the
 # realised volume fractions of a four-component ODF are quantised by the
 # grain count itself, and the misorientation-angle histogram is built from
-# a few hundred boundaries. At 256 grains there are ~1700 boundaries and
+# a few hundred boundaries. At 256 grains there are ~1900 boundaries and
 # the component volume fractions have room to land on their targets. This
 # file exists so those distributions can be measured where they are
 # actually representative.

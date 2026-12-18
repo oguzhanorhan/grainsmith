@@ -1,0 +1,113 @@
+# ===================== grainsmith run configuration =====================
+# Cu + AMORPHOUS Cu nanocomposite: 70 vol % crystalline FCC Cu grains and 30 vol %
+# amorphous grains, 100 Lloyd-relaxed grains in an 80 x 80 x 80 A box.
+#
+# THE AMORPHOUS PHASE IS A SYNTHETIC MODEL GLASS, not a melt-quenched / MD glass:
+# examples/amorphous/glass_Cu_synthetic_3000.cif (3000 atoms, cubic cell of
+# 32.84 A) is a random-sequential-addition packing relaxed with a shifted-force
+# Lennard-Jones potential (arbitrary energy scale, minimum at the Cu bond length)
+# and a Langevin quench, written by make_synthetic_glass.py (same folder).
+# Provenance (also in the CIF header and in README.md): seed 20261201, 3000 atoms,
+# density 0.0847 atoms/A^3, shortest pair r_min = 2.3114 A, g(r) first peak
+# r1 = 2.47 A (0.02 A bins).  It exercises the amorphous mode; it is not a
+# quantitative model of glassy Cu.
+#
+# WHAT THIS TEACHES
+#   * phase_kind: amorphous  — the cell is a TEMPLATE of a glass, not a crystal.
+#     Each amorphous grain is a randomly translated and (random_rotation, default)
+#     randomly ROTATED window of the periodic glass cell.  There is no orientation,
+#     so the glass grains have no orientation columns in grains.csv (nan) -- their
+#     window is recorded in glass_shift_* / glass_q_* instead -- and no MDF / ODF
+#     file is written for them.  Crystalline Cu grains keep their random_uniform
+#     orientations.
+#   * Boundaries: glass-glass boundaries are 'amorphous' (undefined misorientation,
+#     no CSL), Cu-glass boundaries are 'interphase', Cu-Cu boundaries carry the
+#     usual disorientation / tilt-twist character.
+#   * LENGTH SCALE.  The overlap cutoff "0.85*d_nn" would use the glass cell's
+#     shortest pair (2.3114 A), an extreme-value statistic of the one cell.  For an
+#     amorphous phase it is evaluated with d_ref = the g(r) first peak r1 = 2.47 A
+#     instead; with two phases the SMALLEST phase length scale is used, here the
+#     glass': cutoff = 0.85 * 2.47 = 2.0995 A (Cu alone would give 0.85 * 2.556).
+#     summary.csv ("overlap" section, "phase:glass") and METHODS.md state this.
+#   * GATES.  G34 (hard) refuses a model in which an amorphous grain is as large as
+#     the glass cell (it would contain exact periodic copies of the cell): the largest
+#     glass grain here is 30.0 A across against a 32.84 A cell -- make the grains
+#     larger or the box smaller and the run stops with "provide a larger glass
+#     cell".  G33 (hard) requires the cutoff to stay below the glass' own shortest
+#     pair; G35 (warn) compares g(r) of the output glass grains with the input cell.
+#   * Refused together with an amorphous phase (Rules 30a-30g): any orientation
+#     scheme but random_uniform, mdf_target, analysis.csl, doping, twins.
+#
+# HOW TO RUN   (about 40 s, 3.7e4 atoms)
+#   grainsmith validate examples/amorphous/cu_amorphous_nanocomposite.yaml
+#   grainsmith generate examples/amorphous/cu_amorphous_nanocomposite.yaml
+#   Read summary.csv: sections "phase:glass" (d_ref_A, glass_r1_A, d_ref_source),
+#   "overlap" (cutoff_A, cutoff_length_scale_*), and the G33/G34/G35 rows in "gates".
+
+meta:
+  title: "Cu + amorphous Cu nanocomposite (synthetic model glass), 100 grains"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 11
+
+box:
+  lengths: [80.0, 80.0, 80.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 100
+  min_seed_distance: auto
+  lloyd_iterations: 3          # equiaxed cells: keeps every glass grain below the cell size (G34)
+
+phases:
+  - name: cu
+    fraction: 0.7
+    crystal:
+      space_group: {number: 225}
+      lattice: {a: 3.615}
+      wyckoff_sites:
+        - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+  - name: glass
+    fraction: 0.3
+    crystal:
+      cif:
+        file: glass_Cu_synthetic_3000.cif   # resolved relative to this file
+      phase_kind: amorphous
+      amorphous:
+        random_rotation: true               # default; d_ref unset -> g(r) first peak
+
+orientation:
+  scheme: random_uniform       # the only scheme allowed with an amorphous phase
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"        # d_nn -> d_ref (g(r) peak) for the glass phase
+    policy: delete_shallower
+
+analysis:
+  voxel_grid: auto
+  gb_character: true
+  csl: false                   # undefined with an amorphous phase (Rule 30d)
+  per_atom_margin: false
+
+output:
+  directory: ./out_cu_amorphous_nanocomposite
+  lammps:
+    filename: polycrystal.data
+    atom_style: molecular
+  xyz:
+    enabled: false
+  csv:
+    grains: grains.csv
+    boundaries: boundaries.csv
+    vertices: vertices.csv
+    summary: summary.csv
+  gnuplot:
+    enabled: false
+  mesh:
+    enabled: false

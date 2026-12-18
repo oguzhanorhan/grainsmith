@@ -280,6 +280,24 @@ rest are fixed.</p>
 <td><code>doping.dopants</code> non-empty</td>
 </tr>
 <tr>
+<td><code>twins_report.csv</code></td>
+<td>report</td>
+<td><code>twins.report_csv</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
+<td><code>twins_report.md</code></td>
+<td>report</td>
+<td><code>twins.report_md</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
+<td><code>twins_contacts.csv</code></td>
+<td>report</td>
+<td><code>twins.contacts_csv</code></td>
+<td><code>twins:</code> block present</td>
+</tr>
+<tr>
 <td><code>seeds.dat</code>, <code>edges.dat</code> / <code>gb_points.dat</code>, <code>box.dat</code>, <code>view.plt</code></td>
 <td>viz</td>
 <td>fixed</td>
@@ -341,17 +359,33 @@ rest are fixed.</p>
 </tr>
 </tbody>
 </table>
-<p><code>edges.dat</code> is written for flat geometry, <code>gb_points.dat</code> for curved.</p>
+<p><code>edges.dat</code> is written for flat geometry, <code>gb_points.dat</code> for curved. On a twin run <code>edges.dat</code> draws the
+grain-boundary network (the faces between two pieces of one lattice-continuous crystal are not drawn).</p>
+<p><code>boundaries.ply</code> is a visualisation mesh: the marching-cubes surface of every grain pair on the
+non-periodic grid of voxel centres. It is not wrapped, so it is open at the periodic seams: a strip of one
+voxel edge <code>h</code> is missing there and a sheet that coincides with a box face is not captured (a planar sheet
+across a box of edge <code>L</code> meshes to <code>(L − h)²</code> per sheet instead of <code>L²</code>, 9.75 % short at <code>L/h = 20</code>).
+<code>boundaries.csv</code> and the grain-boundary areas of the analysis carry the periodic area; take areas from them,
+not from the mesh.</p>
 <h2 id="atomistic-models">Atomistic models</h2>
 <p><strong><code>polycrystal.data</code></strong> — LAMMPS data file. <code>atom_style: atomic</code> → <code>id type x y z</code>;
 <code>atom_style: molecular</code> → <code>id mol type x y z</code> with <code>mol = grain_id + 1</code> (so OVITO
-can colour by molecule = grain). A <code>Masses</code> section is written (from
-<code>output.lammps.masses</code> or <code>constants.ATOMIC_MASSES</code>). Gate <strong>G10</strong> re-parses this
-file to guarantee round-trip integrity.</p>
+can colour by molecule = grain); in a <strong>twin run</strong> (<code>twins:</code>) the molecule id is the
+twin code <code>mol = parent grain number × 1000 + twin index</code> instead (see <em>Per-atom twin
+identification</em> below; the data-file header comment states which convention applies).
+A <code>Masses</code> section is written (from
+<code>output.lammps.masses</code> (each a finite, positive mass in amu) or <code>constants.ATOMIC_MASSES</code>). The first line is one
+comment line (a line break in <code>meta.title</code> is folded into spaces). Gate <strong>G10</strong> re-parses this
+file to guarantee round-trip integrity: counts, box, Masses, types, ids and finite coordinates inside the box
+(see G10 in <a href="gates.html">gates.md</a>).</p>
 <p><strong><code>polycrystal.extxyz</code></strong> — extended XYZ. Per-atom columns: <code>species x y z grain</code>
 (+ <code>gb_margin</code> when <code>analysis.per_atom_margin: true</code> — signed distance to the
-nearest GB in Å). The header <code>Lattice</code>/<code>Properties</code> line follows the extxyz
-convention (OVITO/ASE-readable).</p>
+boundary of the grain's home cell in Å: the interface with another grain, or with the grain's own
+periodic image where it reaches around a periodic axis). The header <code>Lattice</code>/<code>Properties</code> line follows the extxyz
+convention (OVITO/ASE-readable). In a twin run (<code>twins:</code>) the integer columns <code>parent_grain</code>
+and <code>twin_id</code> are appended after <code>grain</code> / <code>gb_margin</code>; <code>grain</code> keeps its meaning (the piece
+id). There is no string column in the extxyz file (OVITO 3.15.5 skips string columns with a
+warning); the label <code>"P_k"</code> is the <code>grain_twin</code> column of <code>grains.csv</code>.</p>
 <h2 id="reports">Reports</h2>
 <p><strong><code>grains.csv</code></strong> — one row per grain:</p>
 <table>
@@ -372,7 +406,7 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 <tr>
 <td><code>volume_A3</code>, <code>volume_fraction</code></td>
-<td>cell volume and its fraction of the box</td>
+<td>cell volume and its fraction of the box (curved/voxel geometry: voxel-counted — a piece thinner than one voxel, e.g. a thin twin lamella, can read <code>0</code> although it owns atoms; see <em>Unresolved grains</em> below)</td>
 </tr>
 <tr>
 <td><code>n_atoms</code></td>
@@ -427,7 +461,7 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 <tr>
 <td><code>axis_u/v/w</code>, <code>axis_dev_deg</code></td>
-<td>disorientation axis (Miller) and its spread</td>
+<td>disorientation axis as integer Miller indices in the crystal frame of the first grain, in its CANONICAL form (cubic: standard stereographic triangle, <code>u ≥ v ≥ w ≥ 0</code>; other point groups: lexicographically maximal Cartesian axis of the symmetry orbit — see <code>docs/physics.md</code> §2), and the angular deviation (°) of the rationalised integer axis from the exact axis</td>
 </tr>
 <tr>
 <td><code>area_A2</code></td>
@@ -435,7 +469,7 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 <tr>
 <td><code>mean_normal_x/y/z</code>, <code>normal_spread_deg</code></td>
-<td>mean boundary-plane normal and its scatter</td>
+<td>mean boundary-plane normal and its scatter (one area-weighted mean per pair; see the note below the table)</td>
 </tr>
 <tr>
 <td><code>plane_i_hkl/dev_deg</code>, <code>plane_j_hkl/dev_deg</code></td>
@@ -447,7 +481,7 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 <tr>
 <td><code>csl_sigma</code></td>
-<td>CSL Σ (cubic only; blank if none/non-cubic)</td>
+<td>CSL Σ from the 21-class cubic table: the smallest Σ whose Brandon window about the exact CSL rotation contains the boundary (a/b variants of equal Σ by the smaller Δθ; e.g. <code>5</code>, <code>29a</code>, <code>29b</code>); blank if none/non-cubic</td>
 </tr>
 <tr>
 <td><code>n_overlap_deleted</code></td>
@@ -455,11 +489,11 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 <tr>
 <td><code>H_mean_invA</code>, <code>H_std_invA</code>, <code>H_abs_mean_invA</code></td>
-<td>area-weighted mean/std/mean-</td>
+<td>surface-area-weighted mean/std/mean-</td>
 </tr>
 <tr>
 <td><code>K_mean_invA2</code>, <code>K_std_invA2</code></td>
-<td>area-weighted mean/std local Gaussian curvature (1/Å²); <code>analysis.gb_curvature</code> only</td>
+<td>surface-area-weighted mean/std local Gaussian curvature (1/Å²); <code>analysis.gb_curvature</code> only</td>
 </tr>
 <tr>
 <td><code>curv_n_samples</code></td>
@@ -467,8 +501,150 @@ convention (OVITO/ASE-readable).</p>
 </tr>
 </tbody>
 </table>
+<p><strong>One mean normal per pair.</strong> <code>mean_normal_*</code> is the area-weighted vector mean of the normals of all
+faces of the pair (oriented from grain <code>i</code> to grain <code>j</code>) and <code>normal_spread_deg</code> the area-weighted RMS
+angle to it; <code>character</code>, <code>character_angle_deg</code> and <code>plane_*_hkl</code> are derived from that one normal. A
+pair that meets through several distinct sheets (small-N periodic boxes, e.g. a periodic bicrystal that
+touches through both box faces) therefore has one normal for all its sheets, and antiparallel sheets
+cancel: exactly equal sheets leave no mean plane (<code>character = undefined</code>, <code>plane_*_hkl = (0 0 0)</code>,
+<code>mean_normal_* = 0</code>, <code>normal_spread_deg = 90</code>), nearly equal ones give a normal — and with it the
+character and the plane indices — that need not represent either sheet. For N ≳ 12 grains a pair
+shares a single face and this does not arise. An interphase or amorphous pair keeps its <code>interphase</code> /
+<code>amorphous</code> label whatever its normal. In a flat or power run a row exists only for grains whose cells
+share a face of positive area (contact through a periodic image counts; a box wall or a grain's own
+periodic image does not), so <code>area_A2 &gt; 0</code> for every row.</p>
+<p><strong>Amorphous-phase outputs</strong> (<code>phase_kind: amorphous</code>; a run without an amorphous phase writes
+exactly the columns above). The orientation columns of <code>grains.csv</code> (<code>q_*</code>, <code>euler_*</code>, <code>axis_*</code>,
+<code>angle_deg</code>, <code>z_plane_*</code>, <code>x_dir_*</code>) are <code>nan</code> / empty for a grain of an amorphous phase — a glass has
+no crystal orientation — and <code>grains.csv</code> gains, after the standard columns (all <code>nan</code> for the
+crystalline grains of a mixed run): <code>glass_shift_a/b/c</code> (translation of the periodic glass cell in
+fractional cell coordinates, uniform in [0, 1)) and <code>glass_q_w/x/y/z</code> (rotation of the glass cell in
+the lab frame, scalar-first, active, identity when <code>random_rotation: false</code>); the grain's atoms are
+<code>R(q) A (T + f + t) + c_i</code>. In <code>boundaries.csv</code> a boundary between two amorphous grains has
+<code>character = amorphous</code>, <code>misorientation_deg = nan</code>, <code>axis_* = (0 0 0)</code> with <code>axis_dev_deg = nan</code>,
+<code>character_angle_deg = nan</code>, <code>plane_i_hkl = plane_j_hkl = (0 0 0)</code> and an empty <code>csl_sigma</code>; a
+crystalline–amorphous boundary is <code>interphase</code> with plane indices on the crystalline side only
+(<code>null</code> for every <code>nan</code> in <code>microstructure.json</code>). No <code>mdf*.csv</code> / <code>odf_mtex*.txt</code> is written for an
+amorphous phase; <code>statistics.csv</code> gains <code>area_fraction_amorphous</code>. <code>summary.csv</code> records, per
+amorphous phase, <code>d_ref_A</code>, <code>d_ref_source</code>, <code>glass_r1_A</code>, <code>glass_d_min_A</code>,
+<code>glass_shortest_lattice_vector_A</code>, and in <code>overlap</code> the length scale the cutoff expression resolved
+to (<code>cutoff_length_scale_A</code>, <code>cutoff_length_scale_rule</code>); gates G33–G35 are listed in <code>gates</code>.</p>
+<p><strong>Coherent-twin columns</strong> (<code>twins:</code> runs only; a run without the block writes
+exactly the columns above). <code>grains.csv</code> gains, after the standard columns:</p>
+<table>
+<thead>
+<tr>
+<th>column</th>
+<th>meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>parent_envelope_id</code></td>
+<td>id of the twin-related domain (TRD, the grain of the underlying tessellation) the piece was cut from</td>
+</tr>
+<tr>
+<td><code>generation</code></td>
+<td>twin generation: 0 = parent orientation, +1 per mirror operation</td>
+</tr>
+<tr>
+<td><code>bsp_depth</code></td>
+<td>number of {111} cuts on the piece's path from its TRD</td>
+</tr>
+<tr>
+<td><code>twin_role</code></td>
+<td><code>root</code> (untouched TRD), <code>near</code> / <code>twin</code> / <code>far</code> (position in the creating operation; <code>far</code> has the parent orientation again)</td>
+</tr>
+<tr>
+<td><code>twin_plane_hkl</code></td>
+<td>{111} family of the creating plane in the piece's own crystal frame (<code>111</code>, <code>-111</code>, <code>1-11</code>, <code>11-1</code>); empty for roots</td>
+</tr>
+<tr>
+<td><code>twin_plane_nx/ny/nz</code></td>
+<td>lab-frame unit normal of the creating plane (0 for roots)</td>
+</tr>
+<tr>
+<td><code>lamella_layers</code></td>
+<td>cut-plane layers of the lamella this piece is (<code>twin</code> role), else -1</td>
+</tr>
+<tr>
+<td><code>mirror_separation</code></td>
+<td>mirror-layer separation s of that lamella, else -1</td>
+</tr>
+<tr>
+<td><code>twin_id</code></td>
+<td>twin index k of the piece within its parent: 0 = the piece has the <strong>parent orientation</strong> (disorientation from the parent TRD, modulo the cubic point group, below 1e-6°; decided on the orientation, not on <code>twin_role</code>, so <code>root</code>, generation-0 <code>near</code>/<code>far</code> and a piece reflected twice through the same family all have 0), 1, 2, … = the twin-orientation pieces of that parent in ascending piece id</td>
+</tr>
+<tr>
+<td><code>molecule_id</code></td>
+<td>the per-atom code of the piece = <code>(parent_envelope_id + 1) × 1000 + twin_id</code> (the LAMMPS molecule id of a twin run)</td>
+</tr>
+<tr>
+<td><code>grain_twin</code></td>
+<td>the same code as the label <code>"P_k"</code> (P = <code>parent_envelope_id + 1</code>, k = <code>twin_id</code>), e.g. <code>1_2</code> ↔ molecule id 1002</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Per-atom twin identification.</strong> In a twin run every twin piece is its own grain
+(<code>grain_id</code> = piece id), so the parent / twin relation is carried by one integer, the molecule
+id (LAMMPS molecule ids are integers): <code>molecule id = P × TWIN_ID_BASE + k</code> with
+<code>TWIN_ID_BASE = 1000</code> (<code>constants.py</code>), P = parent grain number (1-based, <code>parent_envelope_id + 1</code>)
+and k = <code>twin_id</code>. All parent-orientation pieces of parent 1 therefore share molecule 1000, its
+twin pieces are 1001, 1002, …; decode with <code>divmod(code, 1000)</code>. A parent that would need
+k ≥ 1000 is a hard error. In <code>twins.mode: commensurate</code>, P is the number of the slab of the
+construction as reported in <code>parent_envelope_id</code> (<code>single_crystal</code> and <code>film</code>: one slab, P = 1,
+the parent-orientation domains are k = 0 and the mirrored domains k = 1, 2, …; <code>bicrystal</code>: the
+two grains, P = 1, 2). A run without <code>twins:</code> is unchanged (<code>mol = grain_id + 1</code>, no extra columns).</p>
+<p>For a twin piece <code>seed_x/y/z</code> is its <strong>lattice origin</strong> c (atom = c + R·lattice),
+not a Voronoi seed: the origin is displaced by 2(m+u)·d111·n from the TRD seed.
+<code>boundaries.csv</code> gains: <code>coherent</code> (every contact of the pair is a coherent
+{111} twin), <code>coherent_area_A2</code>, <code>boundary_type</code> (type of the pair's largest grain-boundary contact:
+<code>coherent_twin</code> | <code>incoherent_S3</code> | <code>S9</code> | <code>S27a</code> | <code>S27b</code> | <code>own_image</code> | <code>random</code> |
+<code>identity_inherited</code> | <code>identity_new_misfit</code>) and <code>sigma_exact</code>
+(strict Σ: within 1e-6° of the EXACT CSL rotation — Σ9 uses arccos(7/9) = 38.9424° —
+<code>3</code> | <code>9</code> | <code>27a</code> | <code>27b</code> | empty; <code>csl_sigma</code> keeps the Brandon assignment).</p>
+<p><strong>Perfect contacts are no boundaries.</strong> Two pieces of one orientation whose lattices continue each other
+(contact type <code>identity_perfect</code>: e.g. a periodic box face cutting one crystal, or a cut that a twin family
+leaves inside a matrix band) are one crystal, and the contact between them is no interface. On the polytope
+path such a contact is not a face of the boundary view of the tessellation (<code>cells</code>; the polytope of a piece,
+<code>piece_cells</code>, keeps it for the surface and the margin of the piece), so it is not a row of <code>boundaries.csv</code>,
+and it enters none of the statistics built from the rows: <code>boundaries</code> (<code>n_boundaries</code>, total area,
+<code>S_V_per_A</code>), <code>gb_character</code>, <code>csl</code> and <code>mdf</code> (a 0° bin would otherwise appear). A pair that meets through
+a perfect contact and through a boundary keeps its row, with the area, the type and the coherent share of
+the boundary contacts only; a pair that meets only through perfect contacts has no row. (The sample-based
+engine of curved envelopes builds its adjacency the same way, from the pairs with a boundary contact; there a
+perfect contact exists only where a box vector is a vector of the piece lattice, a box-aligned orientation in
+a commensurate box, and a random orientation never has one.) <code>grains.csv</code>
+<code>n_neighbors</code> counts the pieces that share a boundary, not a perfect contact. <code>twins_contacts.csv</code> lists
+every contact, perfect ones included, with its type. The contacts <code>identity_inherited</code> and <code>identity_new_misfit</code> (same orientation, but a translation
+defect) are boundaries and stay.</p>
+<p><strong><code>twins_report.csv</code> / <code>twins_report.md</code></strong> — every diagnostic of the construction: targets
+vs achieved, capacity pre-check, Σ3ⁿ area composition, the independent gate
+re-measurements behind G27–G30, thin-tip share, self-join diagnostic, triple lines
+(J0–J3 and the CSL product-rule check); the CSV is long-format
+(<code>quantity, subkey, value</code>), the Markdown is the human-readable version. The self-join rows describe the
+faces where an untwinned TRD touches its own periodic image: <code>selfjoin_n_faces</code> counts the distinct (TRD,
+periodic image) self-image faces; <code>selfjoin_eps0_aw</code>, <code>selfjoin_eps0_normal_aw</code> and <code>selfjoin_eps0_inplane_aw</code>
+are the area-weighted means, over these faces (over the area samples on the sample-based path), of the
+misfit |ε0|, of its component along the face normal and of its in-plane magnitude. Where no lamella was
+created (G29) or there is no coherent contact, the Markdown says so instead of printing a number; the CSV
+keeps its <code>nan</code> / <code>-1</code>.
+In <code>twins.mode: commensurate</code> the same files are written with the commensurate report: <code>twins_report.md</code>
+lists the derived geometry (lattice parameter, units, box, axes, orientation convention, boundary Σ and CSL
+periods, grain-2 translation and scan result (an explicit <code>grain2_translation</code> is reported as <code>not scanned</code>, and
+its <code>translation_scan_overlap_pairs</code> and <code>translation_scan_n_atoms</code> are -1), film stack or families), the
+boundary network and the gate re-measurements G27–G32 (G31 <code>n/a</code>), and the number of pieces with a volume
+below one atom (<code>n_pieces_volume_below_one_atom</code>; such a piece holds less than one atom on average, so none or
+one); <code>twins_report.csv</code> adds <code>kind</code>, <code>box_L*_A</code>, <code>n_atoms_ideal</code>, <code>film_layers</code>,
+<code>families</code>, <code>translation_*</code>, <code>final_identity_misfit_max_A</code> and <code>selfjoin_level = n/a (commensurate)</code>. <code>grains.csv</code> /
+<code>boundaries.csv</code> carry the twin columns above (<code>lamella_layers</code> = <code>mirror_separation</code> = the lamella thickness s).
+<strong><code>twins_contacts.csv</code></strong> — one row per grain-boundary contact (exact polygon patch on the
+polytope path; plane/envelope sample group on the sample path): piece ids, area,
+normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations.</p>
 <p><strong><code>vertices.csv</code></strong> (flat and power/Laguerre geometry only) — Voronoi vertices
-(legacy <code>dump.dat</code> parity): vertex coordinates and the grains meeting there.</p>
+(legacy <code>dump.dat</code> parity): vertex coordinates and the grains meeting there. In a twin run
+the rows are the vertices of the polytope of every piece, so a piece lists the piece of
+its own crystal that it meets through a perfect contact among its adjacent grains.</p>
 <p><strong><code>gb_curvature.csv</code></strong> (<code>analysis.gb_curvature</code>) — one row per retained local
 curvature sample on a grain-boundary (curved geometry) or per exact face
 polygon with <code>H = K = 0</code> (flat geometry):</p>
@@ -490,7 +666,7 @@ polygon with <code>H = K = 0</code> (flat geometry):</p>
 </tr>
 <tr>
 <td><code>area_A2</code></td>
-<td>the sample's area weight (Å²)</td>
+<td>the sample's surface-area weight (Å²): the exact polygon area (flat), or the voxel-face area divided by ‖n̂‖₁ (curved), i.e. the true-surface area the sample represents — a staircase over-counts a surface of unit normal n̂ by ‖n̂‖₁</td>
 </tr>
 <tr>
 <td><code>H_invA</code></td>
@@ -502,24 +678,36 @@ polygon with <code>H = K = 0</code> (flat geometry):</p>
 </tr>
 </tbody>
 </table>
-<p><strong>Sign convention.</strong> Curvature is evaluated on the level set of the margin
-difference oriented <code>grain_i → grain_j</code>: <code>H &gt; 0</code> means <code>grain_i</code> is locally
-convex (e.g. a sphere of grain <code>i</code> in a matrix <code>j</code> has <code>H = +1/R</code>); negate <code>H</code>
-for <code>grain_j</code>'s perspective. <code>K</code> is orientation-independent. <strong>Per-grain
+<p><strong>Sign convention.</strong> Curvature is evaluated on the boundary level set (the
+frozen-pair distance difference, or the margin difference for the <code>margin</code>
+fallback below) oriented <code>grain_i → grain_j</code>: <code>H &gt; 0</code> means <code>grain_i</code> is
+locally convex (e.g. a sphere of grain <code>i</code> in a matrix <code>j</code> has <code>H = +1/R</code>);
+negate <code>H</code> for <code>grain_j</code>'s perspective. <code>K</code> is orientation-independent. <strong>Per-grain
 histogram recipe:</strong> select rows with <code>grain_i == g</code> or <code>grain_j == g</code>, and
 negate <code>H</code> where <code>g == grain_j</code> (<code>curvature_hist.plt</code>'s <code>grain</code> variable does
-exactly this). Flat geometries are exactly planar, so every row reports
-<code>H = K = 0</code>. Degenerate samples (near-zero level-set gradient) are dropped
+exactly this). The <code>summary.csv</code> <code>curvature</code> rows (<code>H_mean_invA</code>,
+<code>H_abs_mean_invA</code>, <code>K_mean_invA2</code>, <code>n_samples</code>, <code>dropped_fraction</code>,
+<code>estimator</code>, <code>g5_repaired_samples</code>) aggregate all samples with
+the same weights; there <code>H_mean_invA</code> orients every boundary outward from the
+smaller-volume grain of its pair (positive = the smaller grain is convex), so
+it does not depend on how the grains are numbered, while <code>boundaries.csv</code> and
+this file keep the <code>grain_i → grain_j</code> sign. <code>curvature,estimator</code> records
+which curvature path ran: <code>exact</code> (flat polygon zeros and empty-adjacency
+single crystals), <code>frozen_pair_c2</code> (voxel frozen-pair level set with an
+analysis-only C² cubic B-spline reconstruction of grid fields), or <code>margin</code>
+(voxel <code>margin_i − margin_j</code> fallback, e.g. for sampled twin tessellations).
+<code>curvature,g5_repaired_samples</code> counts the retained curvature samples whose
+centre voxel was reassigned by <code>perturbed_distance</code> G5 connectivity repair (<code>0</code>
+for every other backend). Flat geometries are exactly
+planar, so every row reports <code>H = K = 0</code>. Degenerate samples (near-zero level-set gradient) are dropped
 before writing and tracked by gate <strong>G16</strong>. Per-grain, <code>Σ K·dA</code> over a
-grain's own retained rows is INTENDED to sit well below the grain's full
-closed-surface Gauss-Bonnet budget (face-interior sampling excludes the
-edge/vertex angle-defects meant to carry most of that budget for a
-polyhedral grain) — but in practice is NOT reliably ≈0, or even reliably
-small: gate <strong>G21</strong>'s own calibration found near-flat baselines already
-cluster around one topological unit (4π), and ordinary curved runs
-routinely reach several multiples of it (see <code>docs/gates.md</code> G21 for the
-full numbers) — a standing reliability caveat on this file's H/K columns
-for that run, not proof the model is wrong.</p>
+grain's own retained rows is a face-interior integral, not a closed-surface
+Gauss-Bonnet total (edges/vertices are excluded): it is nonzero in general
+and can exceed one topological unit (4π) on strongly curved or rough
+boundaries. Gate <strong>G21</strong> warns above 4π; near-flat runs now sit at ≈ 0 (see
+<code>docs/gates.md</code> G21 for the numbers). Check <code>curvature,estimator</code> and, for
+<code>self_affine</code>, resolve the boundary with <code>analysis.voxel_grid</code> such that
+<code>h ≤ l_min/8</code>.</p>
 <p><strong><code>doping.csv</code></strong> (<code>doping.dopants</code> non-empty) — one row per (grain, dopant)
 pair:</p>
 <table>
@@ -644,12 +832,18 @@ count, a fifth column, <code>atom_fraction</code> (each grain's share of the exp
 structure's atoms), is added, and the header explains why it differs from
 <code>weight</code> — the atomistic discretisation floor gate <strong>G26</strong> measures. With no
 atom block, or an all-zero atom count, the file stays the original four
-columns, byte for byte.</p>
+columns, byte for byte. The MTEX one-liner in the header loads the file under
+the name it was written with: <code>odf_mtex.txt</code>, or <code>odf_mtex_&lt;name&gt;.txt</code> for the
+file of phase <code>&lt;name&gt;</code> in a multiphase run.</p>
 <p><strong><code>summary.csv</code></strong> — long format <code>section,key,value</code>: <code>meta</code> (title, version,
 timestamp, the two full 64-hex digests <code>config_sha256</code> and <code>provenance_sha256</code>,
 the payload schema id, and <code>source_date_epoch</code>), box, grains, seed, every
 QA-gate result, composition, SDOT iterations, timings, dependency <code>versions</code>,
-and the <code>environment</code> section. The first stop for "what happened".</p>
+and the <code>environment</code> section. The first stop for "what happened".
+The <code>grains</code> section has <code>number</code> (the grains of the tessellation: in a twin run the twin pieces) and,
+only in a twin run in which pieces joined by <code>identity_perfect</code> contacts form crystal domains of more than
+one piece, <code>n_crystal_domains</code> right after it: the number of crystal domains, the unit of the grain
+statistics of <code>statistics.csv</code> (<code>METHODS.md</code> says the same). Every other run has no such row.</p>
 <p>The <code>environment</code> section records what the run's floating-point bytes actually
 depended on, beyond the library versions: <code>blas_name</code>, <code>blas_version</code>,
 <code>blas_detection</code> and <code>blas_openblas_config</code> (NumPy's BLAS is where cross-machine
@@ -731,10 +925,21 @@ explicit. Each species also has <code>{sp}_n_final</code> and
 <code>{sp}_final_mass_fraction</code>; <code>n_species_final</code> counts the species present.
 The <code>lammps_masses</code> section records the actual exported masses, including
 <code>output.lammps.masses</code> overrides. In the <code>atoms</code> section, <code>mass_total_amu</code>,
-<code>number_density_material_per_A3</code>, <code>number_density_export_per_A3</code>,
-<code>density_material_g_cm3</code> and <code>density_export_g_cm3</code> use the FINAL atom
-counts and those same masses. The material/export densities differ only
-in their denominators (before/after vacuum padding). They are box-average
+<code>number_density_export_per_A3</code> and <code>density_export_g_cm3</code> use the FINAL
+atom counts and those same masses literally: every atom of the file, over
+the exported box including the vacuum padding.
+<code>number_density_material_per_A3</code> and <code>density_material_g_cm3</code> divide by
+the material volume (before padding) and use the free-wall weighted count
+N_eff = Σᵢ 2^(−kᵢ) and the weighted mass Σᵢ mᵢ·2^(−kᵢ) of the final atoms,
+where kᵢ ∈ {0, 1, 2, 3} is the number of free (non-periodic) box walls the
+atom sits ON (evaluated in the material box [0, L], before the export
+shift). A commensurate crystal on a free axis keeps both wall planes, and
+those atoms carry only 1/2 (face), 1/4 (edge) or 1/8 (corner) of a site's
+volume, so an ideal Cu(100) 10-cell slab reads the bulk density
+(8.9345 g/cm³), not 5 % more; this is the same weight gate G8 uses. In a
+fully periodic box, and in any run with no atom exactly on a free wall
+(every random-orientation polycrystal), all weights are 1 and the rows
+equal <code>len(atoms)/V</code> and <code>mass_total_amu/V</code> exactly. They are box-average
 densities of the generated, unrelaxed structure, not measurements of an
 equilibrated bulk phase; <code>crystal,density_g_cm3</code> remains the ideal-crystal
 basis density. Multiphase nominal atom fractions use expected atom counts
@@ -754,7 +959,9 @@ G26 and <code>docs/physics.md</code> §4 for the measured floor and its
 <code>(atoms/grain)^(-1/3)</code> surface-scaling.</p>
 <p>For angle-shaping runs, the <code>mdf</code> section states the <code>objective</code>
 (<code>area_weighted_disorientation_angle</code>) and <code>odf_constraint</code> (<code>measure_only</code>
-or <code>tv_cap</code>). It also records <code>odf_kernel_halfwidth_requested_deg</code>,
+or <code>tv_cap</code>), and the annealing schedule actually used: <code>t0</code>, <code>cooling</code> (as
+configured: <code>auto</code> or the legacy fixed ratio), <code>cooling_ratio</code> (the per-step
+ratio r of T_k = t0·r^k) and <code>t_final</code> (the last-step temperature). It also records <code>odf_kernel_halfwidth_requested_deg</code>,
 <code>odf_kernel_degree</code>, <code>odf_kernel_halfwidth_effective_deg</code> and
 <code>odf_null_samples</code>. These describe the configured diagnostic; G22 states
 whether its memory-limited kernel calculation actually ran. A nonrepresentable
@@ -765,12 +972,45 @@ angles — directly comparable to an experimental EBSD map.</p>
 <h2 id="the-publication-trio">The publication trio</h2>
 <p><strong><code>statistics.csv</code></strong> — long format <code>section,key,value</code>. Sections:</p>
 <ul>
-<li><code>grain_size</code>: <code>n_grains</code>, equivalent-diameter <code>d_eq_{mean,std,min,max}_A</code>,
+<li><code>grain_size</code>: <code>n_grains</code> (the number of RESOLVED grains, see <code>n_unresolved</code> below), equivalent-diameter <code>d_eq_{mean,std,min,max}_A</code>,
   log-normal <code>lognormal_{mu,sigma}_hat</code>, and <code>lognormal_ks_{statistic,p}</code>.</li>
-<li><code>sphericity</code>: Wadell sphericity <code>{estimator, mean, std, min, max}</code>.</li>
-<li><code>topology</code>: faces-per-grain stats.</li>
+<li><code>sphericity</code>: Wadell sphericity <code>{estimator, mean, std, min, max}</code> over the grains that are bodies. A
+  grain that touches its <strong>own periodic image</strong> (a <em>percolating</em> grain: in the universal cover an
+  infinite slab, column or network) has no sphericity: its Ψ is <code>NaN</code> on every geometry path, it is left
+  out of <code>mean/std/min/max</code> and counted in the <code>n_percolating</code> row (see <em>Percolating grains</em> below).
+  In a twin run the unit is the crystal domain, not the piece: <code>mean/std/min/max</code>, <code>n_unresolved</code> and
+  <code>n_percolating</code> count each domain once (per phase likewise), and <code>grain_size</code> and <code>topology</code> count the
+  same unit. A periodic commensurate crystal whose domains wrap (e.g. <code>cu_commensurate_single_crystal_twins</code>,
+  <code>cu_commensurate_bicrystal_s5_twins</code>) reports <code>nan</code> and <code>n_percolating</code> = number of domains.</li>
+<li><code>n_unresolved</code> (a row of <code>grain_size</code> and <code>sphericity</code>, and of their per-phase sections, written
+  <strong>only when non-zero</strong>): the number of grains the voxel estimator could not resolve and that were
+  therefore left out of that section (see <em>Unresolved grains</em> below). <code>n_grains</code> of <code>grain_size</code> is
+  the number of resolved grains, i.e. the number of grains the statistics are over (total grains =
+  <code>n_grains + n_unresolved</code>); without unresolved grains <code>n_grains</code> is the total.</li>
+<li><code>n_percolating</code> (a row of <code>sphericity</code> and of its per-phase sections, written <strong>only when non-zero</strong>):
+  the number of grains that touch their own periodic image and were therefore left out of that section.
+  It is not <code>n_unresolved</code> (a voxel-unresolved grain, V = 0 or A = 0) and a grain is never counted in both;
+  when every grain is excluded the section is still well-formed (<code>mean/std/min/max</code> are <code>nan</code>).</li>
+<li><code>topology</code>: faces-per-grain stats. <strong>F is the number of grain–grain <em>faces</em></strong> of a grain, not its number of
+  neighbours: on flat/power geometry it is exact from the cell faces — a neighbour met through two periodic
+  images (a periodic bicrystal: <code>z = Lz/2</code> and <code>z = 0 ≡ Lz</code>) contributes two faces, while faces with the
+  grain's own periodic image and box-wall (free-surface) faces are not grain faces. On curved / imported
+  voxel geometry the image-distinct patches of one neighbour cannot be separated robustly and the number of
+  distinct neighbour grains (<code>grains.csv</code> <code>n_neighbors</code>) stands in for F — an estimator that approximates F
+  from below. <code>grains.csv</code> keeps its <code>n_neighbors</code> column (distinct neighbours) unchanged.</li>
 <li><code>boundaries</code>: <code>n_boundaries</code>, total GB area, surface density <code>S_V_per_A</code>.</li>
-<li><code>triple_junctions</code>: total TJ length and line density <code>L_V_per_A2</code>.</li>
+<li><code>triple_junctions</code>: total TJ length and line density <code>L_V_per_A2</code>. Flat/power: the exact cell-face edges
+  where at least three distinct grains meet. An edge is identified by the clusters of its wrapped end points
+  (vertices closer than the vertex tolerance <code>EULER_TOL × max L</code> of G4 are one point, wherever a rounding grid
+  would split them) and its wrapped midpoint: copies of one edge seen from different cells and periodic frames
+  count once, while two different edges that join the same two wrapped nodes on opposite sides of a small
+  periodic box are both counted. Twin runs (<code>twins:</code>, polytope path, random TRDs and commensurate builds
+  alike): the physical length of the junction lines that the twin builder reports, not the edges of the pieces
+  (which would add ghost lines wherever a periodic box face cuts one crystal into pieces, and drop the part of
+  a line that two neighbouring TRDs cut at different points). A line counts where at least three distinct
+  pieces meet (three crystal domains where perfect contacts join pieces); a view whose two neighbours are two
+  images of one piece, or the piece itself, is a kink of a two-grain boundary, not a junction, and a line where
+  four or more pieces meet is one line, counted once.</li>
 <li><code>gb_character</code>: tilt/twist/mixed/undefined area fractions.</li>
 <li><code>csl</code> (if <code>analysis.csl</code>): <code>area_fraction_sigma3</code>, <code>area_fraction_non_csl</code>.</li>
 <li><code>mdf</code>: <code>mean_misorientation_deg</code>, <code>lagb_area_fraction</code>.</li>
@@ -781,6 +1021,9 @@ angles — directly comparable to an experimental EBSD map.</p>
 <p><strong><code>microstructure.json</code></strong> — schema <code>grainsmith/microstructure/v1</code>: a strict-JSON
 record of the whole run (config echo, provenance digests, execution environment,
 gate results, per-grain and per-boundary records, statistics). NaN → <code>null</code>.
+In twin and amorphous runs the per-grain and per-boundary records also carry the
+extra columns that <code>grains.csv</code> / <code>boundaries.csv</code> append (the <code>twins:</code> columns, the
+amorphous <code>glass_*</code> window columns), with the same names, order and values.
 This is the Zenodo/dataset-repository artifact.</p>
 <p>It carries <strong>no wall-clock stage timings</strong>, but it <em>does</em> carry the run's UTC
 timestamp (<code>provenance.timestamp_utc</code>) and the <code>environment</code> section, so two
@@ -790,7 +1033,7 @@ unchanged. Its <code>provenance</code> block holds the full 64-hex <code>config_
 <code>provenance_sha256</code> — the truncated 12-hex forms in the file headers are display
 forms of the same two digests.</p>
 <p><strong><code>METHODS.md</code></strong> — an auto-generated methods paragraph for THIS run: the exact
-algorithm chain with parameter values and numbered literature citations — a
+algorithm chain with parameter values and author-year literature citations — a
 copy-paste starting point for the paper's Methods section.</p>
 <h2 id="estimator-bias-notes-honest-stated-per-section">Estimator-bias notes (honest, stated per section)</h2>
 <p>The <code>estimator</code> key in each <code>statistics.csv</code> section records <em>how</em> a quantity was
@@ -803,6 +1046,33 @@ reports rather than silently corrects</strong>:</p>
   factor <strong>√3</strong> (axis-aligned voxel faces approximating a tilted plane) and triple
   lines by the voxel-edge staircase. The bias shrinks with finer
   <code>analysis.voxel_grid</code>. The <code>estimator</code> field says which applies.</li>
+<li><strong>Percolating grains (touching their own periodic image).</strong> The Wadell sphericity
+  Ψ = π^(1/3)(6V)^(2/3)/A is a property of a body. A grain with a winding vector w ≠ 0 in π1(T³) = Z³
+  meets its own image: in the universal cover it is an infinite slab / column / network, so Ψ is
+  undefined (a voxel face count ignores the self-contact and can exceed 1 — 1.52 for a periodic
+  bicrystal, which the isoperimetric inequality forbids; a polyhedral face sum would include the
+  artificial self-image cut faces and depend on the box size). Such a grain gets Ψ = NaN on every path and is counted in
+  <code>n_percolating</code>. Flat/power: the cell has a positive-area face whose neighbour is the grain itself.
+  Voxel: an exact winding-number search on the 6-neighbour graph over the periodic axes (a voxel reached
+  with two different winding vectors); it only sees self-contacts wider than a voxel face. Single
+  crystal: at least one periodic axis (an all-free box, a nanocube, keeps its exact value
+  (π/6)^(1/3) for a cube). Small periodic boxes are mostly percolating (measured in a 60 Å box: all
+  grains at N = 2, the large majority at N = 4, a minority at N = 8 and almost none from N ≈ 12 on; the
+  exact fractions depend on the seeding); when every grain percolates the sphericity scalars are <code>nan</code>
+  and <code>n_percolating = N</code>. A finer <code>analysis.voxel_grid</code> resolves thinner self-contacts. In a twin run
+  the body is the crystal domain (pieces joined by <code>identity_perfect</code> contacts are one crystal), so a domain
+  that wraps is counted once, however many pieces it has; see <code>docs/physics.md</code> §7.</li>
+<li><strong>Unresolved grains (voxel volumes of thin pieces).</strong> On curved/voxel geometry the volume of a grain
+  is its voxel count (<code>analysis.voxel_grid</code>, automatic voxel edge 18 Å at a 360 Å box). A piece thinner
+  than a voxel — typically a thin twin lamella of a few {111} layers (≈ 6 Å) or a tiny twin piece in a
+  sampled-engine <code>twins</code> run — can contain no voxel centre: its <code>volume_A3</code> in <code>grains.csv</code> is then <code>0</code>
+  (the number is the measurement and is left as it is; the piece still owns its atoms, <code>n_atoms</code>), and
+  its voxel surface area is <code>0</code> too. For such a grain d_eq and Ψ = π^(1/3)(6V)^(2/3)/A are undefined
+  (d = 0 would bias the mean/min and void the log-normal fit; Ψ is 0/0). Grains with an estimated
+  volume ≤ 0 are therefore excluded from <code>grain_size</code>, and grains with an estimated volume or surface
+  area ≤ 0 from <code>sphericity</code> (per phase likewise); each section reports the count as <code>n_unresolved</code>.
+  S_V and L_V divide by the total volume, to which such a grain contributes nothing, and are not
+  affected. Finer <code>analysis.voxel_grid</code> resolves thinner pieces.</li>
 <li><strong>Log-normal KS p-value is optimistic.</strong> <code>lognormal_ks_p</code> is computed with the
   <em>fitted</em> μ̂, σ̂, so it is anti-conservative (the Lilliefors caveat; Lilliefors
   1967). Treat it as a descriptive goodness indicator, not a hypothesis test at
@@ -847,15 +1117,21 @@ reports rather than silently corrects</strong>:</p>
   all <code>auto</code> values computed) actually used by the run. Re-running it reproduces
   the result. Everything below its two <code>#</code> header lines is exactly the byte
   sequence hashed into <code>config_sha256</code>, which is what lets <code>grainsmith verify</code>
-  re-derive that digest from the shipped file.</li>
+  re-derive that digest from the shipped file. An input file is identified in it by
+  its CONTENT, not only its path: <code>crystal.cif.sha256</code> (and <code>phases[].crystal.cif.sha256</code>
+  of a multiphase run) and <code>boundaries.voxel_import.sha256</code> hold the SHA-256 of the
+  CIF / label-field bytes, so two different files under one name give different
+  <code>config_sha256</code> / <code>provenance_sha256</code>. The input files themselves are not listed in
+  <code>MANIFEST.txt</code>, and <code>grainsmith verify</code> never needs them.</li>
 <li><strong><code>run.log</code></strong> — the INFO/DEBUG log (verbosity from <code>meta.verbose</code>); ASCII-safe
   for Windows cp1254 consoles. It is the one output whose content is wall-clock
-  by design, so <code>MANIFEST.txt</code> lists it <em>without</em> a digest.</li>
+  by design, so <code>MANIFEST.txt</code> lists it <em>without</em> a digest (the only entry that may be: <code>grainsmith verify</code>
+  reports a digest-less line for any other file as a mismatch).</li>
 <li><strong><code>MANIFEST.txt</code></strong> — SHA-256 and byte size of every output file this run wrote,
   for integrity/FAIR. Its comment header repeats the run's provenance line and
   then the two full-length (64-hex) digests and the payload schema id:</li>
 </ul>
-<p><code># grainsmith 1.1.0 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
+<p><code># grainsmith 1.1.1 | 2026-09-01T12:00:00Z | seed=555666 | config sha256=fd1c4ecb04ac | provenance sha256=9a3f0c1d2e4b
   # config_sha256 = &lt;64 hex&gt;
   # provenance_sha256 = &lt;64 hex&gt;
   # provenance_payload_schema = grainsmith-provenance/v1
@@ -872,7 +1148,7 @@ the digest. Both are recorded full-length in <code>MANIFEST.txt</code>, <code>su
 provenance headers show the first 12 hex of each.</p>
 <h3 id="verifying-a-directory">Verifying a directory</h3>
 <pre><code class="language-bash">grainsmith verify ./out          # 0 = OK, 1 = mismatch, 2 = cannot verify
-grainsmith verify ./out --strict --expect-version 1.1.0
+grainsmith verify ./out --strict --expect-version 1.1.1
 </code></pre>
 <p>See the <a href="manual.html">user manual</a> for the full check list.</p>
 <h3 id="reproducibility-scope">Reproducibility scope</h3>

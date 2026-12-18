@@ -121,6 +121,24 @@ A Gaussian-smoothed displacement field with max gradient < 0.5 guarantees
 injectivity of x ↦ x + u(x) (by the Banach fixed-point argument on R³).
 """
 
+WARP_DEFAULT_CORRELATION_LENGTH_A: float = 80.0
+"""Default Gaussian correlation length ℓ (Å) resolved at G1 when
+``boundaries.geometry == 'curved'`` uses ``method: warp`` and
+``correlation_length`` is unset (including a bare ``geometry: curved`` block).
+
+With the 4.0 Å RMS default amplitude, the field is rescaled so that
+``max‖u‖ = min(A_clip = min_seed_distance/4, natural max ≈ 22–25 Å)`` and
+``max‖∇u‖ ≈ (1.1–1.8) · max‖u‖ / ℓ``.  Measured with 10 seeds per point across
+60–480 Å cubic periodic boxes (N = 6–64) and [160, 160, 60] / [360, 360, 80]
+film boxes with one free axis (N = 6–27), the fraction of points failing G6
+(``max‖∇u‖ < WARP_GRAD_MAX = 0.5``) was 89 % at ℓ = 15 Å, 41 % at ℓ = 40 Å,
+6.8 % at ℓ = 50 Å, and 0 % at ℓ = 60 and 80 Å; at ℓ = 80 Å the worst
+``max‖∇u‖`` over all those boxes and over 925, 1000, and 1500 Å boxes
+(N = 12–256) was 0.410.  Applied to ``method: warp`` only at resolution time so
+non-warp curved configs keep the schema field default of 15.0 Å and identical
+resolved hashes.
+"""
+
 # ---------------------------------------------------------------------------
 # GB character classification
 # ---------------------------------------------------------------------------
@@ -146,6 +164,20 @@ CSL_BRANDON_FACTOR: float = 15.0
 The angular tolerance for a grain boundary to be classified as Σn CSL
 is Δθ ≤ CSL_BRANDON_FACTOR × Σ^(−1/2) degrees.
 Reference: D. G. Brandon, Acta Metall. 14 (1966) 1479.
+"""
+
+AXIS_CANON_TOL: float = 1e-9
+"""Tolerance for the CANONICAL disorientation axis (orientation/misorientation.py).
+
+Two uses, both on unit-quaternion / unit-axis components: (i) candidates
+whose |w| lies within this of the maximum are treated as exact ties of the
+minimum angle (true ties differ by ~1e-16, rounding noise; the next
+inequivalent candidate is tens of degrees away, except for boundaries with
+θ ≲ 1e-5°, where the axis itself is ill-conditioned); (ii) the
+lexicographic maximum over the tied axes compares components to within it.
+1e-9 is the same tolerance already used for exact-tie handling in
+OWNS_TIE_TOL and EULER_TOL: ~7 orders above double-precision noise of the
+quantities compared, ~9 orders below any physical difference.
 """
 
 # ---------------------------------------------------------------------------
@@ -179,6 +211,53 @@ angle of the point group.
 rounded UP to this quantum (cubic: about 62.8° → 63.0°). This is not a
 proof of fundamental-zone coverage for every group. Run pairs that exceed the last
 edge (residual tail mass ≲ 1e-5) are clipped into the last bin.
+"""
+
+MDF_T_END_DEFAULT: float = 1.0e-4
+"""Default FINAL temperature (χ² energy units) of the assignment-annealing
+schedule ``orientation.mdf_target.t_end`` when ``cooling: auto``.
+
+WHY A SCHEDULE TIED TO THE STEP BUDGET.  With the legacy fixed ratio
+(t0 = 0.05, cooling = 0.995) the temperature is T_k = t0·0.995^k ≈ 1.5e-8
+after ~3000 of the 20000 default steps, so ~85 % of the budget is spent at
+effectively zero temperature (pure greedy descent) and ``annealing_steps``
+does not act as a budget: ×10 steps reproduced the identical result.  With
+``cooling: auto`` the geometric schedule is T_k = t0·(t_end/t0)^(k/(n−1)),
+i.e. T_0 = t0 and T_(n−1) = t_end exactly, for any ``annealing_steps`` = n.
+
+HOW t_end WAS CHOSEN (measured, not guessed).  Instrument: the annealer
+run on the paper's Fig. 4 twin-ODF configuration
+(paper/paper_yaml/fig_4/cu_twin_odf_mdf_val.yaml: 14 grains, 60^3 Å
+periodic box, sigma3_angle_enriched target, odf_drift_max = 0.03), seeds
+400412-400416, budgets n = 20000 and 200000, with every proposed
+(non-vetoed) swap's ΔE = χ²_new − χ²_old recorded.  (i) Scale of ΔE: the
+uphill proposals' median is ≈ 0.04-0.07 and their 5th percentile
+≈ 2e-4-1e-2 over the last half of the runs (≈ 99 % of proposals are uphill),
+so t0 = 0.05 (a median uphill move accepted with p ≈ e^-1) is a sound start
+and is kept.  (ii) Criterion for t_end: the per-proposal uphill acceptance
+probability  mean_k∈final 10 % of steps  of  exp(−ΔE_k / T_k)  , averaged
+over the uphill proposals, must be ≤ 0.5 % — i.e. the walk has ceased to
+climb, and the returned best-so-far state is a quench of the walk — at BOTH
+budgets, averaged over the five seeds.  Among the grid
+{3e-2, 1e-2, 3e-3, 1e-3, 3e-4, 1e-4, 1e-5} the largest t_end meeting it is
+1e-4 (0.31 % at n = 20000, 0.48 % at n = 200000; 3e-4 gives 0.64 % at
+n = 20000 and 1e-3 gives 1.1-1.7 %, both rejected).  Larger t_end keeps
+exploring longer; smaller adds nothing.  t_end/t0 = 2e-3.  The 0.5 % level is
+a stated convention, not a derived optimum; the seeds used to calibrate it
+are the ones listed above, so it was also checked out of sample (seeds
+500001-500005, same config): n = 200000 gives a final χ² ≤ the n = 20000 one
+for 5/5 seeds (means 0.7320 vs 0.7368), while the legacy ratio gives
+0.7522 at both budgets.
+
+SENSITIVITY.  The final χ² is insensitive to t_end anywhere in
+[1e-5, 3e-2] within seed-to-seed scatter (5-seed mean 0.691-0.692 at
+n = 200000), so this constant is a conservative quench temperature, not a
+tuned optimum.  CAVEAT: ΔE scales with the share of boundary area a single
+swap touches, which falls roughly as 1/(number of grains); for much larger
+grain counts the same criterion would give a proportionally smaller t_end,
+so ``mdf_target.t_end`` (and t0) are user-overridable.  The derivation
+script and raw sweep are delivered with the commit that introduced this
+constant (CHANGES.md, ``derive_mdf_t_end.py``).
 """
 
 # ---------------------------------------------------------------------------
@@ -385,6 +464,10 @@ METHODS_BIBLIOGRAPHY: dict[str, BibEntry] = {
         "R. Goldman, Curvature formulas for implicit curves and surfaces, "
         "Comput. Aided Geom. Des. 22 (2005) 632.",
         "Goldman 2005"),
+    "unser1999": BibEntry(
+        "M. Unser, Splines: a perfect fit for signal and image processing, "
+        "IEEE Signal Process. Mag. 16 (1999) 22.",
+        "Unser 1999"),
     "miodownik_bmd": BibEntry(
         "M. Miodownik, A. W. Godfrey, E. A. Holm, D. A. Hughes, On "
         "boundary misorientation distribution functions and how to "
@@ -588,18 +671,35 @@ CSL_TABLE: dict[str, tuple[float, list[int]]] = {
     "19b": (46.83,  [1, 1, 1]),
     "21a": (21.79,  [1, 1, 1]),
     "21b": (44.42,  [2, 1, 1]),
-    "23":  (40.45,  [3, 1, 1]),
+    "23":  (40.46,  [3, 1, 1]),
     "25a": (16.26,  [1, 0, 0]),
     "25b": (51.68,  [3, 3, 1]),
     "27a": (31.59,  [1, 1, 0]),
     "27b": (35.43,  [2, 1, 0]),
     "29a": (43.60,  [1, 0, 0]),
+    "29b": (46.40,  [2, 2, 1]),
 }
 """Cubic CSL table: Sigma label → (disorientation_angle_deg, rotation_axis [h,k,l]).
 
-Used by analysis/boundaries.py to assign CSL Σ values under the Brandon
-criterion (Δθ ≤ CSL_BRANDON_FACTOR × Σ^−½).  String keys handle the a/b
-variants that share the same Σ integer (e.g. Σ13a and Σ13b).
+Used by analysis/boundaries.py (boundaries.csv ``csl_sigma``) and by the twin
+classifier (tessellation/twins/crystallography.py) to assign CSL Σ values under
+the Brandon criterion (Δθ ≤ CSL_BRANDON_FACTOR × Σ^−½).  String keys handle the
+a/b variants that share the same Σ integer (e.g. Σ13a and Σ13b).
+
+Every angle is the EXACT CSL angle rounded to 0.01° (Σ23: 2·atan2(√11, 9) =
+40.459083°; Σ29b: 2·atan2(3, 7) = 46.397181°; ``crystallography.exact_csl_angle``
+returns the unrounded value), and the exact rotation is a point of the cubic
+fundamental zone for every entry.  The 21 classes are listed in the order in
+which the classifier's integer codes index them (``crystallography.KEYS``): new
+classes are APPENDED (Σ29b), never inserted.
+
+Brandon rule (one rule for both consumers): among the classes with Δθ ≤
+CSL_BRANDON_FACTOR × Σ^−½ the SMALLEST Σ wins, and among equal Σ (a/b variants)
+the smallest deviation Δθ from the exact rotation
+(``crystallography.select_brandon_class``).  Eight pairs of the 21 Brandon balls
+overlap (all coaxial: Σ5/Σ17a, Σ5/Σ29a, Σ7/Σ19b, Σ9/Σ27a, Σ13a/Σ17a, Σ13a/Σ25a,
+Σ13b/Σ21a, Σ19a/Σ27a); no exact CSL rotation lies inside another class's ball
+and no two classes of equal Σ overlap.
 """
 
 # ---------------------------------------------------------------------------
@@ -607,71 +707,77 @@ variants that share the same Σ integer (e.g. Σ13a and Σ13b).
 # ---------------------------------------------------------------------------
 
 CURV_GRAD_MIN: float = 0.1
-"""|∇φ| below this marks a degenerate curvature sample (φ = margin_i −
-margin_j has |∇φ| ≈ 2 on a clean boundary); dropped and counted for G16."""
+"""|∇φ| below this marks a degenerate curvature sample; dropped and counted
+for G16.  φ is the curvature level set: the frozen-pair difference D_j − D_i
+of the two seeds' distance functions, or the margin_i − margin_j fallback;
+both are in Å, with |∇φ| ≈ 2 on a clean boundary."""
 
 CURV_G16_DROP_TOL: float = 0.05
 """G16 (warn-only): dropped-sample fraction above this triggers WARN."""
 
 CURV_G21_GAUSS_BONNET_TOL: float = 4.0 * math.pi
-"""G21 (warn-only): per-grain |∮ K dA| above this triggers WARN.
+"""G21 (warn-only): per-grain |Σ K dA| above this triggers WARN.
 
 The Gauss-Bonnet theorem fixes ∮_S K dA = 2π·χ(S) = 4π·(1 − g) EXACTLY
 for any closed orientable surface S of genus g (sphere: g=0 ⇒ 4π); a
 topological grain in a periodic polycrystal is such a closed 2-manifold.
 The level-set curvature estimator (analysis/curvature.py) samples K only
 at FACE-INTERIOR points, deliberately excluding the edges/vertices where
-the polyhedral surface is not twice-differentiable (§6.7); a Voronoi-
-like grain's angle-defect Dirac mass at those excluded edges/vertices (a
-cube's 8 corners alone already sum to 4π) is meant to be the dominant
-share of the total budget, leaving a small face-interior-only remainder.
+the boundary network is not twice-differentiable (§6.7); a polyhedral
+grain's angle-defect Dirac mass sits at those excluded edges/vertices (a
+cube's 8 corners alone already sum to 4π).  What is integrated is
+therefore not a closed-surface total: for a surface patch
+∫_face K dA = 2π·χ(face) − ∮ k_g ds − Σ turning angles, a property of the
+boundary network's geometry that is nonzero in general, and on rough
+(self_affine) boundaries it can exceed 4π at converged resolution.
 
-CALIBRATION (this gate's own validation sweep — READ BEFORE trusting the
-"should be small" framing above): that expectation does NOT hold at the
-noise/leakage floor of the current estimator. Six near-FLAT
-perturbed_distance baselines (amplitude 0.01, effectively planar) landed
-their worst-grain ratio at 0.977-1.041× this tolerance — i.e. clustered
-AT, not below, one full topological unit, not in "low single digits"
-and not near 0. Ordinary curved configurations push well past that:
-worst-grain ratios of 5-14× have been measured directly from a 131-run
-benchmark campaign already on disk. A dedicated 2-grain periodic
-bicrystal with ONE smooth boundary and NO triple junctions (ruling out
-triple-junction sampling as the sole mechanism) measured 8-13× across
-voxel_grid = 32/64/128 — i.e. this is not a many-grain-topology
-artefact. Refining analysis.voxel_grid does not drive the residual
-toward 0: a 32→128 sweep on one fixed geometry gave ratios
-[1.53, 4.93, 2.57, 2.53, 2.11] (non-monotonic, no visible trend toward
-0, but also not literally "flat" — a factor-of-3 swing is present
-within the sweep). An attempt to separate an area effect from a
-resolution effect by holding TRUE physical voxel spacing fixed while
-growing the box (dx=0.625 A/voxel, 3 seeds/box size) did NOT show a
-clean, reproducible area trend either: mean ratios of 9.4/7.5/10.5 for
-L=30/40/60 A, with PER-SEED spread (roughly 5x-17x) large enough to
-swamp any systematic area dependence at this sample size — so "grows
-with area" should be read as unconfirmed, not established, pending a
-larger-N sweep. What IS reproducible: in a representative near-flat
-case, under 1% of the retained face-interior samples account for about
-half of the worst grain's total |Σ K dA| (heavy-tailed, not spread
-uniformly across samples) — consistent with a leakage mechanism
-concentrated near specific (likely edge-adjacent) voxels rather than
-generic, uniformly-distributed round-off. The precise mechanism is not
-yet isolated; the calibration above establishes only that it does not
-vanish, does not converge with resolution in the range tested, and is
-present even in the simplest possible curved geometry.
+CALIBRATION (re-measured 2026-12-17 with the frozen-pair C² estimator,
+before → after; ratios are the worst-grain |Σ K·dA| / 4π).  Common setup:
+box 40 Å unless stated, perturbed_distance, self_affine, hurst 0.9,
+l_min 5 Å, l_max 13 Å, fully periodic, seeds 1..6; each case was run on
+the old margin-difference estimator and on the new one.
+  near-flat (amplitude 0.01, 4 grains, 6 seeds, auto grid):
+      0.20-2.01 → ≤ 0.001 (≈ 0)
+  ordinary curved (amplitude 1.0, 4 grains, 6 seeds, auto grid):
+      0.55-1.38 → 0.76-1.61
+  2 grains, amplitude 1.0, 3 seeds, voxel_grid 32 / 64 / 128:
+      1.50-2.44 / 2.58-4.22 / 1.05-8.45 → 0.88-2.13 / 0.02-0.57 / 0.26-0.72
+  one geometry (4 grains, amplitude 1.0), voxel_grid 32/48/64/96/128:
+      [1.18, 0.99, 0.77, 1.17, 0.37] → [1.61, 0.57, 0.21, 0.44, 0.44]
+  fixed spacing h = 0.625 Å = l_min/8, L = 30/40/60 Å, amplitude 0.9,
+  3 seeds each: 0.43-8.13 → 0.11-1.29
+Two random seeds in a periodic box do NOT give one smooth closed
+boundary: the cell still has edges where faces toward different images of
+the other seed meet, so the 2-grain case is not a zero-target case.  Zero
+targets that hold: planar faces, and two parallel smooth boundaries in a
+periodic slab bicrystal (a closed surface without edges), ∮K dA <
+0.01·4π (warp, voxel_grid 64) and < 0.05·4π (perturbed self_affine,
+voxel_grid 96).
 
-Net effect: this bound is a coarse, order-of-magnitude CEILING, not a
-tight zero-residual check, and it sits close enough to the estimator's
-own baseline floor (~1x4pi on NEAR-FLAT configurations) that a WARN on
-an ordinary curved run is a ROUTINE, EXPECTED consequence of the current
-estimator's behavior — not evidence that something newly broke. Treat a
-WARN as a standing, coarse reliability caveat on that run's
-gb_curvature.csv H/K columns, worth a second look only if it is
-unusually large or changes sharply between otherwise-similar
-configurations (see gate_g21_gauss_bonnet in qa.py for the message this
-produces). This diagnoses the SAMPLING/ESTIMATOR, not the generated
-geometry: G7 (interatomic distances) and G3/G4 (volume/topology)
-already certify the atomistic structure independently of this estimate,
-which is why G21 is warn-only and never blocks a run."""
+WHAT THE NUMBERS MEAN.  Near-flat runs now sit at ≈ 0, and smooth closed
+surfaces integrate to ≈ 0: the old 0.2-2x floor and its heavy-tailed
+samples were the C⁰ ridge artefact of margin_i − margin_j (stencils that
+straddle a ridge of the minimum over competing seeds and periodic images),
+which the frozen-pair level set removes.  On curved boundaries the
+face-interior total is not a residual that should vanish; it converges
+with the analysis grid once the boundary is resolved (the 96 and 128
+results of the one-geometry sweep agree to 0.002·4π).  For self_affine
+this needs a voxel spacing h ≤ l_min/8; the auto grid (h ≈ l_min/4)
+under-resolves the shortest roughness band, which is why the ordinary
+curved case did not drop.  A WARN therefore means that the worst grain's
+face-interior Gaussian-curvature integral exceeds one topological unit:
+on a resolved grid that reflects strongly curved or rough boundaries, on
+an under-resolved grid it also carries discretisation error, and with
+``curvature,estimator = margin`` (sampled twin tessellations) the old
+ridge artefact is still present.  Check ``curvature,estimator`` in
+summary.csv and, for self_affine, set ``analysis.voxel_grid`` so that
+h ≤ l_min/8.
+
+G21 is warn-only and never touches the atoms: it diagnoses the curvature
+estimate and the boundary geometry, not the atomistic structure, which
+G7 (interatomic distances) and G3/G4 (volume/topology) certify
+independently; see gate_g21_gauss_bonnet in qa.py for the message this
+produces."""
 
 # ---------------------------------------------------------------------------
 # perturbed_distance (level-set self-affine GB) tessellation
@@ -897,3 +1003,179 @@ the correct behaviour observed above -- passing the bulk of ordinary
 configurations while still flagging the genuinely extreme combination of a
 broad size distribution and a large amplitude -- rather than being loosened
 to paper over that one real WARN."""
+
+# ---------------------------------------------------------------------------
+# Rule 30 -- P1 cells and the amorphous-phase guard (config/resolve.py)
+# ---------------------------------------------------------------------------
+
+AMORPHOUS_P1_ATOMS_MIN: int = 64
+"""Largest atom count of a DETECTED-P1 cell that Rule 30 accepts without an
+explicit ``crystal.phase_kind``.  A P1 cell with MORE atoms than this must say
+``phase_kind: crystalline`` (a real, low-symmetry P1 crystal) or
+``phase_kind: amorphous`` (a periodic glass cell, see the amorphous constants below); otherwise the run
+is refused.
+
+Why a guard is needed at all.  grainsmith places grains as rotated copies of a
+periodic crystal cell and takes ``d_nn`` (the shortest pair in the cell) as the
+length scale of the overlap cutoff, the orientation/misorientation analysis
+and the CSL test.  A periodic melt-quenched (glass) cell has no crystal
+symmetry, so spglib returns P1 for it -- but the same is true of a genuine
+triclinic P1 crystal.  Before Rule 30 the two were indistinguishable and the
+glass was accepted silently ("G2 OK: SG 1 P1", 12/12 gates, 0 warnings;
+benchmarks/A3, grainsmith 1.1.0/1.1.1), although orientation, disorientation
+and CSL carry no meaning without crystal symmetry and ``0.85*d_nn`` is set by
+the single closest pair of the cell (A3: d_nn = 2.3278 A = 94.2 % of the
+g(r) first-peak position, i.e. an extreme-value statistic, not a bond length).
+
+Why 64.  Rule 30 is a TRIPWIRE, not a classifier: spglib's detected group
+cannot tell a glass from a P1 crystal, so the threshold only has to (i) sit
+above the cell sizes of the ordinary shipped crystals and (ii) sit well below
+any cell that is large enough to be an amorphous model.  Evidence in this
+repository (spglib 2.7.0, ``symprec = 1e-4``, run by the Rule-30 benchmark
+``benchmarks/T1_amorphous/rule30_cif_scan.csv``):
+
+* every CIF shipped under ``examples/assets`` is detected NON-P1, with
+  4 (TiNi, P2_1/m), 12 (TiO2 anatase, I4_1/amd), 16 (TiNi3, P6_3/mmc) and 96
+  (Ti2Ni, Fd-3m) atoms per conventional cell -- two of them (TiNi3, TiO2) are
+  exported under a P1 header and are deliberately NOT affected, because the
+  rule reads the spglib-DETECTED group, not the CIF header;
+* the only amorphous cell on record, the A3 Cu glass, has 640 atoms (10x the
+  threshold).
+
+64 = 2^6 is a round number between the two: above the 4-, 12- and 16-atom
+shipped cells (and above every ordinary few-atom crystal), below the glass by
+a factor 10.  The 96-atom Ti2Ni cell is Fd-3m, so it never reaches the rule
+whatever the threshold.  Because a P1 crystal that trips the rule only has to
+add ONE line (``phase_kind: crystalline``), the cost of a false positive is a
+single explicit statement, whereas a false negative reproduces the silent
+acceptance of an amorphous cell.  Cell sizes of
+real low-symmetry crystals from the literature were NOT looked up (no such
+source is in paper/ref), so no literature support is claimed for the value --
+it is a design threshold; change it here if a P1 crystal workflow needs more.
+"""
+
+# ---------------------------------------------------------------------------
+# Amorphous phases (crystal.phase_kind: amorphous; Rule 30a-30g, gates G33-G35)
+# ---------------------------------------------------------------------------
+#
+# Physics.  A glass has no point group, so orientation, disorientation and CSL
+# are undefined; its natural length scale is the first peak r1 of g(r), not the
+# shortest pair of the (finite) cell, which is an extreme-value statistic
+# (benchmarks/A3: r_min = 2.3278 A is 94.2 % of r1 = 2.47 A); and a grain that
+# is cut from a periodic glass cell and is larger than the cell contains exact
+# lattice replicas (artificial Bragg order, benchmarks/A3 section 5b).  The
+# constants below fix the three numerical choices that follow from this.
+
+AMORPHOUS_GR_BIN_A: float = 0.02
+"""Bin width (A) of the g(r) histogram from which ``r1`` (the first-peak
+position, hence ``d_ref``) is read.  0.02 A is the value of the A3 reference
+analysis (benchmarks/A3, ``a3_make_glass.py``/METHODS section 2), reproduced as a
+test (tests/test_amorphous_mode.py::test_a3_r1_reproduced): it is ~1 % of r1
+and resolves the first peak (FWHM of order 0.2-0.3 A in a quenched metallic
+glass) with ~10 bins, while finer bins are shot-noise dominated for the 10^3
+atoms of a typical cell.  ``r1`` is the CENTRE of the highest bin, so its
+resolution is one bin width; a user who needs a different value gives
+``crystal.amorphous.d_ref``."""
+
+AMORPHOUS_GR_RMAX_FRACTION: float = 0.5
+"""g(r) is evaluated out to this fraction of the smallest perpendicular width of
+the glass cell (A3: L/2 of a cube).  Half the width is the largest distance for
+which the minimum-image convention is unambiguous, so every pair is counted once
+and no pair is counted through two different images."""
+
+AMORPHOUS_GR_ATOMS_MIN: int = 200
+"""Fewest atoms of a glass cell for which ``r1`` is read from g(r).  The task
+brief (T1, section 0) takes cells of >= 200 atoms as the smallest meaningful
+glass models; below that the first-peak position of a 0.02 A histogram is not
+statistically defined and ``crystal.amorphous.d_ref`` must be given (a hard
+ConfigError otherwise)."""
+
+AMORPHOUS_PERIODICITY_MAX_FRACTION: float = 1.0
+"""Gate G34 (HARD).  A grain contains two exact lattice replicas of the glass
+cell iff it contains two points whose separation is a nonzero lattice vector t
+of the glass cell.  For a grain of diameter D (largest distance between two of
+its points) that cannot happen as long as D < |t| for every nonzero t, i.e.
+D < l_min, the shortest nonzero lattice vector.  The gate therefore requires
+``D <= AMORPHOUS_PERIODICITY_MAX_FRACTION * l_min`` (strict '<' is used for 1.0)
+with the fraction 1.0 = the exact threshold of this sufficient condition, no
+extra safety factor: below it NO two atoms of a grain are exact replicas of each
+other.  It is conservative (a long thin grain of diameter > l_min may still miss
+every lattice vector) and for an orthogonal cell it coincides with the T1 brief's
+'covering radius < smallest perpendicular width / 2' (D <= 2 R_cover < W_min =
+l_min); for a skewed cell W_min < l_min and this gate is the exact one."""
+
+AMORPHOUS_GR_DIAG_BIN_A: float = 0.1
+"""Bin width (A) of the DIAGNOSTIC g(r) comparison (gate G35).  Coarser than
+``AMORPHOUS_GR_BIN_A``: the output g(r) is built from a few hundred interior
+atoms per grain, for which 0.02 A bins are noise-dominated; 0.1 A still resolves
+the first peak (about 3 bins) and the first minimum."""
+
+AMORPHOUS_GR_DIAG_RANGE_R1: float = 2.0
+"""G35 compares g(r) over [r_min(glass), AMORPHOUS_GR_DIAG_RANGE_R1 * d_ref]: 2 d_ref
+spans the first coordination shell, the first minimum and the rise of the second
+peak, i.e. the short-range order the window construction must preserve.  It is
+also the boundary-shell width of G35: only atoms at least this far (in A) from
+their grain boundary are used as centres, so every neighbour within the compared
+range lies inside the grain's cell.  A larger range would need centres deeper than
+the inscribed radius of realistic nano-grains (grains below the glass-cell size,
+G34) and leave the gate with nothing to evaluate."""
+
+AMORPHOUS_GR_DIAG_MIN_CENTRES: int = 25
+"""G35 is NOT EVALUATED (stated, never a false pass) when fewer interior atoms than
+this are available: the sampling noise of the statistic below grows as
+~0.6/sqrt(n_centres) and exceeds the warn level for fewer centres."""
+
+AMORPHOUS_GR_DIAG_WARN: float = 0.25
+"""G35 (warn-only) warns when the relative L2 distance between the g(r) of the
+interior atoms of the output amorphous grains and the g(r) of the input cell,
+sqrt(sum (g_out - g_in)^2) / sqrt(sum (g_in - 1)^2) over the compared range,
+exceeds this value.
+
+Calibration (engineering default, NOT a literature value;
+benchmarks/T1_amorphous/g35_calibration.csv): a window of the glass is an exact
+copy, so g_out can differ from g_in only through the finite sample of centres.
+Drawing n random atoms of the A3 640-atom glass (200 draws per n) the statistic
+has median 0.123 / 0.087 / 0.059 / 0.038 / 0.019 and 99th percentile 0.215 /
+0.145 / 0.111 / 0.071 / 0.037 for n = 25 / 50 / 100 / 200 / 400 (the synthetic
+3000-atom glass of examples/amorphous: 99th percentile 0.230 at n = 25, 0.030 at
+n = 1000).  0.25 lies above the 99th percentile for every n >=
+AMORPHOUS_GR_DIAG_MIN_CENTRES, so a warning means the output is not a sample of
+the input glass (a construction fault, or a boundary-shell artefact), not noise."""
+
+
+# --- per-atom twin identification (twins: runs only) -------------------------------------
+TWIN_ID_BASE: int = 1000
+"""Radix of the one-integer twin code of a twin run.  A LAMMPS molecule id must be a single
+integer, so the pair (parent grain number P, twin index k) is packed as ``P * TWIN_ID_BASE + k``
+(P = ``parent_envelope_id + 1``, 1-based; k = 0 for every piece with the parent's lattice
+orientation, k = 1, 2, ... for the twin-orientation pieces of that parent in ascending piece id).
+The code is decoded by ``divmod(code, TWIN_ID_BASE)``; the label string is ``"P_k"`` (1_2 <->
+molecule id 1002).  A parent that would need k >= TWIN_ID_BASE is a hard error (the code would
+collide with the next parent's).  Twin-free runs keep ``molecule id = grain id + 1``."""
+
+TWIN_PARENT_ORIENTATION_TOL_DEG: float = 1.0e-6
+"""A twin piece has the PARENT orientation (twin index 0) iff its lattice orientation is equal
+to the parent's up to the point group of the crystal: disorientation (minimum rotation angle
+over the 24 proper cubic symmetry operations) below this tolerance.  The orientation, not the
+role label (near / far / twin) decides: a piece reflected twice through the same family has the
+parent's lattice again and gets k = 0.  Same value as the strict-CSL tolerance of the twin
+engine (twins/crystallography.STRICT_DEG); exact copies of the parent rotation have a
+disorientation of ~1e-14 deg, the nearest distinct orientation of the twin engine (a Sigma9, 38.94 deg;
+a Sigma3 twin is 60 deg) is more than 1e7 times the tolerance away (example runs: max 3.9e-14 deg for
+k = 0, min 38.9424 deg for k > 0)."""
+
+MOLECULE_ID_MAX: int = 2**31 - 1
+"""LAMMPS molecule ids are 32-bit signed integers by default (``-DLAMMPS_SMALLBIG``)."""
+
+TWIN_MARGIN_TIE_TOL: float = 1e-6
+"""Absolute parent-margin tolerance (Å) for exact ownership ties in
+``TwinSampledTessellation._home_image`` (tessellation/twins/sampled.py).
+
+Compares ``parent.margin(Wr, t)`` (in Å) for a wrapped point whose parent
+``grain_of`` returns TRD ``t`` when no periodic image within the image-search
+reach passes ``owns``.  Points with ``parent.margin <= TWIN_MARGIN_TIE_TOL``
+are treated as exact boundary ties where ``grain_of`` and ``owns`` break the
+tie differently; a strictly larger positive margin indicates that the parent's
+``bounding_radius()`` under-reports the cell and raises ``TessellationError``.
+Distinct from ``OWNS_TIE_TOL`` (relative × max(L) replica-distance tolerance
+for compact-cell ownership ties)."""

@@ -17,7 +17,9 @@ The mean unit normal n̂ is the normalized area-weighted resultant of the
 local normals (oriented from grain i toward grain j, i < j).  When the
 resultant is degenerate — e.g. a pair meeting through two opposite periodic
 faces with antiparallel normals — the boundary has no meaningful mean plane:
-character is reported as "undefined" and the plane indices as (000).  The
+character is reported as "undefined" (same-phase crystalline pair; an
+interphase / amorphous pair keeps its "interphase" / "amorphous" label, which
+does not depend on the normal) and the plane indices as (000).  The
 normal-spread angle (area-weighted RMS angle to n̂) qualifies the "mean
 plane" claim for curved boundaries (§6.10).
 
@@ -42,7 +44,12 @@ CSL (cubic only)
 The disorientation is matched against the built-in cubic table under the
 Brandon criterion Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2), where Δθ is the
 symmetry-reduced misorientation between the boundary's disorientation and
-the exact Σ rotation.  The smallest qualifying Σ wins.
+the EXACT Σ rotation (``crystallography.exact_csl_angle``, not the
+two-decimal table angle).  The smallest qualifying Σ wins; among equal Σ
+(a/b variants) the smallest Δθ.  The rule is implemented ONCE
+(``crystallography.select_brandon_class``) and shared with the twin
+classifier, so boundaries.csv's ``csl_sigma`` and the twin report's
+Brandon junction statistics label every boundary identically.
 """
 from __future__ import annotations
 
@@ -53,7 +60,6 @@ import numpy as np
 from grainsmith.constants import (
     CHAR_TILT_DEG,
     CHAR_TWIST_DEG,
-    CSL_BRANDON_FACTOR,
     CSL_TABLE,
     IDENTITY_ANGLE_TOL,
 )
@@ -62,6 +68,7 @@ from grainsmith.orientation.descriptors import direction_miller, plane_miller
 from grainsmith.orientation.misorientation import disorientation
 from grainsmith.orientation.quaternion import axis_angle_to_quat, quat_to_matrix
 from grainsmith.tessellation.base import Tessellation
+from grainsmith.tessellation.twins import crystallography as xtal
 
 _EMPTY_NORMALS_AREAS: tuple[np.ndarray, np.ndarray] = (np.empty((0, 3)),
                                                         np.empty(0))
@@ -182,6 +189,7 @@ def _pair_report_fields(
     q_i: np.ndarray, q_j: np.ndarray, sym_pair: np.ndarray,
     A_i: np.ndarray, A_j: np.ndarray, same_phase: bool,
     csl: bool, character: bool,
+    amorph_i: bool = False, amorph_j: bool = False,
 ) -> tuple:
     """Pure per-pair computation of every geometry/orientation-derived
     BoundaryReport field: misorientation, boundary-plane Miller indices,
@@ -201,6 +209,17 @@ def _pair_report_fields(
     value (mirrors analysis/curvature.py's _assemble_pairs: one function,
     not two hand-kept-in-sync copies).
 
+    *amorph_i* / *amorph_j* (Rule 30; default False = every crystalline run,
+    unchanged code path): grain i / j belongs to an AMORPHOUS phase.  A glass
+    has no crystal orientation, so nothing that is a function of an orientation
+    exists for such a pair: an amorphous-amorphous boundary has
+    ``character = "amorphous"`` and an undefined misorientation (NaN), axis
+    ((0 0 0), NaN deviation), tilt/twist angle (NaN), boundary-plane indices
+    on BOTH sides ((0 0 0), NaN) and no CSL; a crystalline-amorphous boundary
+    is ``"interphase"`` as for any two phases, with the boundary-plane indices
+    kept on the crystalline side only.  Same sentinels as the existing
+    interphase / undefined conventions of this function.
+
     Returns (misorientation_deg, axis_uvw, axis_dev_deg, area_A2,
     mean_normal, normal_spread_deg, plane_i_hkl, plane_i_dev_deg,
     plane_j_hkl, plane_j_dev_deg, character, character_angle_deg,
@@ -208,9 +227,10 @@ def _pair_report_fields(
     """
     area_total = float(np.sum(areas))
     n_hat, spread = _mean_normal_and_spread(normals, areas)
+    amorph_pair = amorph_i and amorph_j
 
     axis_crystal: np.ndarray | None
-    if same_phase:
+    if same_phase and not amorph_pair:
         dis = disorientation(q_i, q_j, sym_pair)
         mis_deg = float(dis.angle_deg)
         axis_crystal = dis.axis_crystal
@@ -226,14 +246,19 @@ def _pair_report_fields(
         axis_uvw, axis_dev = [0, 0, 0], float("nan")
 
     if n_hat is None:
-        char_str = "undefined"
+        # No mean plane.  An amorphous / interphase pair's label does not depend on
+        # the normal (same labels as the ``not character`` branch below); only a
+        # same-phase crystalline pair has a tilt/twist character that is undefined.
+        char_str = ("amorphous" if amorph_pair
+                    else "undefined" if same_phase else "interphase")
         psi = float("nan")
         hkl_i, dev_i = [0, 0, 0], float("nan")
         hkl_j, dev_j = [0, 0, 0], float("nan")
         mean_n = np.zeros(3)
     elif not character:
         mean_n = n_hat
-        char_str = "" if same_phase else "interphase"
+        char_str = ("amorphous" if amorph_pair
+                    else "" if same_phase else "interphase")
         psi = float("nan")
         hkl_i, dev_i = [], float("nan")   # → empty hkl strings
         hkl_j, dev_j = [], float("nan")
@@ -245,9 +270,13 @@ def _pair_report_fields(
         # frame uses its OWN cell matrix.
         R_i = quat_to_matrix(q_i)
         R_j = quat_to_matrix(q_j)
-        hkl_i, dev_i = plane_miller(R_i.T @ n_hat, A_i)
-        hkl_j, dev_j = plane_miller(R_j.T @ n_hat, A_j)
-        if same_phase and axis_crystal is not None:
+        # An amorphous side has no crystal frame: (0 0 0), NaN (the sentinel
+        # of the degenerate-normal branch above).
+        hkl_i, dev_i = (([0, 0, 0], float("nan")) if amorph_i
+                        else plane_miller(R_i.T @ n_hat, A_i))
+        hkl_j, dev_j = (([0, 0, 0], float("nan")) if amorph_j
+                        else plane_miller(R_j.T @ n_hat, A_j))
+        if same_phase and not amorph_pair and axis_crystal is not None:
             # Character angle ψ between the misorientation axis and
             # the boundary normal, both in the LAB frame.  The axis
             # comes from the physical minimal-angle map (see module
@@ -266,7 +295,8 @@ def _pair_report_fields(
         else:
             # tilt/twist needs a misorientation axis — undefined
             # across point groups.
-            char_str = "undefined" if same_phase else "interphase"
+            char_str = ("amorphous" if amorph_pair
+                        else "undefined" if same_phase else "interphase")
             psi = float("nan")
 
     sigma = ""
@@ -349,9 +379,11 @@ def _boundary_pair_task(args: tuple) -> tuple:
     sym_pair = c["syms_table"][p_i]
     A_i = c["As_table"][p_i]
     A_j = c["As_table"][p_j]
+    am = c["amorph_table"]
     return _pair_report_fields(
         normals[ok], areas[ok], q_i, q_j, sym_pair, A_i, A_j,
-        p_i == p_j, c["csl"], c["character"])
+        p_i == p_j, c["csl"], c["character"],
+        amorph_i=am[p_i], amorph_j=am[p_j])
 
 
 def _boundary_fields_voxel_parallel(
@@ -360,6 +392,7 @@ def _boundary_fields_voxel_parallel(
     frames: list[tuple[int, int, bool, np.ndarray, np.ndarray, np.ndarray]],
     syms_table: list[np.ndarray], As_table: list[np.ndarray],
     csl: bool, character: bool, jobs: int,
+    amorph_table: list[bool] | None = None,
 ) -> list[tuple]:
     """Process-parallel counterpart of the serial per-pair loop's geometry
     + misorientation/character/CSL computation, for the voxel backend.
@@ -400,7 +433,9 @@ def _boundary_fields_voxel_parallel(
     faces = vg.gb_face_samples(periodic)
     ctx = {"tess": vg.tess, "h_vec": np.asarray(vg.h_vec, dtype=np.float64),
            "csl": csl, "character": character,
-           "syms_table": syms_table, "As_table": As_table}
+           "syms_table": syms_table, "As_table": As_table,
+           "amorph_table": (amorph_table if amorph_table is not None
+                            else [False] * len(syms_table))}
     samples = [faces.get((i, j), _EMPTY_PTS_AREAS) for (i, j) in pairs]
     tasks = [
         (i, j, pts, areas, quats[i], quats[j], p_i, p_j)
@@ -419,7 +454,9 @@ def _boundary_fields_voxel_parallel(
             _pair_report_fields(
                 pts, areas, quats[i], quats[j],
                 syms_table[p_i], As_table[p_i], As_table[p_j],
-                p_i == p_j, csl, character)
+                p_i == p_j, csl, character,
+                amorph_i=ctx["amorph_table"][p_i],
+                amorph_j=ctx["amorph_table"][p_j])
             for (i, j), (p_i, p_j, *_rest), (pts, areas)
             in zip(pairs, frames, samples, strict=True)
         )
@@ -538,26 +575,27 @@ def _csl_match(
     axis_crystal: np.ndarray,
     sym_quats: np.ndarray,
 ) -> str:
-    """Smallest Σ of the cubic table satisfying the Brandon criterion
-    Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2)."""
+    """Brandon CSL label of a disorientation (``""`` = no class).
+
+    Δθ is the class deviation (:func:`_misorientation_class_deviation`) from the EXACT
+    rotation of each table class; the winner among the classes with
+    Δθ ≤ CSL_BRANDON_FACTOR · Σ^(−1/2) is chosen by the shared rule
+    ``crystallography.select_brandon_class`` (smallest Σ, then smallest Δθ) — the same
+    function the twin classifier calls, so the two paths cannot drift."""
     q_dis = axis_angle_to_quat(axis_crystal, angle_deg)
-    best = ""
-    best_sigma = np.inf
-    for label, (theta_s, axis_s) in CSL_TABLE.items():
-        sigma = float(int("".join(ch for ch in label if ch.isdigit())))
-        if sigma >= best_sigma:
+    dev = np.full(len(xtal.KEYS), np.inf)
+    for j, label in enumerate(xtal.KEYS):
+        # Cheap angle prefilter: the class deviation is bounded below by the difference
+        # of DISORIENTATION angles (1-Lipschitz in the class metric), here against the
+        # disorientation angle of the same exact rotation the deviation is measured to.
+        if abs(angle_deg - xtal.class_disorientation_deg(label)) > xtal.brandon_tol_deg(label):
             continue
-        brandon = CSL_BRANDON_FACTOR / np.sqrt(sigma)
-        # Cheap angle prefilter: the class deviation is bounded below by
-        # the difference of disorientation angles.
-        if abs(angle_deg - theta_s) > brandon:
-            continue
-        q_sigma = axis_angle_to_quat(np.array(axis_s, dtype=np.float64), theta_s)
-        dev = _misorientation_class_deviation(q_sigma, q_dis, sym_quats)
-        if dev <= brandon:
-            best = label
-            best_sigma = sigma
-    return best
+        axis_s = CSL_TABLE[label][1]
+        q_sigma = axis_angle_to_quat(np.array(axis_s, dtype=np.float64),
+                                     xtal.exact_csl_angle(label))
+        dev[j] = _misorientation_class_deviation(q_sigma, q_dis, sym_quats)
+    pick = int(xtal.select_brandon_class(dev[None, :])[0])
+    return xtal.KEYS[pick] if pick >= 0 else ""
 
 
 def analyze_boundaries(
@@ -575,6 +613,7 @@ def analyze_boundaries(
     sym_quats_list: list[np.ndarray] | None = None,
     A_list: list[np.ndarray] | None = None,
     jobs: int = 1,
+    amorphous_phases: list[bool] | None = None,
 ) -> list[BoundaryReport]:
     """Build the per-boundary report (§6.10 / boundaries.csv §8.3).
 
@@ -599,6 +638,12 @@ def analyze_boundaries(
         indices stay defined (plane_i via A_i, plane_j via A_j: habit
         planes).  *sym_quats*/*A* are ignored when these are given; CSL
         is rejected at config time (resolve Rule 22).
+    amorphous_phases : optional per-phase flags (length 1 for a single-phase
+        run) marking phases declared ``phase_kind: amorphous`` (Rule 30):
+        amorphous-amorphous boundaries get ``character = "amorphous"`` and
+        undefined misorientation / plane indices / CSL, crystalline-amorphous
+        boundaries are ``"interphase"`` (see :func:`_pair_report_fields`).
+        ``None`` (every crystalline run) leaves every field unchanged.
     jobs : worker processes for the voxel backend's per-(i, j)-pair
         geometry + misorientation/character/CSL computation (§13; CLI
         ``--jobs``). 1 = in-process serial (default). The flat backend
@@ -651,18 +696,22 @@ def analyze_boundaries(
         As_table = _As if multiphase else [A]
         field_results = _boundary_fields_voxel_parallel(
             tess, L, periodic, quats, pairs, frames,
-            syms_table, As_table, csl, character, jobs)
+            syms_table, As_table, csl, character, jobs,
+            amorph_table=amorphous_phases)
     else:
         geometry: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]]
         if is_flat:
             geometry = _pair_geometry_flat(tess, pairs)
         else:
             geometry = _pair_geometry_voxel(tess, L, periodic)
+        am = amorphous_phases
         field_results = [
             _pair_report_fields(
                 *geometry.get((i, j), _EMPTY_NORMALS_AREAS),
                 quats[i], quats[j], frame[3], frame[4], frame[5],
-                frame[2], csl, character)
+                frame[2], csl, character,
+                amorph_i=bool(am and am[frame[0]]),
+                amorph_j=bool(am and am[frame[1]]))
             for (i, j), frame in zip(pairs, frames, strict=True)
         ]
 

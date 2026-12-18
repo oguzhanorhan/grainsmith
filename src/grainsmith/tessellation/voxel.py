@@ -6,7 +6,9 @@ Provides:
 - Boundary voxel extraction (gb_points)
 - Connectivity check (periodic flood fill, gate G5)
 - GB areas (voxel-face estimator; marching-cubes mesh refinement optional)
-- Local boundary normals (central differences of margin_i − margin_j)
+- Local boundary normals (central differences of margin_i − margin_j for the
+  analytic-margin tessellations; the smoothed-indicator gradient of the label
+  lattice for an imported label field, see ``VoxelTessellation.gb_pair_normals``)
 - Optional marching-cubes GB mesh per grain pair (scikit-image, extra [mesh])
 
 Area-estimator bias (§6.7): the voxel-face count
@@ -167,10 +169,25 @@ def _gb_pair_normals(
     by construction rather than by two hand-kept-in-sync copies of the
     math).
 
+    A tessellation whose margin is NOT a smooth distance field may supply
+    its own estimator through an optional ``gb_pair_normals(h_vec, i, j,
+    pts)`` method (duck-typed like ``gb_shell_lower_bound``): it returns
+    ``(normals, ok)`` or ``None`` for "not applicable to these points", in
+    which case the central difference below is used.  Only
+    ``VoxelTessellation`` defines it (its margin is the signed EDT of a
+    staircase, whose difference over one voxel carries an O(1) direction
+    error that does not vanish with h); every analytic-margin tessellation
+    takes the unchanged central-difference path below, bit for bit.
+
     Returns (normals (M,3) unfiltered, ok (M,) bool — non-degenerate
     gradient mask, see gb_normals docstring); the caller filters
     points/normals/areas by `ok`.
     """
+    hook = getattr(tess, "gb_pair_normals", None)
+    if hook is not None:
+        handled = hook(h_vec, i, j, pts)
+        if handled is not None:
+            return handled
     grad = np.empty((len(pts), 3), dtype=np.float64)
     for ax in range(3):
         step = np.zeros(3)
@@ -397,7 +414,11 @@ class VoxelGrid:
         For each label-change voxel face between grains (i, j), the unit
         normal (pointing from grain i toward grain j, i < j) is the central
         difference of the level-set field φ(x) = margin_i(x) − margin_j(x):
-        φ > 0 inside i, so n̂ = −∇φ/‖∇φ‖.
+        φ > 0 inside i, so n̂ = −∇φ/‖∇φ‖.  An imported label field
+        (``VoxelTessellation``) supplies its own estimator for this
+        quantity — the gradient of the Gaussian-smoothed indicator
+        χ_i − χ_j, same sign convention — because its margin is the EDT of
+        a staircase (see ``_gb_pair_normals``).
 
         Returns {(i, j): (face_midpoints (M,3), unit_normals (M,3),
         face_areas (M,))} — the areas are the weights for the area-weighted

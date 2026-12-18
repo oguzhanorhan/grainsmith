@@ -1,0 +1,62 @@
+# ===================== grainsmith run configuration =====================
+# FCC Cu SINGLE CRYSTAL (N = 1) with a periodic coherent {111} twin family.
+#
+# WHAT THIS TEACHES
+#   * kind: single_crystal — a cubic box of n1 x n2 x n3 conventional cells, identity
+#     orientation: commensurate by construction (4 n1 n2 n3 = 2916 atoms for 9 x 9 x 9).
+#   * A single {111} lamella is NOT periodic in a box: the plane has images n.t apart.
+#     The exact periodic object is a FAMILY (all images): period_layers = 9 is the image
+#     period of the (111) plane in a 9-cell cube (9 d111); thickness_layers = 3 (mod-3
+#     rule: the lamella is a multiple of 3 layers) leaves a 6-layer matrix slab.
+#     Admissible (period, thickness) pairs are listed by the ConfigError if you try
+#     others, e.g. thickness_layers: 4 -> Rule 40a.
+#   * Compare with examples/basics/cu_single_crystal.yaml (box typed by hand): here the
+#     box is derived and the twin planes are exact.
+#
+# HOW TO RUN
+#   grainsmith generate examples/twins/cu_commensurate_single_crystal_twins.yaml
+
+meta:
+  title: "FCC Cu single crystal 9x9x9 with a periodic twin family (commensurate)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261130
+
+box:
+  periodic: [true, true, true]
+
+grains:
+  number: 1
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}            # Cu, A (explicit: everything below is derived from it)
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: commensurate
+  commensurate:
+    kind: single_crystal
+    cells: [9, 9, 9]
+    families:
+      - {grain: 0, variant: "111", period_layers: 9, thickness_layers: 3, offset_layers: 0}
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_commensurate_single_crystal_twins
+  lammps:
+    filename: cu_commensurate_single_crystal_twins.lmp
+    atom_style: atomic

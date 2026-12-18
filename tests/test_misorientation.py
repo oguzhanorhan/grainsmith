@@ -115,3 +115,21 @@ def test_cubic_max_angle():
             assert d.angle_deg <= 62.81, (
                 f"Cubic disorientation {d.angle_deg:.2f}° exceeds theoretical max"
             )
+
+
+def test_symmetry_equivalent_orientations_are_the_identity_not_nan():
+    """Two orientations that differ by a point-group operation are the SAME lattice (e.g. the
+    twin of a twin of a twin about one {111}); their quaternion product is an identity only up
+    to ~1e-16 in w.  v1.1.1 sent such a pair to the canonical-axis reduction with zero-length
+    candidate axes (NaN -> crash in boundary analysis); it is now the exact identity."""
+    from grainsmith.orientation.quaternion import quat_mul
+    sym = _sym_quats_cubic()
+    rng = np.random.default_rng(7)
+    q = rng.normal(size=4)
+    q /= np.linalg.norm(q)
+    n_checked = 0
+    for s in sym:
+        d = disorientation(q, quat_mul(q, s), sym)
+        assert d.angle_deg == 0.0 and np.all(np.isfinite(d.axis_crystal))
+        n_checked += 1
+    assert n_checked == len(sym)

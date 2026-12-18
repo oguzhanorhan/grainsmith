@@ -11,11 +11,32 @@ scipy bridge:
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.spatial.transform import Rotation as _Rotation
 
 from grainsmith.constants import IDENTITY_ANGLE_TOL, ZERO_VECTOR_TOL
 from grainsmith.errors import ConfigError
+
+NEAR_IDENTITY_W: float = math.cos(0.5e-3)
+"""|w| above which a unit quaternion is a rotation of less than 1e-3 rad
+(0.057°).  There ``2·arccos(|w|)`` is ill-conditioned — |w| = 1 − ε with
+ε ~ 1e-16 gives θ ≈ 2√(2ε) ≈ 1.7e-6° of pure rounding noise, and any
+rotation below that collapses to exactly 0 — so the angle is taken from
+``2·atan2(‖v‖, |w|)`` instead (vector part ‖v‖ is accurate to ~1e-16
+absolute).  At and below this threshold arccos is accurate to ≲ 2.5e-11°
+and the original expression is kept, so ordinary angles are bit-identical
+to every earlier release."""
+
+UNIT_NORM_TOL: float = 1e-12
+"""|‖q‖ − 1| above which :func:`quat_to_axis_angle` renormalises its input.
+Products of unit quaternions carry ~1e-16·(chain length) norm noise, three
+orders below this, so every quaternion that is unit to rounding is used
+exactly as given (bit-identical results); anything farther off — a caller's
+unnormalised or float32 quaternion — is scaled to unit length first, because
+``clip(q0, -1, 1)`` is only a rounding guard and breaks scale invariance for
+|q0| > 1."""
 
 # ---------------------------------------------------------------------------
 # Core arithmetic
@@ -113,12 +134,36 @@ def axis_angle_to_quat(axis: np.ndarray, angle_deg: float) -> np.ndarray:
 
 
 def quat_to_axis_angle(q: np.ndarray) -> tuple[np.ndarray, float]:
-    """Return (axis (3,), angle_deg) from scalar-first unit quaternion.
-    Returns (z-hat, 0.0) for the identity."""
-    w = float(np.clip(q[0], -1.0, 1.0))
+    """Return (axis (3,), angle_deg) from a scalar-first quaternion.
+
+    Scale-invariant: a quaternion whose norm differs from 1 by more than
+    ``UNIT_NORM_TOL`` is normalised first (zero / non-finite input is passed
+    through unchanged, as before); unit quaternions are used as given.
+    Returns (z-hat, 0.0) for the identity (angle < IDENTITY_ANGLE_TOL).
+
+    Near the identity (|w| > NEAR_IDENTITY_W, i.e. angle < 1e-3 rad) the
+    angle is ``2·atan2(‖v‖, |w|)`` — well-conditioned down to the denormals,
+    where ``2·arccos(|w|)`` collapses everything below ~1.7e-6° to 0 — and
+    the axis is the normalised vector part.  Elsewhere the original arccos
+    expression is used unchanged (bit-identical); there the angle is at least
+    2·arccos(NEAR_IDENTITY_W) ≈ 0.057° ≫ IDENTITY_ANGLE_TOL, so no identity
+    check is needed."""
+    q = np.asarray(q, dtype=np.float64)
+    nq = float(np.linalg.norm(q))
+    if nq > 0.0 and math.isfinite(nq) and abs(nq - 1.0) > UNIT_NORM_TOL:
+        q = q / nq
+    w = float(np.clip(q[0], -1.0, 1.0))      # rounding guard only (|w| <= 1 + ~1e-16)
+    if abs(w) > NEAR_IDENTITY_W:
+        # Near identity: arccos(|w|) is rounding noise (see NEAR_IDENTITY_W);
+        # the stable form uses the vector part directly.
+        v = np.asarray(q[1:], dtype=np.float64)
+        vn = float(np.linalg.norm(v))
+        angle = 2.0 * float(np.degrees(np.arctan2(vn, abs(w))))
+        if angle < IDENTITY_ANGLE_TOL:
+            return np.array([0.0, 0.0, 1.0]), 0.0
+        axis = -v / vn if q[0] < 0 else v / vn
+        return axis / np.linalg.norm(axis), angle
     angle = 2.0 * np.degrees(np.arccos(abs(w)))
-    if angle < IDENTITY_ANGLE_TOL:
-        return np.array([0.0, 0.0, 1.0]), 0.0
     s = np.sqrt(1.0 - w*w)
     axis = q[1:] / s
     if q[0] < 0:
@@ -183,8 +228,15 @@ def quat_to_bunge(q: np.ndarray) -> tuple[float, float, float]:
         warnings.filterwarnings("ignore", "Gimbal lock", UserWarning)
         angles = rot_R.as_euler('ZXZ', degrees=True)
     phi1, Phi, phi2 = float(angles[0]), float(angles[1]), float(angles[2])
-    # Bring to [0, 360) x [0, 180] x [0, 360)
+    # Bring to [0, 360) x [0, 180] x [0, 360).  A tiny negative angle (e.g.
+    # -1e-17) gives ``x % 360.0 == 360.0`` in float64 (360 - 1e-17 is not
+    # representable): that value is the same orientation as 0.0 and lies
+    # outside the half-open range, so it is folded to 0.0.
     phi1 = phi1 % 360.0
     Phi = float(np.clip(Phi, 0.0, 180.0))
     phi2 = phi2 % 360.0
+    if phi1 >= 360.0:
+        phi1 = 0.0
+    if phi2 >= 360.0:
+        phi2 = 0.0
     return phi1, Phi, phi2

@@ -125,43 +125,59 @@ def _open_csv(path: Path):
 
 
 def write_grains_csv(reports: list[GrainReport], path: Path,
-                     columns: list[str] | None = None) -> None:
+                     columns: list[str] | None = None,
+                     extra: dict[str, list] | None = None) -> None:
     """grains.csv (§8.3).  *columns* defaults to the base set; multiphase
-    runs pass GRAINS_COLUMNS_PHASES."""
+    runs pass GRAINS_COLUMNS_PHASES.  *extra* (``twins:`` runs) appends
+    named columns after the standard ones, one value per report; ``None``
+    leaves the file byte-identical to the pre-twins format."""
     cols = GRAINS_COLUMNS if columns is None else columns
+    extra = extra or {}
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(cols)
-        for r in reports:
-            w.writerow([_cell(getattr(r, col)) for col in cols])
+        w.writerow([*cols, *extra])
+        for i, r in enumerate(reports):
+            w.writerow([*(_cell(getattr(r, col)) for col in cols),
+                        *(_cell(v[i]) for v in extra.values())])
 
 
 def write_boundaries_csv(reports: list[BoundaryReport], path: Path,
-                         columns: list[str] | None = None) -> None:
+                         columns: list[str] | None = None,
+                         extra: dict[str, list] | None = None) -> None:
     """boundaries.csv (§8.3).  *columns* defaults to the base set;
-    multiphase runs pass BOUNDARIES_COLUMNS_PHASES."""
+    multiphase runs pass BOUNDARIES_COLUMNS_PHASES.  *extra* (``twins:``
+    runs) appends named columns after the standard ones, one value per
+    report; ``None`` leaves the file byte-identical to the pre-twins format."""
     cols = BOUNDARIES_COLUMNS if columns is None else columns
+    extra = extra or {}
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
-        w.writerow(cols)
-        for r in reports:
-            w.writerow([_cell(getattr(r, col)) for col in cols])
+        w.writerow([*cols, *extra])
+        for i, r in enumerate(reports):
+            w.writerow([*(_cell(getattr(r, col)) for col in cols),
+                        *(_cell(v[i]) for v in extra.values())])
 
 
 def write_gb_curvature_csv(result: CurvatureResult, path: Path) -> None:
     """gb_curvature.csv — local GB curvature samples.
 
     Rows follow the tess.adjacency() pair order of *result* and the
-    deterministic sample order within each pair.
+    deterministic sample order within each pair.  ``area_A2`` is the
+    sample's surface-area weight, ``PairCurvature.integration_weights``:
+    the exact polygon area on the flat path, ``A_face/‖n̂‖₁`` on the voxel
+    path — the same weight the boundaries.csv H/K aggregates, the
+    summary.csv curvature rows and gate G21 use, so ``Σ K·area_A2`` over a
+    grain's rows reproduces its G21 value.
     """
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(GB_CURVATURE_COLUMNS)
         for (i, j), pc in result.pairs.items():
+            weights = pc.integration_weights
             for m in range(len(pc.H)):
                 w.writerow([i, j,
                             fmt(pc.points[m, 0]), fmt(pc.points[m, 1]),
-                            fmt(pc.points[m, 2]), fmt(pc.areas[m]),
+                            fmt(pc.points[m, 2]), fmt(weights[m]),
                             fmt(pc.H[m]), fmt(pc.K[m])])
 
 
@@ -184,7 +200,10 @@ def write_vertices_csv(
     with _open_csv(path) as fh:
         w = csv.writer(fh, lineterminator="\n")
         w.writerow(VERTICES_COLUMNS)
-        for cell in tess.cells:
+        # The polytope of each cell: a twin piece lists every face, also the
+        # contacts with a piece of its own crystal (``piece_cells``), which
+        # are no grain boundary and so are not faces of ``tess.cells``.
+        for cell in getattr(tess, "piece_cells", tess.cells):
             abs_verts = cell.vertices + seeds[cell.grain_id]
             for v_index, v in enumerate(abs_verts):
                 adjacent: set[int] = set()

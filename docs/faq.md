@@ -25,7 +25,11 @@ set" means the manual trio is incomplete (no `cif` present either). See
 error — only a logged WARNing; spglib's detection is always authoritative.
 Partial or mixed site occupancy in a CIF raises a clear ConfigError (use the
 manual `wyckoff_sites` path with an explicit `{element: {...}, ...}` dict
-instead).
+instead). A CIF that lists a *primitive* cell of a centred lattice (a Materials
+Project fcc / bcc export, a 60° rhombohedral cell of a cubic crystal) is also a
+ConfigError: grainsmith needs the conventional standard cell, and `symprec` cannot
+repair it — convert it as the message says (pymatgen
+`get_conventional_standard_structure()`, `spglib.standardize_cell(..., to_primitive=False)`).
 
 **G2 round-trip failed (wrong space group).** The expanded motif did not
 reproduce the requested ITA number. Causes: wrong Wyckoff `coords`, a *free*
@@ -36,7 +40,9 @@ the orbit.
 
 **G6 warp bijectivity (clip/gradient).** The warp amplitude is too large for the
 length scale. Reduce `boundaries.curved.amplitude` (hard cap:
-≤ `min_seed_distance`/4), or increase `correlation_length`. `warp` only ever
+≤ `min_seed_distance`/4), or increase `correlation_length` (once ‖u‖ saturates at the cap the
+gradient scales with cap/ℓ whatever the amplitude, so a shorter ℓ is what trips it; G6 measures the
+exact supremum of the interpolated field's gradient). `warp` only ever
 accepts `spectrum: gaussian` — a `ConfigError` (`method 'warp' does not accept
 spectrum 'self_affine'`) means you want `boundaries.curved.method:
 perturbed_distance` instead, the only method the `self_affine`
@@ -62,7 +68,10 @@ do not read a warp+SDOT PASS as a guarantee on the realized warped cells. For
 equiaxed shapes *with* tight volumes, prefer the centroidal loop
 (`centroidal_iterations`) instead of a warp.
 
-**G12 angle-histogram χ² above threshold (WARN).** Increase `mdf_target.annealing_steps`. The
+**G12 angle-histogram χ² above threshold (WARN).** Increase `mdf_target.annealing_steps` (with the default
+`cooling: auto` the temperature schedule is stretched over the whole budget, so more steps really do cool more
+slowly; a legacy numeric `cooling` such as `0.995` freezes after ≈ 3000 steps and then ignores extra steps —
+see `docs/physics.md` §4, "Annealing schedule"). The
 achievable Σ3 area fraction is **bounded by the twin content of the fixed
 orientation set** because the assignment-annealing is **conserved-texture** — it
 only permutes a fixed orientation multiset over the (fixed) Voronoi neighbour
@@ -152,15 +161,15 @@ MD-typical grain sizes (see `docs/physics.md` §5b and `docs/gates.md`).
 `d_b = n/a` means no sampled (grain, section) combination yielded a usable
 fit (grains too small relative to the section resolution).
 
-**G21 Gauss-Bonnet residual (WARN).** The per-grain face-interior curvature
-residual exceeded one topological unit (4π). This is a standing, coarse
-fidelity caveat on the `gb_curvature.csv` H/K columns for the current
-estimator — it routinely fires on ordinary curved runs (and even near-flat
-ones), and does **not** shrink by refining `analysis.voxel_grid` over the
-tested range. It never touches the atomistic output itself (G3/G4/G7
-already certify that independently); treat a WARN here as a reminder to
-read curvature numbers with that caveat in mind, not as an actionable
-defect by itself. See `docs/gates.md` G21 for the calibration numbers.
+**G21 Gauss-Bonnet residual (WARN).** The worst grain's face-interior
+Gaussian-curvature integral exceeded one topological unit (4π). On a
+resolved analysis grid that reflects strongly curved or rough boundaries; on
+an under-resolved grid it also carries discretisation error. Check
+`curvature,estimator` in `summary.csv` (with `margin`, the fallback for
+sampled twin tessellations, the old ridge artefact is still present) and, for
+`self_affine`, set `analysis.voxel_grid` so that the voxel spacing is
+`h ≤ l_min/8`. It never touches the atomistic output (G3/G4/G7 certify that
+independently). See `docs/gates.md` G21 for the calibration numbers.
 
 **My crystal isn't fcc/bcc/hcp — can I still add interstitials?** Yes: give
 explicit `sites: {coords: [[x, y, z]]}` — any of the 230 space groups works.

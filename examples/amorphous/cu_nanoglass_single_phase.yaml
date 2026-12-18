@@ -1,0 +1,94 @@
+# ===================== grainsmith run configuration =====================
+# Cu NANOGLASS: a SINGLE-PHASE amorphous polycrystal — every one of the 100 Lloyd-relaxed grains of an
+# 80 x 80 x 80 A box is an amorphous window of the same synthetic glass cell.  The grains are glassy,
+# the boundaries between them are only a Voronoi partition (no intergranular film, no relaxation).
+#
+# THE GLASS IS THE SAME SYNTHETIC MODEL GLASS as in cu_amorphous_nanocomposite.yaml, not a
+# melt-quenched / MD glass: glass_Cu_synthetic_3000.cif (3000 atoms, cubic cell of 32.84 A; seed
+# 20261201, density 0.0847 atoms/A^3, shortest pair 2.3114 A, g(r) first peak r1 = 2.47 A) written by
+# make_synthetic_glass.py (this folder); see examples/amorphous/README.md for its provenance.
+#
+# WHAT THIS TEACHES   (cu_amorphous_nanocomposite.yaml mixes a crystalline phase with a glass phase)
+#   * phase_kind: amorphous on the SINGLE-PHASE `crystal:` block — no `phases:` list, no crystalline
+#     phase at all.  Rule 30 applies as soon as the one phase is declared amorphous: orientation scheme
+#     random_uniform only (Rule 30b), no mdf_target (30c), no analysis.csl (30d), no doping (30e), no
+#     twins (30f).  A single-phase amorphous run writes NO mdf.csv / odf_mtex.txt (a glass has no
+#     orientation to histogram) and no `phases` section in summary.csv: the glass keys are in the
+#     `crystal` section (phase_kind, glass_r1_A, d_ref_A, d_ref_source, glass_shortest_lattice_vector_A).
+#   * The length scale.  With a single amorphous phase the cutoff "0.85*d_nn" is 0.85 * d_ref with
+#     d_ref = the g(r) first peak, 2.47 A, so the cutoff is 2.0995 A (the nanocomposite takes the same
+#     value only because its glass is the smaller scale); gate G33 requires it to stay below the
+#     glass' own shortest pair (2.3114 A).
+#   * No artificial periodicity: G34 (hard) requires every glass grain to be smaller than the cell's
+#     shortest lattice vector (32.84 A) — the largest grain here is 29.98 A (D/l_min = 0.913) — so a
+#     grain never contains two exact replicas of the glass cell.  With ONE amorphous phase this is
+#     what limits grain size: halve the grain count to 50 and the run stops with "provide a larger
+#     glass cell".  Each grain is a randomly translated and randomly rotated window (glass_shift_*,
+#     glass_q_* in grains.csv).
+#   * Boundaries: every boundary has character `amorphous` (no misorientation, no CSL), whatever its mean
+#     normal (the label does not depend on it).  A row exists only for grains that share a face; grains
+#     that merely touch at an edge or a corner are not neighbours and get no row.
+#
+# HOW TO RUN   (about 1 min, 3.7e4 atoms; the O(N^2) glass-cell build dominates)
+#   grainsmith validate examples/amorphous/cu_nanoglass_single_phase.yaml
+#   grainsmith generate examples/amorphous/cu_nanoglass_single_phase.yaml
+#   Read summary.csv: section "crystal" (phase_kind, d_ref_A, d_ref_source, glass_r1_A), "overlap"
+#   (cutoff_A), and the G33/G34/G35 rows in "gates"; boundaries.csv (`character`).
+
+meta:
+  title: "Cu nanoglass: single-phase amorphous polycrystal (synthetic model glass), 100 grains"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 11
+
+box:
+  lengths: [80.0, 80.0, 80.0]
+  periodic: [true, true, true]
+  vacuum: 0.0
+
+grains:
+  number: 100
+  min_seed_distance: auto
+  lloyd_iterations: 3          # equiaxed cells: keeps every glass grain below the cell size (G34)
+
+crystal:
+  cif:
+    file: glass_Cu_synthetic_3000.cif   # resolved relative to this file
+  phase_kind: amorphous
+  amorphous:
+    random_rotation: true               # default; d_ref unset -> g(r) first peak
+
+orientation:
+  scheme: random_uniform       # the only scheme allowed with an amorphous phase
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"        # d_nn -> d_ref (g(r) peak) for the glass phase
+    policy: delete_shallower
+
+analysis:
+  voxel_grid: auto
+  gb_character: true
+  csl: false                   # undefined with an amorphous phase (Rule 30d)
+  per_atom_margin: false
+
+output:
+  directory: ./out_cu_nanoglass_single_phase
+  lammps:
+    filename: polycrystal.data
+    atom_style: molecular
+  xyz:
+    enabled: false
+  csv:
+    grains: grains.csv
+    boundaries: boundaries.csv
+    vertices: vertices.csv
+    summary: summary.csv
+  gnuplot:
+    enabled: false
+  mesh:
+    enabled: false

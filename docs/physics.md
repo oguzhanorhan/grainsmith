@@ -36,10 +36,55 @@ over the **double coset** of the point group (crystal symmetry applied on *both*
 sides) — it is symmetry-invariant by construction (Grimmer / Brandon
 conventions). `boundaries.csv` reports the disorientation angle and axis.
 
-**CSL Σ** assignment uses a built-in **cubic** coincidence-site-lattice table; a
-boundary is labelled ΣN when its disorientation lies within the **Brandon**
-window Δθ ≤ 15°/√Σ of an exact CSL rotation [Brandon 1966]. This is a
-distance between full rotation classes, not a test on the angle alone.
+**Canonical axis.** The minimum angle is attained by several symmetry-equivalent
+candidates whose axes form one orbit under the point group and the grain-exchange
+inversion n → −n (48 axes for a generic cubic boundary), so the axis needs an explicit
+representative rule or it is decided by last-bit rounding noise (the same boundary
+could be written `[-4 -12 -1]` on one platform and `[-4 12 1]` on another). `axis_u/v/w`
+is the **lexicographically maximal axis of the tied candidates** (x, then y, then z of
+the unit axis in the crystal Cartesian frame; ties and candidate membership decided to
+`AXIS_CANON_TOL` = 1e-9). For the cubic point group this is exactly the **standard
+stereographic triangle `u ≥ v ≥ w ≥ 0`** (Σ3 → `[1 1 1]`, Σ5 → `[1 0 0]`, …, as in the
+CSL table); for every other point group it is a deterministic, documented orbit
+representative, not a conventional fundamental-zone triangle. The result is invariant
+under applying any symmetry operator to either grain and under swapping the grains.
+The angle, the CSL Σ label, the character angle ψ (which uses the separate physical
+minimal-angle map) and the boundary-plane indices do not depend on the representative.
+The integer indices and `axis_dev_deg` are those of the representative: for cubic they
+are equivalent for every representative (signed permutations of one triple, same
+deviation to ≲ 1e-10°), but for non-cubic lattices the
+12-index rationalisation box is not invariant under the point group, so the choice of
+representative can change both (it is now fixed, hence reproducible).
+
+**Miller indices use the lattice metric.** Directions `[uvw]` (`axis_*`, `x_dir_uvw`) and
+their deviations (`axis_dev_deg`, `x_dir_dev_deg`) use the direct metric `G = AᵀA`
+(Cartesian direction `A·[uvw]`); plane normals `(hkl)` (`z_plane_hkl`, `plane_i/j_hkl`) and
+their deviations (`z_plane_dev_deg`, `plane_i/j_dev_deg`) use the reciprocal metric `G* = G⁻¹`
+(Cartesian normal `A⁻ᵀ·(hkl)`); every `*_dev_deg` is the Cartesian angle between the exact
+direction/normal and the integer one. For a cubic cell the metric is
+proportional to the identity and the index-space angle is the physical one (outputs unchanged);
+for every other lattice the two differ by degrees. For a non-cubic lattice the search is
+exhaustive over every primitive integer triple in `[-N, N]³` (± identified; 6337 candidates for
+`N = 12`, the default index bound) and returns the one with the smallest Cartesian angle (ties
+within `1e-8°` → smaller `‖·‖∞`); for `N > 12` the floor/ceil corners of `v·d` plus the rounded
+candidate are scanned (**not exhaustive**). A cubic cell keeps the index-space round scan over
+denominators `1…N` (**not exhaustive**). The angular deviation is always reported (never an
+exact claim).
+
+**CSL Σ** assignment uses a built-in **cubic** table of 21
+coincidence-site-lattice classes (Σ3 … Σ29; the a/b variants of Σ13, 17,
+19, 21, 25, 27 and 29 are separate classes; each stored angle is the exact
+CSL angle rounded to 0.01°). A boundary is labelled ΣN when its
+disorientation lies within the **Brandon** window Δθ ≤ 15°/√Σ of the
+exact CSL rotation [Brandon 1966]. This is a distance between full
+rotation classes, not a test on the angle alone. Where several windows
+contain the boundary (eight pairs of windows overlap, each pair about a
+common axis: Σ5/Σ17a, Σ5/Σ29a, Σ7/Σ19b, Σ9/Σ27a, Σ13a/Σ17a, Σ13a/Σ25a,
+Σ13b/Σ21a, Σ19a/Σ27a) the smallest Σ is assigned, and between a/b
+variants of equal Σ the smaller Δθ. No exact CSL rotation lies inside
+another class's window, so this rule never relabels an exact
+higher-Σ boundary. The twin report's Brandon junction statistics use the
+same rule, so a boundary carries the same label in both outputs.
 The implementation requires 24 proper cubic rotations; enabling
 `analysis.csl` for an unsupported point group is an error. Disabled
 classification leaves the CSV field blank. A blank classification with
@@ -54,12 +99,28 @@ Zero disorientation has no rotation axis: its axis indices are `(0,0,0)`,
 axis deviation and character angle are `nan`, and character is `undefined`.
 Geometrically defined boundary-plane indices and areas are retained.
 
+The boundary plane is the area-weighted mean normal of the pair's faces, one normal per pair. A pair
+that meets through several distinct sheets (small-N periodic boxes, e.g. a periodic bicrystal through
+both box faces) has antiparallel sheets that cancel: exactly equal sheets leave no mean plane
+(character `undefined` for a same-phase crystalline pair, plane indices `(0,0,0)`), nearly equal ones
+give a normal, and therefore a character and plane indices, that need not represent either sheet.
+For N ≳ 12 grains a pair shares a single face and this does not arise. Interphase and amorphous pairs
+keep their label, which does not depend on the normal.
+
 ## 3. Tessellation
 
 **Flat Voronoi.** Planar Voronoi faces via Qhull. Periodic boundaries are handled
 by *mirror seeds*; the wall-clipping inequality is **exact** (a d² half-space
 test), and the `owns()` rule tiles the torus **exactly once** — atoms are filled
 by tiling each grain's compact home cell, with no wrap-and-dedupe.
+Two grains are adjacent (a row of `boundaries.csv`, counted in `n_neighbors`) only if their cells
+share a face of positive area — read from the home cells themselves, so the truncated outer shell of the
+replica set adds no pair; a box wall and a grain's own periodic image are not pairs.
+The `owns()` tie rule is exact also where more than four cells meet in one point or along one edge
+(cospherical seeds: cubic, body- and face-centred arrangements, any regular lattice of seeds): two cells that
+share only a vertex or an edge are both within the tie band of that point, so the set of competitors of a
+cell holds every replica tied with its own at one of its vertices and not only its face neighbours, and
+the point is claimed by exactly one cell.
 
 **Power / Laguerre diagram + SDOT.** To prescribe grain *volumes*, grainsmith fits
 power-diagram weights by **semi-discrete optimal transport**: damped Newton on
@@ -101,7 +162,13 @@ non-Voronoi shapes come from.
 **ODF components.** `orientation.scheme: odf_components` builds a discrete ODF
 from weighted components: an Euler centre with isotropic spread (an SO(3) von
 Mises–Fisher small-angle surrogate with the exact Haar sin²(θ/2) correction), a
-fiber component, or one Haar-uniform random fraction. How a component's
+fiber component, or one Haar-uniform random fraction. A fiber
+(`orientation.scheme: fiber`, or a fiber component) aligns a crystal axis with a sample
+direction and spreads the misalignment as a Gaussian kernel on the sphere: with
+`σ = spread_deg`, the angle θ between the crystal axis and the sample direction has density
+per unit solid angle ∝ exp(−θ²/(2σ²)) — that is, θ has pdf ∝ sin θ · exp(−θ²/(2σ²)) on
+[0, π] — and the tilt azimuth and the rotation about the fiber axis are uniform, so there
+is no density singularity at the fiber axis. How a component's
 `weight` is *realised* is `orientation.component_weight_basis`: `"count"`
 draws each grain's component i.i.d. from `Categorical(weight)`, so `weight`
 is a GRAIN-COUNT fraction; `"volume"` (the default) instead partitions
@@ -138,6 +205,24 @@ and target densities. `sigma3_fraction` is a mixture coefficient, NOT the
 total target mass in the angular window: the Haar reference already has
 mass there. Neither quantity is the true CSL Σ3 area fraction, measured
 independently using both the angle and the axis.
+
+**Annealing schedule (`cooling`, `t_end`).** Metropolis acceptance uses a
+geometric temperature T_k = t0 · r^k over the `annealing_steps` moves. With
+the default `cooling: auto` the ratio is chosen so that the schedule spans the
+whole budget, r = (t_end/t0)^(1/(annealing_steps−1)): T_0 = t0 = 0.05 and
+T_last = `t_end` (default 1e-4, `constants.MDF_T_END_DEFAULT`, whose
+docstring gives the measured derivation), so `annealing_steps` is a true
+budget — more steps cool more slowly through the same window. `t0` sits at
+the scale of a typical uphill move (median ΔE of a proposed swap ≈ 0.05 on the
+Fig. 4 twin-ODF configuration) and `t_end` is where a proposed uphill swap is
+accepted with probability ≲ 0.5 % on average. A numeric `cooling` (e.g.
+`0.995`) selects the **legacy fixed ratio**, independent of `annealing_steps`:
+T_k then reaches ≈ 1e-8 after ≈ 3000 steps for 0.995, so the remaining
+steps are effectively greedy descent and raising `annealing_steps` changes nothing.
+`cooling: <number>` together with an explicit `t_end` is rejected as
+contradictory. The effective schedule is echoed in `summary.csv`
+(`mdf,cooling_ratio` and `mdf,t_final`) and the resolved `t_end` in
+`resolved_config.yaml`.
 
 **Component-fraction error budget: sampler + annealer.** For the
 component-labelled volume-fraction vectors, the triangle inequality gives
@@ -324,7 +409,9 @@ direct numerical check makes this concrete: box-counting 2D sections of an
 ACTUAL `WarpTessellation` object (its own trilinear field interpolation
 and clip logic — not a hand-rolled stand-in) built while `WarpTessellation`
 still accepted `spectrum: self_affine`, on a 460 Å / 10-grain box, run at
-TWO amplitudes (both measured directly from the real class):
+TWO amplitudes (both measured directly from the real class, with the
+central-difference estimate of max‖∇u‖ that G6 used at the time; G6 now takes the exact supremum of the
+interpolated field, a few per cent higher):
 at `amplitude = 0.4 Å`, `l_min/l_max = 12/30 Å` (max‖∇u‖ up
 to 0.469, under the G6 guard's 0.5 limit) — sub-pixel at this check's
 200×200 section sampling (2.3 Å/px) — `D_b ≈ 1.017`–`1.018` at H = 0.5,
@@ -362,10 +449,18 @@ $$
 \mathrm{grain\_of}(x) = \operatorname*{argmin}_i \left[ d_{\mathrm{pbc}}(x, s_i) - A \cdot \eta_i(x) \right]
 $$
 
-where each grain draws an **independent** scalar field `η_i` from the same
+where each grain carries a scalar field `η_i` from the same
 `synthesize_grf` machinery Section 5 uses (`spectrum`/`hurst`/`l_min`/`l_max`
 are the identical schema keys, reused verbatim — only the field is now
-scalar-per-grain rather than a shared 3-component displacement). The zero
+scalar per grain rather than a shared 3-component displacement). The fields are
+independent realisations, one per colour of a colouring of a conflict graph: grains
+that can never touch share one, while two grains that can touch never do (a shared
+term would cancel in the argmin difference and flatten their boundary to the bisector).
+The conflict graph is a superset of every pair that can touch for any amplitude up
+to the seed-containment ceiling: besides the flat neighbours and the circumradius test it
+holds the pairs that can meet inside the flat cell of a third, larger grain `k`
+(`D_ik, D_jk ≤ 2 r_k + 2·a_max·ETA_CLIP` and `D_ij ≤ 2 r_k + 4·a_max·ETA_CLIP`, with `D` the
+minimum-image seed distance and `r` the bounding radius of the flat cell). The zero
 level set `d(x,s_i) − A η_i(x) = d(x,s_j) − A η_j(x)` is an implicit surface
 whose roughness is inherited directly from `η_i − η_j`, with no bijectivity
 constraint to preserve the flat bisector's topology — so its box-counting
@@ -588,6 +683,47 @@ relationships is planned future work.
   **√3** and triple-line length by the voxel staircase. The
   `estimator` field in `statistics.csv` records which was used; finer
   `analysis.voxel_grid` reduces the bias.
+- **Percolating grains have no sphericity.** A grain that touches its own periodic image (winding
+  vector w ≠ 0 in π1(T³) = Z³) is an infinite slab/column/network in the universal cover, so the Wadell
+  sphericity Ψ = π^(1/3)(6V)^(2/3)/A is undefined for it. Such grains get Ψ = NaN, are excluded from the
+  `sphericity` statistics and counted in an `n_percolating` row (written only when non-zero; never
+  counted together with `n_unresolved`). Flat/power: a positive-area cell face whose neighbour is the
+  grain itself; voxel: an exact winding-number search on the periodic 6-neighbour graph; single crystal:
+  at least one periodic axis (a fully free box keeps the exact parallelepiped value).
+- **The body of a twinned microstructure is the crystal domain.** The twin pieces are the engine's
+  construction fragments; pieces joined by `identity_perfect` contacts (one orientation, lattices that
+  continue each other exactly, e.g. a periodic box face cutting one crystal) are one crystal and the
+  contact is no interface. The sphericity of a piece is that of its domain: V is the sum of the member
+  volumes, A the surface of the domain (a face between two members is interior and does not count), and
+  every member carries the same value. A domain percolates iff it touches its own periodic image: in the
+  spanning-tree frame of the domain (`TwinEngine.crystal_domains`) a positive-area contact between members
+  a and b with box shift k has winding `off[a] + k − off[b]`, and the domain percolates iff some winding is
+  non-zero (a = b included). A percolating domain gets Ψ = NaN for every member and is counted once in
+  `n_percolating`. On the voxel (sampled-engine) path the grid is relabelled by domain first, and the
+  engine's exact flag is read as well (the voxel test misses a self-contact thinner than a voxel).
+  `grain_size` and `topology` count the same unit: V of a domain is the sum of its member volumes (a
+  percolating domain keeps its d_eq, only Ψ is undefined), and F of a domain is the number of distinct
+  (neighbour domain, relative image) pairs it has a contact with (voxel path: its distinct neighbour
+  domains, a lower bound). A run in which every domain is one piece (every non-twin run, a twin run
+  without perfect contacts) is measured piece by piece. `grains.csv` keeps `volume_A3` per piece.
+- **Faces per grain.** `topology` reports F, the number of positive-area grain–grain faces (a neighbour
+  met through two periodic images counts twice; self-image and wall faces do not count) — exact on
+  flat/power geometry. On voxel geometry the number of distinct neighbours stands in for F (an estimator,
+  F from below). L_V on a flat tessellation counts every distinct edge of the periodic cell complex
+  where at least three grains meet; an edge is identified by the clusters of its wrapped end points
+  (vertices closer than the G4 vertex tolerance are one point, however a rounding grid would split them)
+  and its wrapped midpoint, so two edges that join the same wrapped nodes on opposite sides of a small box
+  are both counted and the copies of one edge count once. Twin runs use the physical length of the
+  junction lines that the twin builder reports: lines where at least three distinct pieces meet (three
+  crystal domains where perfect contacts join pieces), a line shared by four or more pieces counted once.
+- **Voxel volume of pieces thinner than a voxel.** The voxel volume of a grain is a count of voxel
+  centres, so a piece thinner than one voxel (a thin twin lamella of a few {111} layers, a tiny twin
+  piece; 18 Å voxels at a 360 Å box) can be assigned volume 0 in `grains.csv` although it owns atoms.
+  Such grains are *unresolved*: they are excluded from the grain-size and sphericity statistics (no
+  d = 0 entry, no 0/0) and counted in an `n_unresolved` row of those `statistics.csv` sections
+  (written only when non-zero); `n_grains` of the section is the number of resolved grains, so the
+  statistics are over `n_grains` grains and the total is `n_grains + n_unresolved`. `grains.csv`,
+  `boundaries.csv`, the atoms and the gates are not affected; a finer `analysis.voxel_grid` reduces the number of unresolved grains.
 - **KS with fitted parameters.** The log-normal `lognormal_ks_p` uses the
   fitted μ̂, σ̂ and is therefore optimistic — the **Lilliefors** caveat
   [Lilliefors 1967].
@@ -595,15 +731,29 @@ relationships is planned future work.
 ## 8. Grain-boundary curvature
 
 `analysis.gb_curvature` measures local mean (H, 1/Å) and Gaussian (K, 1/Å²)
-curvature of each grain–grain interface from the level set
+curvature of each grain–grain interface from the level set of one fixed pair
 
 $$
-\varphi = \mathrm{margin}_i - \mathrm{margin}_j
+\varphi = D_j^{(r_j)} - D_i^{(r_i)}
 $$
 
-where `margin` is `Tessellation.margin`, the signed distance to the nearest
-boundary, positive *inside* its own grain (the same convention used
-throughout the fill/overlap/boundary code). The unit normal
+where `D_k` is the (weighted, anisotropic, warped or perturbed) distance
+function of grain `k` and `r_i`, `r_j` are the periodic replica shifts
+({−1, 0, 1}³·L, 0 on free axes) that minimise `D_i` and `D_j` at the sample
+centre. The pair and the shifts are chosen once per sample and held fixed over
+its stencil (`frozen_pair_phi`, estimator `frozen_pair_c2`). `φ` is positive
+*inside* grain `i`, the sign convention of `Tessellation.margin`. The margin
+difference `margin_i − margin_j` would switch between competing grains and
+images inside one stencil and carry C⁰ ridges that the stencil cannot
+differentiate. Where the boundary comes from a field sampled on a grid (`warp`,
+`perturbed_distance`), `φ` evaluates that field through a periodic cubic
+B-spline reconstruction of the same grid values (C², `tessellation/_c2_field.py`,
+[Unser 1999]); the reconstruction is used only by the curvature analysis, so
+`grain_of`, `owns`, `margin`, the G5 repair and the atom fill stay trilinear.
+Tessellations without a pair-specific distance function (the sampled twin
+envelopes, `TwinSampledTessellation`) fall back to `φ = margin_i − margin_j`
+(estimator `margin`); `summary.csv` records the estimator
+(`docs/outputs.md`). The unit normal
 `n̂ = −∇φ/|∇φ|` points from grain `i` toward grain `j`, and
 
 $$
@@ -634,13 +784,15 @@ piecewise planar (kinks only at face edges), so flat runs never reach the
 level-set kernel above: the flat path writes literal zeros from the exact
 face polygons instead — `H = K = 0` by construction, for every sample.
 
-**Caveat (inherited estimator bias).** Curved/voxel geometry reuses the
-voxel-face sample points of the boundary-area estimator (§7), so the same
-staircase area-weighting bias applies to the *area* column
-(`gb_curvature.csv`'s `area_A2`) used to weight the per-boundary H/K
-summaries in `boundaries.csv` — the curvature *values* themselves are
-computed from the level set directly and do not carry that bias, but their
-area-weighted aggregates inherit it exactly as `statistics.csv`'s S_V does.
+**Area weights.** Curved/voxel geometry reuses the voxel-face sample points
+of the boundary-area estimator (§7). A staircase over-counts a surface of unit
+normal `n̂` by ‖n̂‖₁, so each sample is weighted by its voxel-face area divided
+by ‖n̂‖₁, with `n̂` taken from the same gradient the curvature stencil computes;
+the weights of a closed smooth surface then sum to its area. These weights are
+the `area_A2` column of `gb_curvature.csv` and weight the per-boundary H/K
+summaries in `boundaries.csv`, the `summary.csv` curvature rows and gate G21,
+so the curvature aggregates do not carry the ‖n̂‖₁ over-count that
+`statistics.csv`'s staircase S_V does.
 
 ## 9. Dopant insertion
 
@@ -735,6 +887,280 @@ thumb in `docs/gates.md` §G17). Gate **G18** independently re-verifies every
 interstitial dopant's `min_distance` on the final structure (G7-style fresh
 PBC neighbour query) and hard-fails on any violation.
 
+## 10. Coherent twins (H+): twin-related domains, {111} lamellae, Σ3ⁿ
+
+**What is built (`twins:`).** Every grain of the configured tessellation is a *twin-related
+domain* (TRD): the region grown from one nucleus, with one parent lattice (orientation R, lattice
+origin c = its seed). Inside a TRD, annealing twins are created by a multi-generation binary
+space partition (BSP) by {111} planes of the lattice of the piece being cut. The TRD boundary
+stays a random HAGB (Voronoi ↔ nucleation + growth); the cut planes are coherent Σ3 interfaces.
+
+**Why the mirror is a 180° rotation.** FCC is centrosymmetric, so a mirror through a close-packed
+layer and a rotation by 180° about the layer normal generate the same twin lattice:
+`R_twin = R·Rot180(v)`, `c_twin = c + 2(m+u)·d111·n`, with `n = R v`, `v` one of the four ⟨111⟩,
+`d111 = a/√3`. A piece with lattice (R, c) is cut at `n·(x − c) = (m + ½) d111` — a *half-integer*
+layer index, so the plane never contains an atom; the far side receives the mirror image through
+the adjacent atomic layer `m + u` (parity u ∈ {0,1}). Both parities give a perfect twin but their
+origins differ by `2 d111 n`, which matters for the registry of other planes — the parity is drawn
+and the gates decide. `lamella` mode cuts with two planes (X | T | X′, X′ = parent orientation with
+origin `c + 2(m₂−m₁) d111 n`); `bsp` mode with one.
+
+**Gates (all mandatory unless stated).**
+
+1. *Identity* — a contact between pieces of the same orientation is accepted only if **perfect**
+   (the translation between the lattices is a lattice vector) or, with `identity_gate:
+   lattice_inherit`, **inherited** (same orientation as the parent TRD, same TRD, face descends
+   from a TRD/own-image face and the lattice offset is a lattice vector; its misfit equals the
+   pre-existing self-join misfit ε0 of the untwinned periodic box, so no new defect type is
+   created). `reject` refuses every identity contact and freezes TRDs that touch their own
+   periodic image. A **perfect** contact joins two pieces of one crystal and is no interface: it is
+   not a row of `boundaries.csv` and enters none of the boundary statistics (S_V, `gb_character`,
+   `csl`, the MDF); `twins_contacts.csv` still lists it.
+2. *Registry (3-D)* — every new strict-Σ3 contact with a {111} plane in both lattices must have
+   the plane at a half-integer layer of both lattices **and** lattice b = mirror image of lattice a
+   through the adjacent layer plane up to a FCC vector and a cubic symmetry. The 1-D layer test
+   alone passes in-plane lattice offsets that put atoms on top of each other at d111 across the
+   plane.
+3. *Thickness* — `m_min ≥ 3` cut-plane layers per piece at creation and mirror-layer separation
+   `s ≥ s_min ≥ 3` of every lamella: s = 1 is an intrinsic and s = 2 an extrinsic stacking fault of
+   the surrounding crystal (the two sides are the same crystal), not a twin lamella. The rule is
+   structural, not energetic: with the Mishin Cu EAM potential (`Cu01.eam.alloy` = EAM1,
+   γ_T = 22.2, γ_ISF = 44.4 mJ/m², Mishin et al. 2001 Table V) the energy of a lamella is 2γ_T
+   to 2×10⁻³ (s = 1) and 6×10⁻⁵ (s = 2) relative, so there is no energetic penalty to cite.
+4. *Volume* — `min_piece_volume_A3`.
+5. *Wedge / chord rule R1* (optional, default off) — rejects splits whose coherent contact sides
+   carry a sliver (local chord < `lam_layers·d111` outside a δ = 3.2 Å band at the envelope and a
+   d111 band at an internal plane); the thin-tip area share is reported either way.
+6. *Atomistic* — the overlap/min-distance gate (G7) stays the final gate; no model is presented
+   with any pair, including periodic images, below the overlap cutoff.
+
+**Controls and what they mean.** `f3_target` is the COHERENT {111} Σ3 area fraction, not the
+strict-Σ3 fraction (strict also counts twin-related own-image faces that are not {111}).
+`p_multi` is the probability that a piece created on variant k is next cut by a different
+variant — the non-parallel crossing that makes Σ9 (and, one generation further, Σ27a/b);
+`twinned_fraction` φ selects the TRDs that may carry twins; `thickness` is a log-normal law with
+a hard floor at `m_min`. Without it (`thickness: null`) the two layer indices (m₁, m₂) of a
+lamella are drawn uniformly over the admissible pairs of the window (m₂ − m₁ ≥ m_min), so in a
+window of N layers a thickness t has probability ∝ N − t + 1 and thin lamellae are not favoured.
+Σ27 is measured, not targeted. **Capacity** is limited by geometry:
+`f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min the thinnest piece an operation makes: m_min d111 for a `bsp` cut, max(s_min, m_min) d111 for a lamella, whose twin slab it is),
+η = `twins.capacity_eta` (pre-check warning and report only). Default 0.515: least-squares fit to the
+capacity builds of the production code (polytope engine, flat + power, 10 TRDs, 120/180/360 Å,
+n = 23; CPC-revision validation campaign `hplus_sizelaw_eta_fits.csv`). η is not a universal
+constant: the same fit gives 0.469 for the 360 Å boxes alone (n = 11) and 0.535 for 120/180 Å
+(n = 12), and the earlier prototype value 0.41 underestimates the production capacity, so set
+`capacity_eta` for the model family at hand.
+
+**Areas.** On convex envelopes (flat Voronoi / power) every piece is an exact convex polytope and
+all areas are exact polygon sums (closure to 1e-15, gate G27). On non-convex envelopes the
+sample-based engine measures the TRD–TRD area with the Crofton estimator S_V = 2 P_L (isotropic
+random lines of the `twins` stream; unbiased for any surface, ±0.6 % at the 95 % level for 16000
+lines) because a marching-cubes mesh area depends on the mesh (≈ +9 % on the self-affine
+family); twin-plane areas are quadrature sums. Piece volumes on this engine are quadrature sums
+as well (divergence theorem about a reference point of the piece). A piece that is cut again is
+re-sampled about a new reference point, so the piece volumes of one TRD add up to its envelope
+volume only to quadrature accuracy (4-TRD builds in a 90 Å box, 1 to 3 twin generations: 0.3–0.4 %
+mean, 1.4 % largest deviation). These volumes only weight the proposals and apply `min_piece_volume_A3`; the grain
+volumes in `grains.csv` are voxel counts of the finished tessellation. The build-time acceptance tests of the sample engine
+(registry of every coherent plane group, identity class of every same-orientation group) judge every
+sample group of **any** area — one 4 Å² plane sample already is a real contact of at least half its cell
+and is atomically mis-registered over a few atoms when its lattices are not mirror-related — i.e. exactly
+the set the threshold-0 final audit (G28/G30) re-measures; `twins.sample.min_area_A2` is a documented no-op
+kept for configuration compatibility.
+
+**Diagnostics.** The self-join diagnostic (G32), the Σ3ⁿ composition by boundary type, the
+triple-line J0–J3 distribution with the CSL product-rule check (Σ_aΣ_b = m²Σ_c), the thin-tip
+share, and the achieved-vs-target table are written to `twins_report.csv/.md`. Strict Σ uses the
+EXACT rotations (Σ9 = arccos(7/9) = 38.9424°, not the two-decimal table angle) and atan2-based
+angles; Brandon classification keeps the table.
+
+**Per-atom identification.** The pieces of a TRD are separate grains downstream (fill, analysis,
+outputs), which would lose the parent / twin relation in the per-atom files. A piece is *parent
+type* (twin index k = 0) iff its lattice equals the parent's: the disorientation of R_piece from
+R_TRD modulo the cubic point group is below 1e-6° (`TWIN_PARENT_ORIENTATION_TOL_DEG`; an exact
+copy gives ~1e-14°; the nearest distinct orientation the engine produces, a Σ9 piece, is 38.94° away, a Σ3 twin 60°). This is an
+orientation test, not a role test: near and far pieces of a lamella and a piece reflected twice
+through the same {111} family (R·Rot180(v)·Rot180(v) = R) all carry the parent lattice and have
+k = 0, while the far piece of a twin piece carries a twin (or Σ9/Σ27) lattice and has k > 0. The
+twin-orientation pieces of one parent are numbered k = 1, 2, … in ascending piece id, and the
+pair (P, k) with P = `parent_envelope_id + 1` is packed into the LAMMPS molecule id as
+P · 1000 + k (`TWIN_ID_BASE`), so that a selection of all atoms of one parent is
+`floor(mol/1000) == P`, of its parent-orientation matrix `mol == 1000·P`.
+
+**Scope (v1, random-TRD modes).** FCC monatomic centrosymmetric crystals (Rule 31), orthogonal fully
+periodic box, ≥ 2 grains, no multiphase / doping / `mdf_target` / `voxel_import`. N = 1 single crystals,
+nanotwinned films and CSL bicrystals are the separate `twins.mode: commensurate` (§10.1). With few TRDs
+(N ≲ 10) several TRDs touch their own periodic image: see G32.
+
+### 10.1 Commensurate mode (`twins.mode: commensurate`)
+
+**Why it exists.** A crystal with a random orientation is not periodic with a periodic box: wherever a
+grain wraps onto its own image the join is a rigid-translation boundary of misfit
+ε0 = s − (nearest lattice vector of R·a·FCC), |ε0| ≤ a/2 (the *self-join* defect, G32). It is a property of
+the box, not of the twin code, and no twin construction removes it (it can only be inherited). The
+commensurate mode removes it **by definition**: the box vectors are exact vectors of the crystal lattice
+(N = 1) or of the coincidence-site lattice of the two grains (N = 2), so the misfit is exactly 0 (the
+generalisation of `box.cells`, G14, to twinned and bicrystal models). Box, orientations and twin planes are
+derived from discrete parameters; nothing is typed in as a real number that must be "commensurate".
+
+**Conventions (explicit, written to `resolved_config.yaml`).** Lengths in Å, `a` = the cubic lattice parameter
+of the `crystal:` block, `d111 = a/√3`. `R` is the crystal→lab rotation of grainsmith, atom = c + R·a·(T + f);
+its rows are the lab axes in the crystal frame; quaternions are scalar-first. Films: x‖[1-10] (a/√2 per cell),
+y‖[11-2] (a√6/2 per cell), z‖[111]; the lattice origin sits at z = −d111/2 so no atomic layer lies on a box
+face. Bicrystals: x = boundary normal [h k 0], y = [-k h 0], z = [001] of grain 1. Single crystals: cubic axes.
+Exact arithmetic: lattice membership of box vectors is decided with rational numbers in a/2 units
+(`D3 = {v ∈ Z³, Σv even}`), not with a tolerance.
+
+**Derived and verified results** (no open-literature source for items 2–4 was found: they are derived here
+and verified by the contact audit, by atom-level common-neighbour analysis and by brute force; tests in
+`tests/test_twins_commensurate_*.py`; the validation campaign of the revision is delivered with `STATUS_commensurate.md`):
+
+1. *Σ3 coincidence lattice.* For the mirror `M = I − (2/3) w wᵀ` in a {111} plane (w = (±1,±1,±1)),
+   `M v ∈ D3 ⇔ 3 | (w·v)` for `v ∈ D3`, so `L ∩ ML = {v ∈ L : 3 | w·v}` has index 3. A cubic box whose edges lie
+   in every domain lattice of generation ≤ G needs 3^G cells (sufficient, **not necessary**).
+2. *Mod-3 rule.* Two domains of the same orientation separated by a lamella of mirror-layer separation s differ
+   by the offset 2·s·d111·n; the only lattice vectors parallel to a {111} normal are multiples of 3·d111, so the
+   domains are one continuous crystal iff 3 | s. Consequently **a twin lamella has s ≡ 0 (mod 3) layers**.
+3. *Film stacking rule.* A film is a cyclic stack of twin-plane separations s_1 … s_J (domain 1 = matrix, then
+   its twin, …; z = Σ s_j d111). The domain reached after the twin operations is the matrix lattice shifted along
+   z by 2·Σ_even s·d111; it must coincide with the periodic image shifted by Σ s·d111, hence
+   **Σ_odd s − Σ_even s ≡ 0 (mod 3)**. An odd J wraps the matrix through the periodic boundary; an even J puts a
+   twin plane ON the boundary (a periodic X|T|X|T nanotwin). Equal thickness is *not* sufficient for odd J
+   ([5,5,5] has an extra stacking fault). In this implementation 9729 stacks (J = 1…7: every stack with s = 3…8 for J ≤ 5, 200 random stacks with s = 3…9
+   each for J = 6, 7) satisfy *rule ⇔ contact audit with the requested separations* with no exception (a stack
+   that violates the rule either has an identity misfit or closes only on the other mirror-layer parity, i.e. with
+   different separations); the odd-J rule was first established on 463 stacks at atom level in the small-N study
+   of the CPC revision.
+4. *Periodic twin families.* A single lamella is not invariant under the box translations (its plane has images
+   n·t apart; a truncated slab would end on a box face as an incoherent facet). The exact periodic object is the
+   family of all images: period P | P_n with `P_n = gcd_i |n·t_i| / d111` layers (the image period generated by the
+   periodic box vectors), lamella thickness h ≡ 0 (mod 3), `h ≥ max(s_min, m_min)`, `P − h ≥ max(s_min, m_min)` (so `P ≥ 3⌈lo/3⌉ + lo` with `lo = max(s_min, m_min)`). All plane images fall on
+   atomic layers iff the projections n·t_i/d111 are integers; for generation-g planes of a cubic box this holds
+   for every variant iff 3^(g−1) divides the number of cells (generation 2: n = 18, 27, …).
+5. *Bicrystal (symmetric tilt [001]).* Grain 2 is grain 1 rotated by 180° about the boundary normal (a mirror
+   image for a centrosymmetric lattice); misorientation 2·atan2(k, h), Σ = (h²+k²)/2 for h+k even, else h²+k².
+   Only the LATERAL box vectors must lie in the CSL (otherwise each grain meets its own lateral image through a
+   rigid translation); the length along x is free (each grain a whole number of lattice periods); the periodic
+   wrap produces a second, equivalent boundary (as in periodic supercells with two equivalent boundaries,
+   Korolev 2022, `paper/ref/2022_Korolev.pdf` p. 3). That a periodic bicrystal needs a CSL relation is the basis
+   of CSL-based generators (Cheng et al. 2018, `5_Aimsgb.pdf`; Hadian et al. 2018, `6_GB_code.pdf`); the
+   necessity argument for the lateral vectors and the free x length are derived here and checked by the control
+   with lateral periods ×1.37 / ×0.83 (audit fails). Grain 2's rigid translation is the grid point
+   (`translation_steps`³ points of its conventional cell) with the fewest atom pairs below 0.85 d_nn: a geometric,
+   not an energetic, criterion.
+
+**Contact audit and gates.** After construction every contact is re-classified from the final lattices:
+same-orientation contacts must all be *perfect* continuations (inherited and new-misfit both refused: the
+self-join misfit of the finished model is 0 to round-off, ~1e-15 Å), every {111} Σ3 contact must pass the 3-D
+registry test, no strict Σ3 contact inside a TRD may be off {111}, and every separation s ≥ `s_min`. Gates
+G27–G32 are reused (applicability in `docs/gates.md`); G7 remains the final distance gate. Overlap removal
+acts only at incoherent boundaries (the Σ boundaries and junctions of crossing families); there are zero atom
+pairs below 0.85 d_nn across coherent faces and across periodic faces of one continuous crystal.
+
+**Pieces are bookkeeping.** A periodic lamella cut by the box is several convex pieces (fragments of one
+physical domain joined by perfect or coherent periodic contacts). Pieces thinner than one atomic layer may hold
+0 atoms (the pipeline logs it); they carry no atoms and no defect.
+
+**Limits (stated).** FCC monatomic Fm-3m 4a only; bicrystals are symmetric tilt (hk0)[001] — verified planes
+are listed in `twins_report.md` of each run and in the validation table (Σ5 (310), (210); Σ13 (510), (320);
+Σ17 (410); Σ25 (430), (710); Σ29 (520) were built and passed every gate); twist / asymmetric boundaries
+need other lateral algebra; random-family models are seeded samples, not capacities; geometric validation only
+(no energy, no relaxation, no MD).
+
+## 11. Amorphous cells and P1 crystals (Rule 30, `phase_kind: amorphous`)
+
+grainsmith builds every grain as a rotated copy of one **periodic cell**. For a crystal that is
+the physical picture (one nucleus, one lattice, growth to impingement). Three of its quantities
+presuppose crystal symmetry, and a glass breaks all three:
+
+- *orientation / disorientation / CSL* — defined through the point-group rotations of the
+  crystal; for a P1 cell the group has only the identity, so a computed "misorientation" is a
+  rotation between two arbitrary frames of a structure that has no preferred axes (§2);
+- *the overlap cutoff* — `0.85*d_nn`, with `d_nn` the shortest pair separation in the unit
+  cell (`pipeline._compute_d_nn`). In a crystal that is the nearest-neighbour distance (all
+  neighbours equivalent); in a glass it is an extreme-value statistic of the one cell supplied
+  (A3: `d_nn` = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
+  measures with the same cutoff, so it cannot detect the mismatch;
+- *grain interiors* — a grain larger than the cell repeats the cell, which is harmless for a
+  crystal and an artificial periodicity for a glass (A3: the on-lattice structure factor of a
+  grain rises by the number of cell copies it contains).
+
+An amorphous Cu cell of 640 atoms (benchmarks/A3, grainsmith 1.1.0) was accepted without any
+warning before Rule 30 (`G2 OK: SG 1 P1`, 12/12 gates). spglib cannot distinguish such a cell from
+a genuine low-symmetry **P1 crystal**, so **Rule 30** asks the user: a cell whose spglib-*detected*
+space group is P1 and that holds more than `AMORPHOUS_P1_ATOMS_MIN` (= 64, `constants.py`)
+atoms is refused unless `crystal.phase_kind` says what it is: `crystalline` (a real P1 crystal)
+or `amorphous` (a glass, below). The group tested is the detected one, so CIF files exported
+under a P1 header whose true symmetry is higher (TiO₂ anatase → I4₁/amd, TiNi₃ → P6₃/mmc) are not
+affected. The threshold is a design value: it does not classify (a P1 crystal above it must add
+one line), and its rationale and the shipped-CIF scan behind it are in the docstring of
+`constants.AMORPHOUS_P1_ATOMS_MIN`.
+
+### 11.1 The amorphous mode
+
+`phase_kind: amorphous` (single phase `crystal:` or any `phases[].crystal`) turns the supplied
+periodic cell into a **template of a glass**, not a crystal:
+
+1. **Window, not orientation.** A glass has no crystal orientation, so none is assigned. Every
+   grain of an amorphous phase is a *window of the periodic images of the glass cell*: its atoms
+   are `R(q) A (T + f + t) + c_i` (`T` lattice translations, `f` the cell's atoms, `c_i` the grain
+   seed, `A` the cell matrix), clipped to the grain's cell. The only random elements are the
+   fractional translation `t` (uniform in [0,1)³ — a lattice vector changes nothing, so this is the
+   whole translation space) and, by default (`crystal.amorphous.random_rotation: true`), a
+   Haar-uniform SO(3) rotation `q`. For an isotropic glass the rotation changes no property of a
+   single grain; it is on by default because identically oriented windows are translated copies of
+   ONE periodic structure and would share a common lattice registry between grains. Both are drawn
+   from the dedicated RNG stream `amorphous` (the ninth, appended after `twins`: the eight
+   earlier streams, hence every existing config's output, are bit-identical) and written per grain
+   to `grains.csv` (`glass_shift_a/b/c`, fractional; `glass_q_w..z`, scalar-first active rotation of
+   the cell). The crystal-orientation columns (`q_*`, Euler, axis/angle, hkl/uvw) of an amorphous
+   grain are `nan` / empty: the glass-cell rotation is a record of the construction, not an
+   orientation.
+2. **Boundaries.** Between two amorphous grains `character = "amorphous"` and the misorientation,
+   axis, tilt/twist angle, boundary-plane indices (both sides) and CSL are undefined (`nan`,
+   `(0 0 0)`, empty — the sentinels already used for degenerate and interphase boundaries; `null`
+   in `microstructure.json`). A crystalline–amorphous boundary is `interphase` as for any two
+   phases, with plane indices on the crystalline side only. No `mdf*.csv` / `odf_mtex*.txt` is
+   written for an amorphous phase; `statistics.csv` gains `area_fraction_amorphous`.
+3. **Length scale.** The cutoff expression `<f>*d_nn` resolves, for an amorphous phase, to
+   `<f>*d_ref` with `d_ref = r1`, the centre of the highest 0.02 Å bin of the cell's g(r)
+   (`constants.AMORPHOUS_GR_BIN_A`, to half the smallest perpendicular width of the cell,
+   `AMORPHOUS_GR_RMAX_FRACTION`; reproduces A3's r₁ = 2.47 Å), or `crystal.amorphous.d_ref` if
+   given. The resolution of r₁ is one bin (0.02 Å); a cell of fewer than `AMORPHOUS_GR_ATOMS_MIN`
+   = 200 atoms needs an explicit `d_ref`. The substitution is **written**: `summary.csv`
+   (`d_ref_A`, `d_ref_source`, `glass_r1_A`, `glass_d_min_A`, `overlap,cutoff_length_scale_A` and
+   `_rule`), METHODS.md and gate G33. With several phases the existing semantics holds — one
+   cutoff, `<f>` times the **minimum** over phases of the phase length scale (`d_nn` of a
+   crystalline phase, `d_ref` of an amorphous one); a per-phase-pair cutoff is not implemented, so
+   in a Cu–glass composite the Cu–Cu boundaries also use `0.85 · min(2.556, 2.47)`.
+4. **Intra-grain distance.** Atoms of one grain are exact copies of the cell, so the smallest
+   distance inside a grain is the cell's own shortest pair `d_min` (all periodic images). The
+   overlap stage treats a same-grain pair below the cutoff as a build error; gate **G33** therefore
+   requires `cutoff < d_min` (A3: 2.0995 Å < 2.3278 Å) and every cross-grain pair is judged with the
+   `d_ref`-based cutoff (in A3's geometry the v1.1.1 cutoff left 95 cross-grain pairs between
+   0.85 r_min and 0.85 r₁; none remain).
+5. **Artificial periodicity** — gate **G34** (hard, before the fill): every amorphous grain's
+   diameter must be below the cell's shortest lattice vector (`AMORPHOUS_PERIODICITY_MAX_FRACTION`),
+   else "provide a larger glass cell". The condition is exact in the sense that no two points of
+   such a grain are separated by a nonzero lattice vector, so no two atoms are replicas of each
+   other; it is conservative for elongated grains.
+6. **Diagnostic** — gate **G35** (warn): g(r) of the interior atoms of the output grains against
+   the input cell (relative L2 over the first two shells, boundary shell excluded).
+
+**Refused with an amorphous phase** (resolve Rules 30a–30g): a non-P1 detected cell (a symmetric
+cell is a crystal, 30a), any `orientation.scheme` but `random_uniform` (30b), `mdf_target` (30c),
+`analysis.csl` (30d), `doping` (30e), `twins` (30f); `crystal.amorphous` without
+`phase_kind: amorphous` (30g). With `random_uniform` the crystalline grains of a mixed run draw
+their orientations as if the amorphous grains were crystalline (one draw per grain; the amorphous
+grains' draws are discarded), so adding an amorphous phase does not reshuffle the crystals' orientations.
+
+**Limits (stated).** The glass is whatever the input cell is: grainsmith neither generates nor
+relaxes it (`examples/amorphous/make_synthetic_glass.py` makes a *synthetic model* glass — an RSA +
+Lennard-Jones quench, not a melt-quenched or MD glass); the grains are windows of one cell, so
+their short-range order is that of the cell but their number of distinct environments is bounded by
+the cell size (G34); there is no intergranular amorphous film and no relaxation (geometric
+validation only, no MD); a glass whose `d_min/r1` is below `<f>` needs a smaller factor (G33).
+
 ## References
 
 1. D. P. Bourne, P. J. J. Kok, S. M. Roper, W. D. T. Spanjer, *Laguerre
@@ -773,3 +1199,5 @@ PBC neighbour query) and hard-fails on any violation.
     *Statistically representative three-dimensional microstructures based on
     orthogonal observation sections*, Metall. Mater. Trans. A 35 (2004)
     1969–1979.
+16. M. Unser, *Splines: a perfect fit for signal and image processing*, IEEE
+    Signal Process. Mag. 16(6) (1999) 22–38.

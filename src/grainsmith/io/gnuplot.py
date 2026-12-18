@@ -123,9 +123,14 @@ def _write_edges(path: Path, tess: FlatTessellation,
 
 def _write_gb_points(path: Path, tess: Tessellation, L: np.ndarray,
                      periodic: list[bool], provenance: Provenance) -> Path:
-    from grainsmith.analysis.grains import get_voxel_grid
-    vg = get_voxel_grid(tess, L)
-    faces = vg._gb_faces(periodic)
+    if tess.n_grains == 1:
+        # A single crystal has no grain boundary: skip the voxel grid (the
+        # file keeps its header and has no rows either way).
+        faces: dict = {}
+    else:
+        from grainsmith.analysis.grains import get_voxel_grid
+        vg = get_voxel_grid(tess, L)
+        faces = vg._gb_faces(periodic)
     with atomic_writer(path) as fh:
         fh.write(f"# {provenance.line()}\n")
         fh.write("# x y z grain_i grain_j\n")

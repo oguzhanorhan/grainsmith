@@ -76,6 +76,10 @@ def make_provenance(version: str, timestamp_iso: str, seed: int,
     )
 
 
+_MAX_SOURCE_DATE_EPOCH = 253402300799
+"""9999-12-31T23:59:59Z: ``datetime`` cannot represent a later second."""
+
+
 def source_date_epoch() -> int | None:
     """The reproducible-builds ``SOURCE_DATE_EPOCH`` override, or None.
 
@@ -83,10 +87,11 @@ def source_date_epoch() -> int | None:
     a decimal integer count of seconds since the Unix epoch, interpreted as UTC.
     Unset or empty -> None (the run stamps the real wall clock, as before).
 
-    An unparseable / negative value raises rather than silently falling back to
-    the wall clock: a caller who set the variable is explicitly asking for a
-    frozen clock, and quietly ignoring a typo would produce an output that
-    *looks* reproducible and is not (house rule: no silent fallbacks).
+    An unparseable, negative or beyond-year-9999 value raises rather than
+    silently falling back to the wall clock: a caller who set the variable is
+    explicitly asking for a frozen clock, and quietly ignoring a typo would
+    produce an output that *looks* reproducible and is not (house rule: no
+    silent fallbacks).
     """
     raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     if not raw:
@@ -101,6 +106,11 @@ def source_date_epoch() -> int | None:
     if value < 0:
         raise ConfigError(
             f"SOURCE_DATE_EPOCH must be >= 0, got {value}.")
+    if value > _MAX_SOURCE_DATE_EPOCH:
+        raise ConfigError(
+            f"SOURCE_DATE_EPOCH must be <= {_MAX_SOURCE_DATE_EPOCH} "
+            f"(9999-12-31T23:59:59Z, the last second a timestamp can be "
+            f"formatted for), got {value}.")
     return value
 
 

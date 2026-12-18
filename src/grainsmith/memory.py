@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -58,6 +59,7 @@ from grainsmith.constants import (
     MEMORY_MONITOR_POLL_SECONDS,
     MEMORY_SOFT_WARN_FRACTION,
 )
+from grainsmith.errors import ConfigError
 
 if TYPE_CHECKING:
     from grainsmith.config.schema import RunConfig
@@ -410,6 +412,11 @@ class MemoryMonitor:
 
     def __init__(self, max_rss_gb: float | None = None,
                  poll_interval: float = MEMORY_MONITOR_POLL_SECONDS) -> None:
+        if max_rss_gb is not None and not (
+                math.isfinite(float(max_rss_gb)) and float(max_rss_gb) > 0.0):
+            raise ConfigError(
+                f"max_rss_gb must be a positive, finite number of GB, "
+                f"got {max_rss_gb!r}")
         self.poll_interval = poll_interval
         self.peak_bytes: int = 0
         self.tripped: bool = False

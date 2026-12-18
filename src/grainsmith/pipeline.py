@@ -80,6 +80,15 @@ class CrystalData:
     d_nn: float                  # ideal-crystal nearest-neighbor distance (Å)
     rho_atom: float              # ideal-crystal atom density (atoms/Å³)
     density_g_cm3: float         # mass density (NaN if a mass is unknown)
+    glass: Any = None            # atoms.amorphous.GlassCell for phase_kind: amorphous, else None
+
+    @property
+    def d_ref(self) -> float:
+        """Length scale the overlap-cutoff expression ``<f>*d_nn`` resolves
+        to: the crystal's ``d_nn`` (its bond length), or -- for an amorphous
+        phase -- the glass' g(r) first peak / the user's ``d_ref`` (``d_nn``
+        is then only the cell's own shortest pair)."""
+        return self.d_nn if self.glass is None else self.glass.d_ref_A
 
 
 @dataclass
@@ -103,6 +112,7 @@ class RunResult:
     statistics: dict[str, dict[str, Any]] | None = None  # §5 sections
     peak_rss_bytes: float | None = None  # optional total-RSS monitor (memory.py)
     provenance: Any = None           # io.common.Provenance for this run
+    twins: Any = None                # tessellation.twins.result.TwinResult (twins: runs)
 
 
 # ---------------------------------------------------------------------------
@@ -152,15 +162,18 @@ def _available_cpus() -> int:
         return os.cpu_count() or 1
 
 
-def _family_from_sg(number: int) -> str:
-    """Map ITA space-group number (1–230) to crystal family name.
+def _family_from_sg(number: int, setting: str | None = None) -> str:
+    """Map ITA space-group number (1–230) + setting to crystal family name.
 
     Thin wrapper kept for call-site stability; the mapping itself (shared
-    with the CIF loader, crystal/cif.py) lives in
-    ``crystal.cell.family_from_sg``.
+    with the CIF loader, crystal/cif.py, and the box.cells path in
+    config/resolve.py) lives in ``crystal.cell.family_from_sg``, which also
+    validates the setting (unknown setting / "R" for a group without a
+    rhombohedral setting -> ConfigError) and picks the rhombohedral and
+    monoclinic-unique-axis families.
     """
     from grainsmith.crystal.cell import family_from_sg
-    return family_from_sg(number)
+    return family_from_sg(number, setting)
 
 
 def _stage_crystal(config: RunConfig) -> CrystalData:
@@ -169,14 +182,21 @@ def _stage_crystal(config: RunConfig) -> CrystalData:
     return _build_crystal(config.crystal, config.output.lammps.masses)
 
 
-def _build_crystal(crystal_cfg, masses_cfg) -> CrystalData:
+def _build_crystal(crystal_cfg, masses_cfg, label: str = "crystal") -> CrystalData:
     """Cell matrix → Wyckoff orbit → spglib round-trip (G2) → point-group
     quaternions → derived quantities d_nn, ρ_atom, mass density (§6.1–6.3).
 
     Takes ONE CrystalConfig so multiphase runs can build a
-    CrystalData per phase."""
+    CrystalData per phase.  For ``phase_kind: amorphous`` the cell's glass
+    metrics (own shortest pair, g(r) first peak, d_ref, lattice extents) are
+    added as ``CrystalData.glass`` (atoms.amorphous); *label* names the block
+    in error messages."""
     from grainsmith.atoms.fill import _compute_d_nn
-    from grainsmith.constants import AMU_PER_A3_TO_G_PER_CM3, ATOMIC_MASSES
+    from grainsmith.constants import (
+        AMU_PER_A3_TO_G_PER_CM3,
+        ATOMIC_MASSES,
+        VERIFY_SYMPREC,
+    )
     from grainsmith.crystal import (
         WyckoffSite,
         cell_matrix,
@@ -191,12 +211,11 @@ def _build_crystal(crystal_cfg, masses_cfg) -> CrystalData:
 
     sg_number = crystal_cfg.space_group.number
     sg_setting = crystal_cfg.space_group.setting
-    family = _family_from_sg(sg_number)
-    # Trigonal R-groups in the rhombohedral (primitive) axis setting take
-    # (a, α) instead of the hexagonal (a, c) — selected via setting: "R".
-    if family == "trigonal" and sg_setting is not None \
-            and sg_setting.upper() == "R":
-        family = "rhombohedral"
+    # The family follows number AND setting (one rule, crystal.cell.family_from_sg,
+    # shared with hall_from_international below): trigonal R-groups with setting
+    # "R" take (a, α) instead of (a, c); monoclinic unique axis a/c take α/γ
+    # instead of β.  An unknown setting is a ConfigError here, not a fall-back.
+    family = _family_from_sg(sg_number, sg_setting)
 
     latt = crystal_cfg.lattice
     params = {
@@ -215,13 +234,20 @@ def _build_crystal(crystal_cfg, masses_cfg) -> CrystalData:
         for s in crystal_cfg.wyckoff_sites
     ]
     basis = expand_wyckoff(sites, rots, trans)
-    dataset = verify_spacegroup(cellpar, basis, sg_number)  # gate G2
+    # Gate G2 at the tolerance the group was determined with: the user's
+    # crystal.cif.symprec for a CIF crystal (also what summary.csv and
+    # METHODS.md report), VERIFY_SYMPREC for the manual space-group path.
+    g2_symprec = (VERIFY_SYMPREC if crystal_cfg.cif is None
+                  else crystal_cfg.cif.symprec)
+    dataset = verify_spacegroup(cellpar, basis, sg_number,
+                                symprec=g2_symprec)  # gate G2
     # G2 extension; non-default settings only warn — spglib letters refer
     # to its standardized description (see verify_wyckoff_letters).
     verify_wyckoff_letters(
         [(s.coords, s.letter) for s in crystal_cfg.wyckoff_sites],
         basis, dataset["wyckoffs"],
         strict=sg_setting is None,
+        sg_number=sg_number,
     )
 
     A = cell_matrix(cellpar.a, cellpar.b, cellpar.c,
@@ -249,6 +275,22 @@ def _build_crystal(crystal_cfg, masses_cfg) -> CrystalData:
         log.warning("No atomic mass for %s - density reported as NaN "
                     "(add output.lammps.masses).", exc)
 
+    glass = None
+    if crystal_cfg.phase_kind == "amorphous":
+        from grainsmith.atoms.amorphous import glass_cell_info
+
+        am_cfg = crystal_cfg.amorphous
+        cart = (A @ np.asarray(basis.frac, dtype=np.float64).T).T
+        glass = glass_cell_info(
+            cart, A, d_nn,
+            d_ref_user=None if am_cfg is None else am_cfg.d_ref,
+            random_rotation=True if am_cfg is None else am_cfg.random_rotation,
+            label=label)
+        log.info("amorphous cell: %d atoms, own shortest pair %.4f A, g(r) "
+                 "first peak r1 %.4f A, d_ref %.4f A [%s], shortest lattice "
+                 "vector %.3f A", glass.n_atoms, glass.d_min_A, glass.r1_A,
+                 glass.d_ref_A, glass.d_ref_source, glass.l_min_A)
+
     # ASCII-safe log text: Windows consoles often run a non-UTF-8 codepage.
     log.info("crystal: SG %d (%s), %d atoms/cell, d_nn=%.4f A, "
              "rho=%.4f g/cm3, %d proper point-group rotations",
@@ -256,7 +298,7 @@ def _build_crystal(crystal_cfg, masses_cfg) -> CrystalData:
              basis.atoms_per_cell, d_nn, density, len(sym_quats))
     return CrystalData(cellpar=cellpar, A=A, basis=basis,
                        sym_quats=sym_quats, dataset=dataset, d_nn=d_nn,
-                       rho_atom=rho_atom, density_g_cm3=density)
+                       rho_atom=rho_atom, density_g_cm3=density, glass=glass)
 
 
 def _validate_crystal(config: RunConfig) -> list[tuple[str, dict[str, Any]]]:
@@ -266,7 +308,8 @@ def _validate_crystal(config: RunConfig) -> list[tuple[str, dict[str, Any]]]:
         return [("crystal", _stage_crystal(config).dataset)]
     assert config.phases is not None  # gate G1 (resolve Rule 21)
     return [
-        (p.name, _build_crystal(p.crystal, config.output.lammps.masses).dataset)
+        (p.name, _build_crystal(p.crystal, config.output.lammps.masses,
+                                f"phases[{p.name}].crystal").dataset)
         for p in config.phases
     ]
 
@@ -376,7 +419,9 @@ def _apply_runtime_limits(
 
 
 def _curved_cfg(config: RunConfig) -> CurvedBoundaryConfig:
-    return config.boundaries.curved or CurvedBoundaryConfig()
+    from grainsmith.config.resolve import resolve_curved_block
+
+    return resolve_curved_block(config.boundaries.curved)
 
 
 def _stage_tessellation(
@@ -511,6 +556,13 @@ def _stage_tessellation(
     # base is an intermediate object whose grain shapes never reach outputs.
     base: Any
     if sdot is not None:
+        if curved.base in ("additive_weights", "anisotropic"):
+            # resolve Rule 10 rejects this at G1; kept here so a programmatic
+            # caller cannot get the base silently replaced either.
+            raise ConfigError(
+                "grains.size_distribution replaces the warp base by a "
+                "volume-fitted power diagram, so boundaries.curved.base "
+                f"{curved.base!r} would be discarded (use 'flat' or 'power').")
         base = sdot.tess          # volume-fitted power base (never guards
         # at construction; stamped anyway, for consistency).
         base.memory_limit_bytes = limit_bytes
@@ -560,6 +612,10 @@ def _stage_voxel_import(config: RunConfig):
         vi.file, dataset=vi.dataset, relabel=vi.relabel,
         euler_dataset=vi.euler_dataset,
     )
+    # the digest resolved into the configuration must still be the file that was just read (a streamed
+    # re-hash: the field can be a multi-GB HDF5 container)
+    from grainsmith.config.resolve import verify_input_digest
+    verify_input_digest(vi.file, vi.sha256, "boundaries.voxel_import")
     tess = VoxelTessellation(
         labels, np.asarray(config.box.lengths, dtype=np.float64),
         config.box.periodic,
@@ -758,6 +814,7 @@ def _stage_mdf(config: RunConfig, tess, quats: np.ndarray,
         quats, pairs, pair_areas, edges, target, ref, sym_quats,
         mdf_cfg.annealing_steps, mdf_cfg.t0, mdf_cfg.cooling, rng,
         grain_volumes=grain_volumes, odf_drift_max=mdf_cfg.odf_drift_max,
+        t_end=mdf_cfg.t_end,
     )
     return quats[res.permutation], res
 
@@ -767,13 +824,81 @@ def _stage_mdf(config: RunConfig, tess, quats: np.ndarray,
 # ---------------------------------------------------------------------------
 
 
+def _stage_twins(config: RunConfig, tess, quats: np.ndarray, crystal: CrystalData,
+                 rng_bundle):
+    """Coherent-twin construction (``twins:`` block; docs/physics.md).
+
+    Every grain of the already-built tessellation becomes a twin-related domain (TRD)
+    and is cut into {111} lamellae by the ``twins`` RNG stream; returns the
+    ``TwinResult`` whose ``tess`` / ``quats`` replace the TRD-level ones for the fill.
+    Safety belt on the crystal: the construction mirrors a MONATOMIC FCC lattice, so the
+    cell matrix must be a*I and the basis exactly the four FCC sites (Rule 31 checks the
+    config; this checks what the crystal stage actually built).
+    """
+    from grainsmith.errors import ConfigError
+    from grainsmith.tessellation.flat import FlatTessellation
+    from grainsmith.tessellation.twins import params_from_config
+    from grainsmith.tessellation.twins.builder import build_exact
+    from grainsmith.tessellation.twins.crystallography import BASIS_FCC
+
+    assert config.twins is not None
+    a = float(crystal.A[0, 0])
+    frac = np.round(np.asarray(crystal.basis.frac, dtype=np.float64) % 1.0, 9) % 1.0
+    ref = np.round(BASIS_FCC % 1.0, 9)
+    same = (frac.shape == ref.shape
+            and sorted(map(tuple, frac.tolist())) == sorted(map(tuple, ref.tolist())))
+    if not (np.allclose(crystal.A, a * np.eye(3), atol=1e-9, rtol=0) and same):
+        raise ConfigError(
+            "twins: the crystal stage did not produce the conventional FCC cell "
+            "(A = a*I with the four sites 0 0 0 / 1/2 1/2 0 / 1/2 0 1/2 / 0 1/2 1/2); "
+            "the coherent-twin construction needs exactly that lattice.")
+    params = params_from_config(config.twins, a)
+    if isinstance(tess, FlatTessellation):
+        return build_exact(tess, quats, params, rng_bundle.twins)
+    from grainsmith.tessellation.twins.sampled import build_sampled
+    return build_sampled(tess, quats, params, rng_bundle.twins,
+                         np.asarray(config.box.lengths, dtype=np.float64))
+
+
+def _stage_twins_commensurate(config: RunConfig, plan, crystal: CrystalData, rng_bundle):
+    """Commensurate mode (``twins.mode: commensurate``): build the slab TRDs, the twin planes
+    and the audit on the exact engine; stochastic choices (random film stack, random families)
+    use the ``twins`` stream, the bicrystal translation scan is a deterministic grid."""
+    from grainsmith.errors import ConfigError
+    from grainsmith.tessellation.twins.commensurate import build_commensurate, params_from_config
+    from grainsmith.tessellation.twins.crystallography import BASIS_FCC
+
+    assert config.twins is not None and config.twins.commensurate is not None
+    a = float(crystal.A[0, 0])
+    frac = np.round(np.asarray(crystal.basis.frac, dtype=np.float64) % 1.0, 9) % 1.0
+    ref = np.round(BASIS_FCC % 1.0, 9)
+    same = (frac.shape == ref.shape
+            and sorted(map(tuple, frac.tolist())) == sorted(map(tuple, ref.tolist())))
+    if not (np.allclose(crystal.A, a * np.eye(3), atol=1e-9, rtol=0) and same):
+        raise ConfigError(
+            "twins: the crystal stage did not produce the conventional FCC cell (A = a*I with "
+            "the four sites 0 0 0 / 1/2 1/2 0 / 1/2 0 1/2 / 0 1/2 1/2); the commensurate "
+            "construction needs exactly that lattice.")
+    params = params_from_config(config.twins, a)
+    # the bicrystal translation scan counts the pairs the overlap removal will act on: the configured cutoff
+    # (default 0.85 d_nn, the scan's own default bit for bit); without overlap removal the scan keeps its default
+    from grainsmith.atoms.overlap import resolve_cutoff
+    orc = config.boundaries.overlap_removal
+    cutoff = resolve_cutoff(orc.cutoff, d_nn=a / float(np.sqrt(2.0))) if orc.enabled else None
+    return build_commensurate(plan, config.twins.commensurate, params, rng_bundle.twins,
+                              overlap_cutoff_A=cutoff)
+
+
 def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
                 quats: np.ndarray, rng_bundle, jobs: int = 1,
-                phase_of: np.ndarray | None = None):
+                phase_of: np.ndarray | None = None,
+                window_shift: dict[int, np.ndarray] | None = None):
     """Per-grain compact-home-cell lattice fill (§6.8), optionally
     process-parallel (§13).  Each grain draws from its own deterministic
     occupancy stream, so the result is identical for every *jobs* value.
-    Multiphase runs build each grain with ITS phase's crystal."""
+    Multiphase runs build each grain with ITS phase's crystal.
+    *window_shift* ``{grain_id: t}`` (amorphous grains only): the translation
+    of the periodic glass cell in fractional coordinates (atoms.amorphous)."""
     from grainsmith.atoms.fill import AtomBlock, fill_grains, fill_grains_phases
 
     # box.cells: L is only consulted for non-periodic-axis clipping in
@@ -800,6 +925,7 @@ def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
             crystal.A, quats, L, periodic,
             rngs=rng_bundle.occupancy_streams(n),
             store_margin=False, a_clip=a_clip, jobs=jobs,
+            window_shift=window_shift,
         )
     else:
         blocks = fill_grains_phases(
@@ -811,6 +937,7 @@ def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
             quats, L, periodic,
             rngs=rng_bundle.occupancy_streams(n),
             store_margin=False, a_clip=a_clip, jobs=jobs,
+            window_shift=window_shift,
         )
     for i, block in enumerate(blocks):
         if len(block) == 0:
@@ -823,12 +950,14 @@ def _stage_fill(config: RunConfig, tess, crystals: list[CrystalData],
 
 
 def _stage_overlap(config: RunConfig, atoms, tess, d_nn: float,
-                   cell_matrix: np.ndarray | None = None, jobs: int = 1):
+                   cell_matrix: np.ndarray | None = None, jobs: int = 1,
+                   record_images: bool = False):
     """GB overlap removal (§6.9).  Returns (atoms, ledger|None, cutoff|None).
 
     *cell_matrix*, when given (``box.cells``), routes the periodic
     neighbor search through the general triclinic path (see
-    ``atoms.overlap.remove_overlaps``).
+    ``atoms.overlap.remove_overlaps``).  *record_images* books the periodic image of every
+    deleted pair in the ledger (twin runs: gate G28).
     """
     from grainsmith.atoms.overlap import remove_overlaps, resolve_cutoff
 
@@ -841,7 +970,7 @@ def _stage_overlap(config: RunConfig, atoms, tess, d_nn: float,
          else np.asarray(config.box.lengths, dtype=np.float64))
     atoms, ledger = remove_overlaps(
         atoms, tess, cutoff, ov.policy, config.box.periodic, L,
-        cell_matrix=cell_matrix, jobs=jobs,
+        cell_matrix=cell_matrix, jobs=jobs, record_images=record_images,
     )
     log.info("overlap: %d atoms deleted (cutoff %.4g A, policy %s)",
              ledger.total_deleted, cutoff, ov.policy)
@@ -898,11 +1027,22 @@ def _analysis_voxel_grid(config: RunConfig, tess):
     boundaries.csv would silently use the tessellation's own 'auto' grid while
     grains.csv/statistics.csv use the explicit one (a cross-file desync whenever
     the user overrides ``analysis.voxel_grid``).
+
+    ``voxel_import`` is the exception: the imported label field IS the geometry
+    (``fill`` atomizes it, ``boundaries.csv`` / ``mdf.csv`` / G12 / G23 read
+    ``tess.voxel_grid`` through ``get_voxel_grid``), so its own grid is the
+    analysis grid whatever ``analysis.voxel_grid`` says — an integer would only
+    resample the field by nearest lookup (no information gained at a finer grid,
+    small grains lost at a coarser one) and used to split the consumers between
+    two grids.  resolve.py warns that the integer is ignored.
     """
     from grainsmith.analysis.grains import get_voxel_grid
     from grainsmith.tessellation.voxel import build_voxel_grid, voxel_grid_shape
+    from grainsmith.tessellation.voxel_import import VoxelTessellation
 
     L = np.asarray(config.box.lengths, dtype=np.float64)
+    if isinstance(tess, VoxelTessellation):
+        return tess.voxel_grid
     if isinstance(config.analysis.voxel_grid, int):
         # Only curved backends carry a ``_voxel`` slot; flat/single use exact
         # geometry and never share a grid, so build fresh for them.
@@ -950,6 +1090,27 @@ def _version_rows() -> list[tuple[str, str]]:
     ]
 
 
+def _glass_summary_rows(section: str, c: CrystalData) -> list[tuple[str, str, Any]]:
+    """summary.csv rows of one amorphous phase (written only for
+    ``phase_kind: amorphous``): the glass cell's own shortest pair, the g(r)
+    first peak, the length scale ``d_ref`` the overlap cutoff resolves to and
+    where it came from, the lattice extents that gate G34 uses."""
+    g = c.glass
+    assert g is not None
+    return [
+        (section, "phase_kind", "amorphous"),
+        (section, "glass_d_min_A", g.d_min_A),
+        (section, "glass_r1_A", g.r1_A),
+        (section, "d_ref_A", g.d_ref_A),
+        (section, "d_ref_source", g.d_ref_source),
+        (section, "glass_gr_bin_A", g.gr_bin_A),
+        (section, "glass_gr_rmax_A", g.gr_rmax_A),
+        (section, "glass_shortest_lattice_vector_A", g.l_min_A),
+        (section, "glass_min_perpendicular_width_A", g.w_min_A),
+        (section, "random_rotation", g.random_rotation),
+    ]
+
+
 def _summary_rows(
     config: RunConfig, provenance, crystals: list[CrystalData], tess,
     msd: float, cutoff, type_map: dict[str, int],
@@ -961,6 +1122,7 @@ def _summary_rows(
     phase_achieved: np.ndarray | None = None,
     curvature_rows: list | None = None,
     doping_rows: list | None = None,
+    twin_rows: list | None = None,
     environment: dict[str, str] | None = None,
     statistics: dict[str, dict[str, Any]] | None = None,
     memory_report: dict[str, Any] | None = None,
@@ -973,9 +1135,9 @@ def _summary_rows(
     from grainsmith.constants import AMU_PER_A3_TO_G_PER_CM3
     from grainsmith.io.lammps import _resolve_masses
     from grainsmith.io.reports import summary_mapping_rows
-    from grainsmith.qa import nominal_composition
+    from grainsmith.qa import free_wall_k, nominal_composition
     from grainsmith.tessellation.flat import FlatTessellation
-    from grainsmith.tessellation.warp import WarpTessellation
+    from grainsmith.tessellation.warp import is_warp_geometry
 
     crystal = crystals[0]
 
@@ -1048,6 +1210,11 @@ def _summary_rows(
                  (export_volume - material_volume) / export_volume))
 
     rows.append(("grains", "number", tess.n_grains))
+    from grainsmith.analysis.statistics import crystal_domain_count
+    n_domains = crystal_domain_count(tess)
+    if n_domains is not None:
+        # the pieces of a twin run joined by perfect contacts are one crystal: the grain statistics count these
+        rows.append(("grains", "n_crystal_domains", n_domains))
     rows.append(("grains", "min_seed_distance_A", msd))
     rows.append(("grains", "lloyd_iterations", config.grains.lloyd_iterations))
 
@@ -1070,6 +1237,8 @@ def _summary_rows(
                      crystal.basis.atoms_per_cell))
         rows.append(("crystal", "density_g_cm3", crystal.density_g_cm3))
         rows.append(("crystal", "d_nn_A", crystal.d_nn))
+        if crystal.glass is not None:
+            rows.extend(_glass_summary_rows("crystal", crystal))
         if config.crystal.cif is not None:
             rows.append(("crystal", "cif_file", config.crystal.cif.file))
             rows.append(("crystal", "cif_symprec", config.crystal.cif.symprec))
@@ -1090,6 +1259,8 @@ def _summary_rows(
             rows.append((sec, "atoms_per_cell", c.basis.atoms_per_cell))
             rows.append((sec, "density_g_cm3", c.density_g_cm3))
             rows.append((sec, "d_nn_A", c.d_nn))
+            if c.glass is not None:
+                rows.extend(_glass_summary_rows(sec, c))
             rows.append((sec, "fraction_target", pc.fraction))
             if pc.crystal.cif is not None:
                 rows.append((sec, "cif_file", pc.crystal.cif.file))
@@ -1128,13 +1299,16 @@ def _summary_rows(
             # gaussian + correlation_length is the complete row set --
             # hurst/l_min/l_max/hurst_estimated apply only to the
             # self_affine spectrum, which this branch never sees.
-            rows.append(("tessellation", "base", curved.base))
+            # the base the warp actually displaces: a size_distribution replaces
+            # 'flat' by the volume-fitted power diagram (_stage_tessellation)
+            rows.append(("tessellation", "base",
+                         "power" if sdot_res is not None else curved.base))
             rows.append(("tessellation", "amplitude_A", curved.amplitude))
             rows.append(("tessellation", "spectrum", curved.spectrum))
             rows.append(("tessellation", "correlation_length_A",
                          curved.correlation_length))
             rows.append(("tessellation", "a_clip_A", msd / 4.0))
-            if isinstance(tess, WarpTessellation):
+            if is_warp_geometry(tess):
                 rows.append(("tessellation", "max_grad_u", tess.grad_max))
         elif curved.method == "additive_weights":
             rows.append(("tessellation", "weight_sigma_A",
@@ -1231,7 +1405,13 @@ def _summary_rows(
         rows.append(("mdf", "annealing_steps", mdf_res.n_steps))
         rows.append(("mdf", "swaps_accepted", mdf_res.n_accepted))
         rows.append(("mdf", "t0", mdf_cfg.t0))
+        # `cooling` echoes the CONFIGURED value ("auto" or the legacy fixed
+        # ratio); `cooling_ratio` / `t_final` are the schedule actually used
+        # (T_k = t0 * cooling_ratio**k, t_final = T_(n-1)) so a reader never
+        # has to re-derive the auto schedule.
         rows.append(("mdf", "cooling", mdf_cfg.cooling))
+        rows.append(("mdf", "cooling_ratio", mdf_res.cooling_ratio))
+        rows.append(("mdf", "t_final", mdf_res.t_final))
         rows.append(("mdf", "n_bins", len(mdf_res.bin_edges) - 1))
         rows.append(("mdf", "theta_max_deg", float(mdf_res.bin_edges[-1])))
         rows.append(("mdf", "chi2_initial", mdf_res.chi2_initial))
@@ -1349,9 +1529,12 @@ def _summary_rows(
         if config.crystal is None:
             # Multiphase: same section-per-phase split _summary_rows
             # already uses above (`for p, (pc, c) in
-            # enumerate(zip(config.phases, crystals, ...))`).
+            # enumerate(zip(config.phases, crystals, ...))`).  Amorphous
+            # phases have no ODF and are not in the gate's tuple.
             assert config.phases is not None  # gate G1 (resolve Rule 21)
-            for p, pc in enumerate(config.phases):
+            crystalline = [pc for pc, c in zip(config.phases, crystals,
+                                               strict=True) if c.glass is None]
+            for p, pc in enumerate(crystalline):
                 _g26_rows(m26[p], f"_{pc.name}")
         else:
             _g26_rows(m26, "")
@@ -1361,6 +1544,24 @@ def _summary_rows(
         rows.append(("overlap", "cutoff_A", cutoff))
         rows.append(("overlap", "policy",
                      config.boundaries.overlap_removal.policy))
+        if any(c.glass is not None for c in crystals):
+            # Never silent: the expression '<f>*d_nn' resolved against d_ref
+            # (g(r) first peak / user value) for the amorphous phase(s).
+            names = (["crystal"] if config.phases is None
+                     else [pc.name for pc in config.phases])
+            rows.append(("overlap", "cutoff_length_scale_A",
+                         min(c.d_ref for c in crystals)))
+            rows.append(("overlap", "cutoff_length_scale_rule",
+                         "'<f>*d_nn' resolves to <f>*min over phases of the "
+                         "phase length scale: d_nn for a crystalline phase, "
+                         "d_ref for an amorphous phase (" + "; ".join(
+                             f"{nm}: " + (f"d_ref={c.glass.d_ref_A:.6g} A "
+                                          f"[{c.glass.d_ref_source}], own "
+                                          f"shortest pair {c.glass.d_min_A:.6g} A"
+                                          if c.glass is not None
+                                          else f"d_nn={c.d_nn:.6g} A")
+                             for nm, c in zip(names, crystals, strict=True))
+                         + ")"))
 
     rows.append(("atoms", "n_generated", n_generated))
     rows.append(("atoms", "n_deleted", n_deleted))
@@ -1389,13 +1590,33 @@ def _summary_rows(
                      species_masses.get(sp, 0.0) / total_mass
                      if total_mass > 0.0 else float("nan")))
 
+    # MATERIAL density: the atoms of a box with free (non-periodic) faces include BOTH wall planes of
+    # a commensurate crystal, which carry 2^(-k) of a site's volume (k = free walls the atom sits ON,
+    # the weight G8 uses), so a literal len(atoms)/V reads an ideal slab 5 % too dense.  The
+    # weights are taken from the FINAL atoms' positions in the material box [0, L] (the writers
+    # shift COPIES by vacuum/2; atoms.pos is never shifted).  Without an atom on a wall (every fully
+    # periodic run, every random-orientation run) the counts below ARE len(atoms) and total_mass.
+    # mass_total_amu and the export rows stay literal (the atoms of the file, the exported box).
+    material_count: float = len(atoms)
+    material_mass = total_mass
+    if not all(config.box.periodic):
+        k_wall = free_wall_k(atoms.pos, material_lengths, config.box.periodic)
+        if np.any(k_wall):
+            w_atom = np.ldexp(1.0, -k_wall)
+            species_u, species_inv = np.unique(atoms.species, return_inverse=True)
+            w_species = np.bincount(species_inv.ravel(), weights=w_atom,
+                                    minlength=len(species_u))
+            material_count = float(np.sum(w_atom))
+            material_mass = float(sum(w * mass_map[sp] for sp, w
+                                      in zip(species_u.tolist(), w_species.tolist(),
+                                             strict=True)))
     rows.append(("atoms", "mass_total_amu", total_mass))
     rows.append(("atoms", "number_density_material_per_A3",
-                 len(atoms) / material_volume))
+                 material_count / material_volume))
     rows.append(("atoms", "number_density_export_per_A3",
                  len(atoms) / export_volume))
     rows.append(("atoms", "density_material_g_cm3",
-                 total_mass / material_volume * AMU_PER_A3_TO_G_PER_CM3))
+                 material_mass / material_volume * AMU_PER_A3_TO_G_PER_CM3))
     rows.append(("atoms", "density_export_g_cm3",
                  total_mass / export_volume * AMU_PER_A3_TO_G_PER_CM3))
 
@@ -1411,6 +1632,8 @@ def _summary_rows(
 
     if doping_rows:
         rows.extend(doping_rows)
+    if twin_rows:
+        rows.extend(twin_rows)
 
     # Only gates that actually RAN get a row -- a deliberate contract, pinned
     # by tests/test_end_to_end.py::test_flat_all_gates_and_outputs (a flat run
@@ -1481,7 +1704,7 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
                        provenance) -> list[Path]:
     """verbose ≥ 3 diagnostic dumps (§8.6) into <outdir>/diagnostics/."""
     from grainsmith.io.common import fmt
-    from grainsmith.tessellation.warp import WarpTessellation
+    from grainsmith.tessellation.warp import is_warp_geometry
 
     diag = outdir / "diagnostics"
     diag.mkdir(parents=True, exist_ok=True)
@@ -1495,7 +1718,7 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
             fh.write(f"{i} {int(c)}\n")
     written.append(p)
 
-    if isinstance(tess, WarpTessellation):
+    if is_warp_geometry(tess):
         p = diag / "warp_field_stats.dat"
         u = tess.field  # (3, Nx, Ny, Nz)
         with p.open("w", encoding="utf-8", newline="\n") as fh:
@@ -1504,8 +1727,16 @@ def _write_diagnostics(outdir: Path, config: RunConfig, tess, atoms,
             for ax, name in enumerate("xyz"):
                 fh.write(f"rms_u_{name} "
                          f"{fmt(float(np.sqrt(np.mean(u[ax] ** 2))))}\n")
-            fh.write("max_norm_u "
-                     f"{fmt(float(np.max(np.sqrt(np.sum(u ** 2, axis=0)))))}\n")
+            max_norm = float(np.max(np.sqrt(np.sum(u ** 2, axis=0))))
+            fh.write(f"max_norm_u {fmt(max_norm)}\n")
+            # The lines above describe the RAW grid field.  On a free axis the
+            # wall-normal component is tapered to zero at the walls over
+            # D = max(ℓ, 2·max‖u‖) (tessellation/warp.py, module docstring);
+            # record D only when a free axis exists.
+            if not all(config.box.periodic):
+                taper = max(float(_curved_cfg(config).correlation_length),
+                            2.0 * max_norm)
+                fh.write(f"wall_taper_length {fmt(taper)}\n")
         written.append(p)
 
     if config.boundaries.geometry != "flat":
@@ -1644,6 +1875,7 @@ def run(config: RunConfig, jobs: int = 1,
     from grainsmith.qa import (
         GateResult,
         QAGates,
+        free_wall_weighted_count,
         gate_g3_voxel,
         gate_g7_min_distance,
         gate_g8_atom_count,
@@ -1779,12 +2011,16 @@ def run(config: RunConfig, jobs: int = 1,
         periodic = config.box.periodic
         flat = config.boundaries.geometry == "flat"
         vox_import = config.boundaries.geometry == "voxel_import"
+        commensurate_mode = (config.twins is not None
+                             and config.twins.mode == "commensurate")
+        comm_plan = None
 
         # --- crystal (G2; one per phase for multiphase runs) ---
         t = time.perf_counter()
         phase_names: list[str] | None = None
         if config.phases is not None:
-            crystals = [_build_crystal(p.crystal, config.output.lammps.masses)
+            crystals = [_build_crystal(p.crystal, config.output.lammps.masses,
+                                       f"phases[{p.name}].crystal")
                         for p in config.phases]
             phase_names = [p.name for p in config.phases]
             # Requested SG numbers precomputed: a comprehension cannot host
@@ -1814,6 +2050,11 @@ def run(config: RunConfig, jobs: int = 1,
                         f"{crystals[0].dataset['number']} == requested "
                         f"{config.crystal.space_group.number}"))
         crystal = crystals[0]   # representative for single-phase paths
+        # Amorphous phases (Rule 30): per-phase flags; every branch below that
+        # is specific to a glass is guarded by `any_amorphous`, so a purely
+        # crystalline run takes exactly the code path it always did.
+        amorph_flags = [c.glass is not None for c in crystals]
+        any_amorphous = any(amorph_flags)
         timings["crystal"] = time.perf_counter() - t
 
         relabel_map: dict[int, int] | None = None
@@ -1857,6 +2098,30 @@ def run(config: RunConfig, jobs: int = 1,
                                 "strict_connectivity=false)"))
             gates.record(GateResult(
                 "G6", True, message="n/a (no warp field)"))
+        elif commensurate_mode:
+            # --- commensurate mode (twins.mode: commensurate): N = 1 / N = 2 slab TRDs whose
+            #     box vectors are exact lattice vectors.  No seeding, no random orientation:
+            #     box, orientations and TRDs follow from the discrete parameters (Rules 36-40);
+            #     the twin planes and the grain-2 translation are built in the twins stage. ---
+            from grainsmith.tessellation.twins.commensurate import make_plan
+            from grainsmith.tessellation.twins.commensurate.slabs import SlabTessellation
+
+            t = time.perf_counter()
+            assert config.twins is not None and config.twins.commensurate is not None
+            comm_plan = make_plan(config.twins.commensurate, float(crystal.A[0, 0]),
+                                  config.twins.s_min, config.twins.m_min)
+            n = comm_plan.n_grains
+            msd = wigner_seitz_radius(float(np.prod(L)), n)   # informative
+            tess = SlabTessellation(comm_plan.slabs, comm_plan.L)
+            sdot_res = None
+            timings["tessellation"] = time.perf_counter() - t
+            rel = abs(tess.total_volume() - float(np.prod(L))) / float(np.prod(L))
+            gates.record(GateResult(
+                "G3", True, measured=rel,
+                message="commensurate slabs: cell volumes sum to the box volume exactly"))
+            for _g in ("G4", "G5", "G6"):
+                gates.record(GateResult(
+                    _g, True, message="n/a (commensurate slab parents: exact planar slabs)"))
         elif config.grains.number == 1:
             # --- single crystal: trivial backend,
             #     NO seeding (centre seed, no rng consumption), exact
@@ -2088,16 +2353,74 @@ def run(config: RunConfig, jobs: int = 1,
                              == "volume"))
         grain_vols = grain_volumes(tess, L) if need_vols else None
 
+        # --- amorphous grains (Rule 30): which grains are windows of a glass,
+        #     and gate G34 (HARD) BEFORE any atom is generated: no amorphous
+        #     grain may be large enough to contain two exact replicas of its
+        #     glass cell (atoms.amorphous, constants.AMORPHOUS_PERIODICITY_*) ---
+        amorph_mask: np.ndarray | None = None
+        if any_amorphous:
+            from grainsmith.atoms.amorphous import grain_extents
+            from grainsmith.constants import AMORPHOUS_PERIODICITY_MAX_FRACTION
+            from grainsmith.qa import gate_g34_glass_periodicity
+
+            phase_idx_of = (np.zeros(n, dtype=np.intp) if phase_of is None
+                            else np.asarray(phase_of, dtype=np.intp))
+            amorph_mask = np.asarray(amorph_flags, dtype=bool)[phase_idx_of]
+            g34_rows = []
+            for p_idx, c in enumerate(crystals):
+                if c.glass is None:
+                    continue
+                gids = np.flatnonzero(amorph_mask & (phase_idx_of == p_idx))
+                g34_rows.append({
+                    "name": phase_names[p_idx] if phase_names else "crystal",
+                    "l_min": c.glass.l_min_A, "grain_ids": gids,
+                    "diameters": grain_extents(tess, gids)})
+            gates.require(gate_g34_glass_periodicity(
+                g34_rows, AMORPHOUS_PERIODICITY_MAX_FRACTION))
+
         # --- orientation ---
         t = time.perf_counter()
-        quats, component_of = _stage_orientation(
-            config, n, crystal.A, rng.orientation,
-            imported_quats=imported_quats, grain_volumes=grain_vols)
+        if commensurate_mode:
+            # orientations are DERIVED from the geometry (film z||[111], bicrystal (hk0)[001]);
+            # nothing is sampled, no rng stream is consumed
+            assert comm_plan is not None
+            quats, component_of = comm_plan.quats(), None
+        else:
+            quats, component_of = _stage_orientation(
+                config, n, crystal.A, rng.orientation,
+                imported_quats=imported_quats, grain_volumes=grain_vols)
         timings["orientation"] = time.perf_counter() - t
+
+        # --- amorphous windows: the only draws of the `amorphous` stream.  The
+        #     crystal orientation sampled above for an amorphous grain is
+        #     DISCARDED (random_uniform draws one per grain, so the crystalline
+        #     grains keep exactly the draws they would have had); the grain's
+        #     quaternion slot now holds the rotation of the glass cell, which is
+        #     what the fill needs, and is reported in the glass_q_* columns,
+        #     never as a crystal orientation. ---
+        window_shift: dict[int, np.ndarray] | None = None
+        glass_window: dict[str, np.ndarray] | None = None
+        if amorph_mask is not None:
+            from grainsmith.atoms.amorphous import sample_windows
+
+            ids = np.flatnonzero(amorph_mask)
+            shifts, glass_q = sample_windows(len(ids), rng.amorphous, True)
+            for k, gi in enumerate(ids):
+                g = crystals[int(phase_idx_of[gi])].glass
+                if not g.random_rotation:       # draws are unconditional: the
+                    glass_q[k] = (1.0, 0.0, 0.0, 0.0)   # stream stays aligned
+            quats = np.array(quats, dtype=np.float64, copy=True)
+            quats[ids] = glass_q
+            window_shift = {int(gi): shifts[k] for k, gi in enumerate(ids)}
+            glass_window = {"ids": ids, "shift": shifts, "quat": glass_q}
 
         # --- G14 (warn): single-crystal box/lattice commensurability
         #     — measured on the ROTATED lattice R(q)·A ---
-        if isinstance(tess, SingleCrystalTessellation):
+        # (not evaluated for an amorphous single grain: no crystal lattice to
+        # be commensurate with the box -- no G14 row is written, as for any
+        # gate that did not run)
+        if (isinstance(tess, SingleCrystalTessellation)
+                and amorph_mask is None):
             from grainsmith.orientation.quaternion import quat_to_matrix
             gates.record(gate_g14_commensurate(commensurability_misfit(
                 quat_to_matrix(quats[0]) @ crystal.A, L, periodic,
@@ -2122,21 +2445,98 @@ def run(config: RunConfig, jobs: int = 1,
             else component_of
         )
 
+        # --- twins: cut every TRD into coherent {111} lamellae (twins: runs) ---
+        twin_res = None
+        trd_tess = tess
+        if config.twins is not None:
+            from grainsmith.qa import (
+                gate_g27_twin_closure,
+                gate_g29_twin_thickness,
+                gate_g30_twin_identity,
+                gate_g31_twin_targets,
+                gate_g32_selfjoin,
+            )
+
+            t = time.perf_counter()
+            if commensurate_mode:
+                twin_res = _stage_twins_commensurate(config, comm_plan, crystal, rng)
+            else:
+                twin_res = _stage_twins(config, tess, quats, crystal, rng)
+            tess, quats = twin_res.tess, twin_res.quats
+            n = tess.n_grains
+            _apply_runtime_limits(tess, config, memory_budget)
+            timings["twins"] = time.perf_counter() - t
+            tw_rep = twin_res.report
+            if tw_rep["engine"] == "polytope":
+                gates.require(gate_g27_twin_closure(tw_rep))
+            else:
+                gates.record(GateResult(
+                    "G27", True,
+                    message="n/a (sample-based engine: no exact B-rep closure; the "
+                            "sample bookkeeping is re-measured in the twins report)"))
+            gates.require(gate_g29_twin_thickness(
+                tw_rep, config.twins.s_min, config.twins.m_min))
+            if commensurate_mode:
+                # G30/G32 are HARD here: a commensurate model has no inherited self-join
+                # misfit by definition (docs/gates.md, G27-G32 in commensurate mode)
+                gates.require(gate_g30_twin_identity(tw_rep, strict=True))
+                gates.record(GateResult(
+                    "G31", True,
+                    message="n/a (commensurate mode: explicit construction, no f3/f9 target)"))
+                gates.require(gate_g32_selfjoin(tw_rep, commensurate=True))
+            else:
+                gates.require(gate_g30_twin_identity(tw_rep))
+                gates.record(gate_g31_twin_targets(tw_rep))
+                gates.record(gate_g32_selfjoin(tw_rep))
+            log.info("twins: %d TRDs -> %d pieces; coherent f3 = %.4f (stop: %s)",
+                     twin_res.n_trd, twin_res.n_pieces, tw_rep["f3_coherent"],
+                     tw_rep["build_stop_reason"])
+
         # --- fill ---
         t = time.perf_counter()
         atoms = _stage_fill(config, tess, crystals, quats, rng, jobs=jobs,
-                            phase_of=phase_of)
+                            phase_of=phase_of, window_shift=window_shift)
         n_generated = len(atoms)
         timings["fill"] = time.perf_counter() - t
 
         # --- overlap (G7); "0.85*d_nn" resolves against the SMALLEST
         #     phase d_nn for multiphase runs (conservative) ---
         d_nn_min = min(c.d_nn for c in crystals)
+        # Length scale of the cutoff expression: the crystal d_nn (its bond
+        # length) per crystalline phase, the glass d_ref (g(r) first peak or the
+        # user's value) per amorphous phase -- minimum over phases, the existing
+        # multiphase semantics.  For an all-crystalline run d_ref == d_nn
+        # exactly (CrystalData.d_ref), so nothing changes.
+        d_ref_min = min(c.d_ref for c in crystals)
+        if any_amorphous:
+            from grainsmith.atoms.overlap import resolve_cutoff as _resolve_cutoff
+            from grainsmith.qa import gate_g33_glass_cutoff
+
+            ov_cfg = config.boundaries.overlap_removal
+            if ov_cfg.enabled:
+                # G33 (HARD): the cutoff must lie below the glass' own shortest
+                # pair, or the intra-grain exemption of overlap removal fails.
+                cutoff_pre = _resolve_cutoff(ov_cfg.cutoff, d_nn=d_ref_min)
+                gates.require(gate_g33_glass_cutoff(
+                    [{"name": (phase_names[k] if phase_names else "crystal"),
+                      "d_min": c.glass.d_min_A, "r1": c.glass.r1_A,
+                      "d_ref": c.glass.d_ref_A, "source": c.glass.d_ref_source}
+                     for k, c in enumerate(crystals) if c.glass is not None],
+                    cutoff_pre, ov_cfg.cutoff))
+            else:
+                gates.record(GateResult(
+                    "G33", True, message="n/a (overlap removal disabled)"))
+        # G8 weights the wall atoms: N_eff of the atoms about to go into overlap removal, so
+        # the deleted volume sum_deleted 2^(-k_i) = N_eff(before) - N_eff(host after) can be formed
+        # below in the same frame (the material box [0, L]); a fully periodic box has no wall.
+        n_fill_eff = (free_wall_weighted_count(atoms.pos, L, periodic)
+                      if not all(periodic) else None)
         t = time.perf_counter()
         atoms, ledger, cutoff = _stage_overlap(config, atoms, tess,
-                                               d_nn_min,
+                                               d_ref_min,
                                                cell_matrix=cell_matrix,
-                                               jobs=jobs)
+                                               jobs=jobs,
+                                               record_images=twin_res is not None)
         n_deleted = ledger.total_deleted if ledger is not None else 0
         timings["overlap"] = time.perf_counter() - t
         if cutoff is not None:
@@ -2149,9 +2549,60 @@ def run(config: RunConfig, jobs: int = 1,
 
         atoms = _sort_by_grain(atoms)
 
+        # --- G35 (warn-only): g(r) of the interior atoms of the output
+        #     amorphous grains vs the input glass cell ---
+        if any_amorphous:
+            from grainsmith.atoms.amorphous import (
+                gr_interior_histogram,
+                gr_l2_distance,
+            )
+            from grainsmith.constants import (
+                AMORPHOUS_GR_DIAG_MIN_CENTRES,
+                AMORPHOUS_GR_DIAG_RANGE_R1,
+                AMORPHOUS_GR_DIAG_WARN,
+            )
+            from grainsmith.qa import gate_g35_glass_gr
+
+            g35_rows = []
+            for k, c in enumerate(crystals):
+                if c.glass is None:
+                    continue
+                gl = c.glass
+                name = phase_names[k] if phase_names else "crystal"
+                r_hi = (AMORPHOUS_GR_DIAG_RANGE_R1 * gl.d_ref_A
+                        if gl.diag_edges is None else float(gl.diag_edges[-1]))
+                # interior = at least r_hi from the boundary (see
+                # atoms.amorphous.gr_interior_histogram)
+                shell = r_hi
+                row = {"name": name, "eps": None, "n_centres": 0,
+                       "n_grains": 0, "r_hi": r_hi, "shell": shell}
+                if gl.diag_edges is not None:
+                    gids = np.flatnonzero(
+                        amorph_mask & (phase_idx_of == k))
+                    counts, n_c, n_used = gr_interior_histogram(
+                        atoms.pos, atoms.grain, tess, gids,
+                        gl.diag_edges, shell)
+                    row.update(n_centres=n_c, n_grains=n_used)
+                    if n_c >= AMORPHOUS_GR_DIAG_MIN_CENTRES:
+                        edges = gl.diag_edges
+                        g_out = counts / (n_c * gl.rho_per_A3
+                                          * (4.0 * np.pi / 3.0)
+                                          * (edges[1:] ** 3 - edges[:-1] ** 3))
+                        row["eps"] = gr_l2_distance(g_out, gl.diag_g, edges,
+                                                    gl.d_min_A)
+                g35_rows.append(row)
+            gates.record(gate_g35_glass_gr(g35_rows, AMORPHOUS_GR_DIAG_WARN))
+
         # --- doping (G17/G18) ---
         # G8/G9 measure the HOST lattice: snapshot before dopants exist.
         n_host_final = len(atoms)
+        # G8 on a free-surface box: the kept wall planes weigh 1/2, 1/4, 1/8 of a site;
+        # taken from the HOST positions here, before doping appends / reorders atoms.
+        n_host_eff = free_wall_weighted_count(atoms.pos, L, periodic)
+        # ... and a deleted atom on a free wall removed only 2^(-k) of a site: the weighted deletion
+        # count (None = nothing to correct: periodic box, or overlap removal off -> nothing deleted)
+        n_deleted_eff = (n_fill_eff - n_host_eff
+                         if ledger is not None and n_fill_eff is not None else None)
         host_species_u, host_counts_u = np.unique(atoms.species,
                                                   return_counts=True)
         doping_res = None
@@ -2190,9 +2641,12 @@ def run(config: RunConfig, jobs: int = 1,
         # unwarped base. For flat + size_distribution `sdot_res.tess is
         # tess` (the SAME object, see the G11 call site comment above), so
         # this never double-reports G11 on identical volumes.
-        if sdot_res is not None and sdot_res.tess is not tess:
+        trd_volumes = (volumes if twin_res is None
+                       else np.bincount(twin_res.trd_of, weights=volumes,
+                                        minlength=twin_res.n_trd))
+        if sdot_res is not None and sdot_res.tess is not trd_tess:
             gates.record(gate_g24_final_volume_targets(
-                volumes, sdot_res.target_volumes))
+                trd_volumes, sdot_res.target_volumes))
         # G25 (report-only): configured texture-component weights vs the
         # REALISED count/volume fractions, sampler (pre-anneal) AND final
         # (post-anneal) -- the count-vs-volume gap behind the volume-
@@ -2207,14 +2661,15 @@ def run(config: RunConfig, jobs: int = 1,
             gates.record(gate_g25_component_fidelity(
                 np.array([c.weight for c in config.orientation.components],
                          dtype=np.float64),
-                component_of, component_of_final, volumes,
+                component_of, component_of_final, trd_volumes,
                 config.orientation.component_weight_basis))
         multiphase = phase_of is not None
         grain_reports = analyze_grains(
             tess, quats, crystal.A, L, atoms=atoms, volumes=volumes,
             phase_of=phase_of,
             A_list=[c.A for c in crystals] if multiphase else None,
-            phase_names=phase_names if multiphase else None)
+            phase_names=phase_names if multiphase else None,
+            amorphous_of=amorph_mask)
         # G26 (report-only, never trips): the atomistic ODF-weighting
         # discretisation floor -- odf_mtex.txt/G22/odf_drift_max all use
         # TESSELLATION-volume grain weights (grain_reports[i].volume_A3),
@@ -2224,12 +2679,29 @@ def run(config: RunConfig, jobs: int = 1,
         # after grain_reports so both fields are in hand; multiphase
         # reports per phase, never a global mix (differing atom number
         # densities across phases would make a global number meaningless).
-        gates.record(gate_g26_odf_weighting_floor(
-            np.array([r.volume_A3 for r in grain_reports], dtype=np.float64),
-            np.array([r.n_atoms for r in grain_reports], dtype=np.float64),
-            phase_of=phase_of,
-            phase_names=phase_names if multiphase else None,
-        ))
+        # With an amorphous phase there is no ODF to weight: G26 is evaluated
+        # over the CRYSTALLINE phases only.  A run without one (single-phase
+        # amorphous, or a multiphase run whose phases are ALL amorphous) records
+        # no G26 row at all -- an empty per-phase row would carry no statistic.
+        g26_vol = np.array([r.volume_A3 for r in grain_reports], dtype=np.float64)
+        g26_nat = np.array([r.n_atoms for r in grain_reports], dtype=np.float64)
+        if not any_amorphous:
+            gates.record(gate_g26_odf_weighting_floor(
+                g26_vol, g26_nat, phase_of=phase_of,
+                phase_names=phase_names if multiphase else None,
+            ))
+        elif multiphase:
+            assert phase_of is not None and phase_names is not None
+            keep_ph = [k for k, f in enumerate(amorph_flags) if not f]
+            if keep_ph:
+                keep_g = np.isin(phase_of, keep_ph)
+                remap = {k: j for j, k in enumerate(keep_ph)}
+                gates.record(gate_g26_odf_weighting_floor(
+                    g26_vol[keep_g], g26_nat[keep_g],
+                    phase_of=np.array([remap[int(k)] for k in phase_of[keep_g]],
+                                      dtype=np.intp),
+                    phase_names=[phase_names[k] for k in keep_ph],
+                ))
         boundary_reports = analyze_boundaries(
             tess, quats, crystal.sym_quats, crystal.A, L, periodic,
             ledger=ledger, csl=config.analysis.csl,
@@ -2240,7 +2712,21 @@ def run(config: RunConfig, jobs: int = 1,
                            else None,
             A_list=[c.A for c in crystals] if multiphase else None,
             jobs=jobs,
+            amorphous_phases=amorph_flags if any_amorphous else None,
         )
+        if twin_res is not None:
+            from grainsmith.io.twins_report import n_deleted_coherent
+            from grainsmith.qa import gate_g28_twin_registry
+
+            # polytope path: the registry audit is exact; sample path: the audit
+            # reports the same fields from its re-measurement (twins/sampled.py)
+            # no overlap removal -> no ledger -> no atomistic count to certify:
+            # G28 says "not evaluated" (same pass/fail) instead of "0 atoms deleted"
+            gates.require(gate_g28_twin_registry(
+                twin_res.report,
+                None if ledger is None
+                else n_deleted_coherent(twin_res, boundary_reports, ledger),
+                image_aware=ledger is not None and ledger.images_recorded))
         # G8/G9: multiphase runs expect Σ_p ρ_p·V_p^assigned atoms and a
         # volume-weighted nominal composition mix.
         if phase_atom_weights is not None:
@@ -2254,7 +2740,8 @@ def run(config: RunConfig, jobs: int = 1,
             nominal = nominal_composition(crystal.basis.species,
                                           crystal.basis.occupancy)
         gates.require(gate_g8_atom_count(
-            n_host_final, n_deleted, rho_eff, float(np.prod(L))))
+            n_host_final, n_deleted, rho_eff, float(np.prod(L)), n_eff=n_host_eff,
+            n_deleted_eff=n_deleted_eff))
         gates.record(gate_g9_composition(
             dict(zip(host_species_u.tolist(), host_counts_u.tolist(),
                      strict=True)),
@@ -2270,14 +2757,13 @@ def run(config: RunConfig, jobs: int = 1,
             gates.record(gate_g16_curvature(curvature_res.n_dropped,
                                             curvature_res.n_raw))
             # G21: independent read of the SAME analysis — G16 asks "did
-            # we keep enough samples" (drop fraction), G21 asks "how much
-            # of the excluded edge/vertex curvature is leaking into the
-            # kept set" (per-grain Gauss-Bonnet face-interior residual vs
-            # the 4π closed-surface unit). Warn-only, coarse tool
-            # diagnostic (routine WARNs on curved runs are expected with
-            # the current estimator — calibration in qa.py
-            # gate_g21_gauss_bonnet / constants.CURV_G21_GAUSS_BONNET_TOL
-            # docstrings), never a model-validity judgment.
+            # we keep enough samples" (drop fraction), G21 asks "how large
+            # is the worst grain's face-interior Gaussian-curvature
+            # integral" (per-grain Σ K·dA vs the 4π topological unit).
+            # Warn-only diagnostic of the curvature estimate and the
+            # boundary geometry (calibration in qa.py gate_g21_gauss_bonnet
+            # / constants.CURV_G21_GAUSS_BONNET_TOL docstrings), never a
+            # model-validity judgment.
             gb_totals = per_grain_gauss_bonnet(curvature_res, tess.n_grains)
             gates.record(gate_g21_gauss_bonnet(gb_totals))
             timings["curvature"] = time.perf_counter() - t_curv
@@ -2292,7 +2778,7 @@ def run(config: RunConfig, jobs: int = 1,
             reference_angles,
             theta_max_deg,
         )
-        if not multiphase:
+        if not multiphase and not any_amorphous:
             b_angles = np.array([r.misorientation_deg
                                  for r in boundary_reports],
                                 dtype=np.float64)
@@ -2374,6 +2860,7 @@ def run(config: RunConfig, jobs: int = 1,
                 csl=config.analysis.csl,
                 hurst_target=hurst_target,
                 hurst_estimated=hurst_estimated,
+                amorphous_phases=amorph_flags if any_amorphous else None,
             )
         timings["analysis"] = time.perf_counter() - t
 
@@ -2383,10 +2870,13 @@ def run(config: RunConfig, jobs: int = 1,
         out = config.output
 
         lammps_path = outdir / out.lammps.filename
+        # twin runs: molecule id = parent*TWIN_ID_BASE + twin index (twins/ids.py);
+        # every other run keeps molecule id = grain id + 1 (mol_of_grain None)
+        mol_of_grain = twin_res.molecule_id if twin_res is not None else None
         type_map = write_lammps(
             lammps_path, atoms, L, periodic, out.lammps.atom_style,
             provenance, vacuum=config.box.vacuum, masses=out.lammps.masses,
-            jobs=jobs, cell_matrix=cell_matrix,
+            jobs=jobs, cell_matrix=cell_matrix, mol_of_grain=mol_of_grain,
         )
         files.append(lammps_path)
         gates.require(gate_g10_lammps(
@@ -2394,14 +2884,18 @@ def run(config: RunConfig, jobs: int = 1,
             out.lammps.atom_style,
             mode=out.lammps.g10_readback,
             sample_k=out.lammps.g10_readback_sample,
-            cell_matrix=cell_matrix))
+            cell_matrix=cell_matrix, mol_of_grain=mol_of_grain,
+            masses=out.lammps.masses))
 
         if out.xyz.enabled:
             xyz_path = outdir / out.xyz.filename
             write_extxyz(xyz_path, atoms, L, periodic, provenance,
                          vacuum=config.box.vacuum,
                          per_atom_margin=config.analysis.per_atom_margin,
-                         jobs=jobs, cell_matrix=cell_matrix)
+                         jobs=jobs, cell_matrix=cell_matrix,
+                         twin_ids=None if twin_res is None else dict(
+                             parent_grain=twin_res.parent_number,
+                             twin_id=twin_res.twin_index))
             files.append(xyz_path)
 
         from grainsmith.io import (
@@ -2410,9 +2904,32 @@ def run(config: RunConfig, jobs: int = 1,
             BOUNDARIES_COLUMNS_PHASES_CURVATURE,
             GRAINS_COLUMNS_PHASES,
         )
+        tw_grain_extra = tw_bound_extra = None
+        if twin_res is not None:
+            from grainsmith.io.twins_report import boundaries_extra, grains_extra
+
+            tw_grain_extra = grains_extra(twin_res)
+            tw_bound_extra = boundaries_extra(twin_res, boundary_reports)
+        if glass_window is not None:
+            # per-grain glass window (record, not orientation): translation of
+            # the periodic cell in fractional coordinates and the rotation of
+            # the cell in the lab frame (scalar-first, active, like q_*); NaN
+            # for the crystalline grains of a mixed run
+            nan = float("nan")
+            cols = {k: [nan] * len(grain_reports) for k in (
+                "glass_shift_a", "glass_shift_b", "glass_shift_c",
+                "glass_q_w", "glass_q_x", "glass_q_y", "glass_q_z")}
+            for k_w, gi in enumerate(glass_window["ids"]):
+                for ax, key in enumerate(("glass_shift_a", "glass_shift_b",
+                                          "glass_shift_c")):
+                    cols[key][int(gi)] = float(glass_window["shift"][k_w, ax])
+                for ax, key in enumerate(("glass_q_w", "glass_q_x",
+                                          "glass_q_y", "glass_q_z")):
+                    cols[key][int(gi)] = float(glass_window["quat"][k_w, ax])
+            tw_grain_extra = cols
         write_grains_csv(grain_reports, outdir / out.csv.grains,
                          columns=GRAINS_COLUMNS_PHASES if multiphase
-                                 else None)
+                                 else None, extra=tw_grain_extra)
         files.append(outdir / out.csv.grains)
         curv_on = curvature_res is not None
         if multiphase and curv_on:
@@ -2424,8 +2941,22 @@ def run(config: RunConfig, jobs: int = 1,
         else:
             bcols = None
         write_boundaries_csv(boundary_reports, outdir / out.csv.boundaries,
-                             columns=bcols)
+                             columns=bcols, extra=tw_bound_extra)
         files.append(outdir / out.csv.boundaries)
+        if twin_res is not None:
+            from grainsmith.io.twins_report import (
+                write_twins_contacts_csv,
+                write_twins_report_csv,
+                write_twins_report_md,
+            )
+
+            tcfg = config.twins
+            assert tcfg is not None
+            write_twins_report_csv(twin_res, outdir / tcfg.report_csv)
+            write_twins_report_md(twin_res, tcfg, outdir / tcfg.report_md)
+            write_twins_contacts_csv(twin_res, outdir / tcfg.contacts_csv)
+            files.extend([outdir / tcfg.report_csv, outdir / tcfg.report_md,
+                          outdir / tcfg.contacts_csv])
 
         # Texture outputs: MDF histogram + MTEX-ready ODF.
         # Multiphase runs write PER-PHASE files (mdf_<name>.csv,
@@ -2436,7 +2967,7 @@ def run(config: RunConfig, jobs: int = 1,
         # (G26) alongside the tessellation-volume weight column.
         n_atoms_arr = np.array([r.n_atoms for r in grain_reports],
                                dtype=np.float64)
-        if not multiphase:
+        if not multiphase and not any_amorphous:
             write_mdf_csv(outdir / "mdf.csv", mdf_edges, mdf_area_masses,
                           mdf_num_masses, mdf_ref, mdf_target)
             files.append(outdir / "mdf.csv")
@@ -2444,9 +2975,13 @@ def run(config: RunConfig, jobs: int = 1,
                            volumes / float(np.sum(volumes)), provenance,
                            atom_counts=n_atoms_arr)
             files.append(outdir / "odf_mtex.txt")
-        else:
+        elif multiphase:
             assert phase_names is not None and phase_of is not None
             for p, name in enumerate(phase_names):
+                if amorph_flags[p]:
+                    # no orientation, no misorientation: neither the MDF nor
+                    # the MTEX ODF of a glass exists (Rule 30)
+                    continue
                 same = [r for r in boundary_reports
                         if r.phase_i == name and r.phase_j == name]
                 ang = np.array([r.misorientation_deg for r in same],
@@ -2469,7 +3004,8 @@ def run(config: RunConfig, jobs: int = 1,
                 odf_path = outdir / f"odf_mtex_{name}.txt"
                 write_odf_mtex(odf_path, quats[mask],
                                w_p / float(np.sum(w_p)), provenance,
-                               atom_counts=n_atoms_arr[mask])
+                               atom_counts=n_atoms_arr[mask],
+                               import_name=odf_path.name)
                 files.append(odf_path)
         if isinstance(tess, FlatTessellation):
             write_vertices_csv(tess, L, outdir / out.csv.vertices)
@@ -2499,7 +3035,8 @@ def run(config: RunConfig, jobs: int = 1,
             write_microstructure_json(
                 micro_path, config, provenance, gates, grain_reports,
                 boundary_reports, statistics, multiphase=multiphase,
-                curvature=curv_on, environment=environment)
+                curvature=curv_on, environment=environment,
+                grains_extra=tw_grain_extra, boundaries_extra=tw_bound_extra)
             files.append(micro_path)
         if config.analysis.section is not None:
             sec = config.analysis.section
@@ -2513,7 +3050,8 @@ def run(config: RunConfig, jobs: int = 1,
                 crystals=crystals, phase_names=phase_names, tess=tess,
                 msd=msd, cutoff=cutoff, n_deleted=n_deleted,
                 sdot_res=sdot_res, mdf_res=mdf_res, gates=gates,
-                phase_achieved=phase_achieved))
+                phase_achieved=phase_achieved, twin_res=twin_res,
+                curvature=curvature_res))
 
         if out.gnuplot.enabled:
             files.extend(write_gnuplot_bundle(
@@ -2551,6 +3089,11 @@ def run(config: RunConfig, jobs: int = 1,
 
         # summary.csv last: it contains every gate result (incl. G10) and
         # the complete stage timings (its own serialization is excluded).
+        twin_summary_rows = None
+        if twin_res is not None:
+            from grainsmith.io.twins_report import summary_rows as _twin_summary
+
+            twin_summary_rows = _twin_summary(twin_res)
         rows = _summary_rows(config, provenance, crystals, tess, msd, cutoff,
                              type_map, n_generated, n_deleted, atoms,
                              timings, gates, sdot_res=sdot_res,
@@ -2563,6 +3106,7 @@ def run(config: RunConfig, jobs: int = 1,
                              doping_rows=(doping_res.summary_rows
                                           if doping_res is not None
                                           else None),
+                             twin_rows=twin_summary_rows,
                              environment=environment,
                              statistics=statistics,
                              analysis_grid=vg,
@@ -2598,6 +3142,7 @@ def run(config: RunConfig, jobs: int = 1,
             n_generated=n_generated, n_deleted=n_deleted, d_nn=d_nn_min,
             files=files, phase_of=phase_of, statistics=statistics,
             peak_rss_bytes=mem.peak_rss_bytes, provenance=provenance,
+            twins=twin_res,
         )
     except Exception as exc:
         log.exception("grainsmith generation failed: %s", exc)

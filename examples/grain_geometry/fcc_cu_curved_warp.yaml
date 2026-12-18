@@ -12,9 +12,9 @@
 #     seed-containment clip A_clip = msd/4, the gradient scales as
 #     ~A_clip/correlation_length independent of amplitude — shortening
 #     correlation_length (not raising amplitude) is what trips the G6
-#     bijectivity guard. Try correlation_length: 15 to see it ABORT the
-#     run — G6 is a hard constraint enforced at construction (warp.py),
-#     not a warning.
+#     bijectivity guard. Try correlation_length: 120 (max‖∇u‖ = 0.508)
+#     to see it ABORT the run — G6 is a hard constraint enforced at
+#     construction (warp.py), not a warning.
 #   * At this scale (production-sized, ~9×10⁶ atoms), --jobs (parallel
 #     fill across grains) is what makes the run practical — try
 #     --jobs 0 (all cores) and compare wall time against --jobs 1.
@@ -65,12 +65,15 @@ boundaries:
     method: warp
     base: flat
     amplitude: 25.0          # RMS per component of u(x), Å
-    correlation_length: 120.0  # Gaussian correlation length ℓ, Å.
-                            # NOTE on G6: where ‖u‖ saturates at the seed-
-                            # containment clip A_clip = msd/4, the gradient
-                            # scales as ~A_clip/ℓ independent of amplitude;
-                            # ℓ = 15 Å trips the bijectivity guard
-                            # (max‖∇u‖ ≈ 0.50) for this box/grain count.
+    correlation_length: 130.0  # Gaussian correlation length ℓ, Å.
+                            # NOTE on G6: ‖u‖ saturates at the seed-
+                            # containment clip A_clip = msd/4 = 37.2 Å here,
+                            # so the gradient scales as ~A_clip/ℓ independent
+                            # of amplitude. G6 measures the exact supremum of
+                            # the interpolated field's gradient: ℓ = 130 Å
+                            # gives max‖∇u‖ = 0.473 (limit 0.5); ℓ ≤ 120 Å
+                            # trips the bijectivity guard for this box/grain
+                            # count (120 Å: 0.508, 60 Å: 0.91, 15 Å: 3.2).
     # (weight_sigma / aspect_ratio_range are inert for method: warp — they
     #  apply only to the additive_weights / anisotropic methods respectively.)
   overlap_removal:

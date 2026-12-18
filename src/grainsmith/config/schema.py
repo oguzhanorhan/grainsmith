@@ -1,7 +1,9 @@
 """Pydantic v2 models for the full grainsmith YAML configuration schema (§7).
 
 Rules enforced here:
-- ``model_config = ConfigDict(extra="forbid")`` on **every** model.
+- ``model_config = ConfigDict(extra="forbid", allow_inf_nan=False)`` on **every** model: no field of this schema
+  has a legitimate infinite or NaN value, and an ``inf`` that was accepted used to serialise to ``null`` in
+  ``resolved_config.yaml`` (which then no longer re-loads).
 - Every field carries a ``Field(description=...)`` that surfaces in
   Pydantic validation error messages.
 - Cross-field constraints that require context beyond a single model are
@@ -10,14 +12,23 @@ Rules enforced here:
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from grainsmith.constants import (
+    MDF_T_END_DEFAULT,
     MEMORY_HARD_LIMIT_BYTES,
     ODF_KERNEL_HALFWIDTH_DEG,
     ODF_NULL_SAMPLES,
+    ZERO_VECTOR_TOL,
 )
 
 # ---------------------------------------------------------------------------
@@ -28,7 +39,7 @@ from grainsmith.constants import (
 class MetaConfig(BaseModel):
     """Top-level run metadata."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     title: str = Field(
         default="grainsmith run",
@@ -53,7 +64,7 @@ class MetaConfig(BaseModel):
 class SeedConfig(BaseModel):
     """RNG seed configuration."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["fixed", "entropy"] = Field(
         default="fixed",
@@ -77,7 +88,7 @@ class SeedConfig(BaseModel):
 class RuntimeConfig(BaseModel):
     """Execution-resource knobs (§13) — never affects a single output byte."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     memory_limit_gb: float = Field(
         default=MEMORY_HARD_LIMIT_BYTES / 1e9,
@@ -120,7 +131,7 @@ class BoxConfig(BaseModel):
     ``grains``/``crystal``/``orientation`` blocks.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     lengths: list[float] | None = Field(
         default=None,
@@ -167,6 +178,16 @@ class BoxConfig(BaseModel):
         ),
     )
 
+    @field_validator("cells", mode="before")
+    @classmethod
+    def _cells_not_bool(cls, v: Any) -> Any:
+        # pydantic's int coercion turns ``true`` into 1 before an ``after`` validator can see a bool
+        if isinstance(v, list):
+            for i, n in enumerate(v):
+                if isinstance(n, bool):
+                    raise ValueError(f"box.cells[{i}] must be a positive integer, got {n!r}")
+        return v
+
     @field_validator("cells")
     @classmethod
     def _cells_positive_int(cls, v: list[int] | None) -> list[int] | None:
@@ -188,7 +209,11 @@ class BoxConfig(BaseModel):
             "'resolve once, cache on the config' pattern crystal.cif "
             "uses. Row-major nested list (row i = box vector component "
             "i across a, b, c). None for the box.lengths (orthogonal) "
-            "path."
+            "path. A value present on input (a re-loaded "
+            "resolved_config.yaml) must agree with the box it is derived "
+            "from — box.cells and the crystal cell, or diag(box.lengths) — "
+            "to rtol 1e-9 / atol 1e-9 Å, otherwise Rule 28 refuses the "
+            "config; the freshly derived matrix then replaces it."
         ),
     )
     periodic: list[bool] = Field(
@@ -223,7 +248,7 @@ class SizeDistributionConfig(BaseModel):
     transport so cell volumes match the sampled targets (gate G11).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     type: Literal["lognormal", "equal", "volumes"] = Field(
         default="lognormal",
@@ -273,7 +298,7 @@ class SizeDistributionConfig(BaseModel):
 class GrainsConfig(BaseModel):
     """Grain count and seeding parameters."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     number: int | None = Field(
         default=None,
@@ -301,6 +326,16 @@ class GrainsConfig(BaseModel):
             "jamming limit."
         ),
     )
+    @field_validator("min_seed_distance")
+    @classmethod
+    def _min_seed_distance_positive(cls, v: float | str) -> float | str:
+        # ``float | Literal["auto"]`` cannot carry ``gt=0`` on the field (the constraint would also be applied
+        # to the literal), so the numeric branch is checked here.  Zero divides in seeding.py; a negative
+        # value breaks the spatial hash.
+        if not isinstance(v, str) and v <= 0.0:
+            raise ValueError(f"grains.min_seed_distance must be 'auto' or a positive length in Å, got {v!r}")
+        return v
+
     lloyd_iterations: int = Field(
         default=0,
         ge=0,
@@ -319,7 +354,7 @@ class GrainsConfig(BaseModel):
 class SpaceGroupConfig(BaseModel):
     """Space-group identification."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     number: int = Field(
         ge=1,
@@ -329,9 +364,17 @@ class SpaceGroupConfig(BaseModel):
     setting: str | None = Field(
         default=None,
         description=(
-            "Optional setting string for groups with multiple standard settings, "
-            "e.g. '2' (origin choice 2), 'H' or 'R' (rhombohedral). "
-            "null = first / standard setting."
+            "Optional setting string for groups with more than one standard "
+            "setting. It must be one of the strings spglib lists for this "
+            "space-group number, spelled exactly: e.g. '2' (origin choice 2 "
+            "of 227); 'H' / 'R' (hexagonal / rhombohedral axes of the seven "
+            "R-centred groups 146, 148, 155, 160, 161, 166, 167; "
+            "case-insensitive); 'b1', 'c1', 'a1' (monoclinic cell choice and "
+            "unique axis). 'H' is also accepted, as the default, for every "
+            "other group 143-194, whose only axes are hexagonal. An unknown "
+            "string (and 'R' for a group without a rhombohedral setting) is an "
+            "error that lists the valid ones. null = first listed setting "
+            "(origin choice 1, hexagonal axes, monoclinic unique axis b)."
         ),
     )
 
@@ -342,9 +385,12 @@ class LatticeConfig(BaseModel):
     Which parameters are required depends on the crystal system and is
     validated in the crystal module.  The schema accepts all parameters
     as optional so that validation errors report exactly the missing ones.
+
+    Monoclinic: beta (unique axis b, default), gamma (unique axis c) or
+    alpha (unique axis a); the unique axis follows ``space_group.setting``.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     a: float | None = Field(
         default=None,
@@ -384,13 +430,17 @@ class LatticeConfig(BaseModel):
 class WyckoffSiteConfig(BaseModel):
     """One representative Wyckoff site (fractional coordinates + species)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     element: str | dict[str, float] = Field(
         description=(
             "Element symbol (e.g. 'Ni') for a fully-occupied site, "
             "or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a "
-            "solid solution.  Occupancy values must sum to 1 ± 1e-6."
+            "solid solution.  Occupancy values must sum to 1 ± 1e-6.  An "
+            "occupancy site is labelled by its dominant element (largest "
+            "fraction, ties to the alphabetically first symbol); sites with "
+            "different mixtures are different atom types in the G2 "
+            "round-trip."
         ),
     )
     coords: list[float] = Field(
@@ -405,9 +455,32 @@ class WyckoffSiteConfig(BaseModel):
         default=None,
         description=(
             "Wyckoff letter (e.g. 'a', 'b', '4c').  Optional; if provided, "
-            "the crystal module verifies it matches the detected site symmetry."
+            "the crystal module verifies it matches the detected site symmetry.  "
+            "Only for space group 47 is the 27th position (alpha in the ITA) "
+            "written 'A', 'α' or 'alpha'; there a lower-case 'a' means "
+            "position 1a.  In any other group 'α' / 'alpha' never match and a "
+            "capital 'A' is read as 'a'."
         ),
     )
+
+
+_SHA256_HEX_LEN = 64
+
+
+def _normalise_sha256(v: str | None) -> str | None:
+    """Validate the digest of an input file: exactly 64 hexadecimal characters.
+
+    Upper-case digests (``certutil``, some web UIs) are accepted and NORMALISED to lower case, so the same
+    file gives the same ``resolved_config.yaml`` and ``config_sha256`` whichever spelling the user typed.
+    Anything else (wrong length, non-hex characters, surrounding blanks) is a schema error: a mistyped
+    digest must not silently become "no digest".  (pydantic prefixes the error with the field's location.)"""
+    if v is None:
+        return v
+    if len(v) != _SHA256_HEX_LEN or any(c not in "0123456789abcdefABCDEF" for c in v):
+        raise ValueError(
+            f"sha256 must be a SHA-256 digest: exactly {_SHA256_HEX_LEN} hexadecimal characters, got {v!r}"
+        )
+    return v.lower()
 
 
 class CifConfig(BaseModel):
@@ -425,7 +498,7 @@ class CifConfig(BaseModel):
     silent assumptions).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     file: str = Field(
         description=(
@@ -446,11 +519,76 @@ class CifConfig(BaseModel):
         gt=0.0,
         description=(
             "spglib symmetry-detection tolerance (Å-scale fractional "
-            "distance) used for the CIF structure — analogous to "
-            "constants.VERIFY_SYMPREC used for the manual-path G2 "
-            "round-trip. Loosen for CIFs with larger coordinate "
+            "distance) used for the CIF structure. It is also the tolerance "
+            "of this crystal's G2 round-trip (loader and pipeline), so the "
+            "group is verified at the tolerance it was detected at; the "
+            "manual space-group path uses constants.VERIFY_SYMPREC (1e-4). "
+            "Loosen for CIFs with larger coordinate "
             "roundoff (e.g. Rietveld-refined structures); tighten to "
             "separate nearly-degenerate settings."
+        ),
+    )
+    sha256: str | None = Field(
+        default=None,
+        description=(
+            "DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is "
+            "computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by "
+            "config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in "
+            "provenance_sha256: two different CIFs under the same path give different digests. When given (a "
+            "re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on "
+            "disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is "
+            "accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt."
+        ),
+    )
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha256_is_hex(cls, v: str | None) -> str | None:
+        return _normalise_sha256(v)
+
+
+class AmorphousConfig(BaseModel):
+    """Options of an amorphous phase (``crystal.phase_kind: amorphous``,
+    resolve Rule 30).  Only valid together with that ``phase_kind`` (Rule 30g).
+
+    A grain of an amorphous phase is a window of the periodic glass cell: its
+    images are translated by a random vector (and, by default, rotated by a
+    random SO(3) rotation) before the grain's cell clips them.  There is no
+    crystal orientation, so orientation, misorientation and CSL are undefined
+    for such a phase (Rules 30b-30f)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    d_ref: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Length scale d_ref (A) that the overlap-cutoff expression "
+            "'<f>*d_nn' resolves to for this phase. Unset (default): the "
+            "position r1 of the first peak of the glass cell's g(r) "
+            "(histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half "
+            "the cell's smallest perpendicular width). A crystal's d_nn is "
+            "its bond length; the shortest pair of a finite glass cell is an "
+            "extreme-value statistic well below the first-peak position, so "
+            "the g(r) peak is the glass' own scale. The value used and its "
+            "source are written to summary.csv and METHODS.md. Gate G33 "
+            "refuses a run whose resulting cutoff is not below the glass "
+            "cell's own shortest pair."
+        ),
+    )
+    random_rotation: bool = Field(
+        default=True,
+        description=(
+            "Rotate each grain's window of the glass cell by a Haar-uniform "
+            "random SO(3) rotation (RNG stream 'amorphous') in addition to "
+            "the random translation. Default true: a glass is statistically "
+            "isotropic, so the rotation changes no property of a single "
+            "grain, but it breaks the common lattice registry the periodic "
+            "images of different grains would otherwise share (identically "
+            "oriented windows are translated copies of ONE periodic "
+            "structure). false: translation only (grains keep the cell's own "
+            "axes). The per-grain translation and rotation are written to "
+            "grains.csv."
         ),
     )
 
@@ -460,7 +598,7 @@ class CrystalConfig(BaseModel):
     Wyckoff-site motif, OR direct input from a CIF file (mutually
     exclusive — resolve.py Rule 27)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     space_group: SpaceGroupConfig | None = Field(
         default=None,
@@ -494,6 +632,35 @@ class CrystalConfig(BaseModel):
         ),
     )
 
+    phase_kind: Literal["crystalline", "amorphous"] | None = Field(
+        default=None,
+        description=(
+            "Declared nature of this phase (resolve Rule 30). Unset (default) "
+            "means 'crystalline' for every cell that is not a detected-P1 "
+            "cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A "
+            "cell whose spglib-DETECTED space group is P1 and that holds "
+            "more atoms than that threshold is refused unless this field is "
+            "given: write 'crystalline' for a genuine low-symmetry P1 "
+            "crystal. 'amorphous' declares a glass / melt-quench cell: its "
+            "spglib-detected group must be P1 (Rule 30a), every grain of the "
+            "phase is a randomly translated (and rotated) window of the "
+            "periodic cell, the overlap length is the g(r) first peak "
+            "instead of d_nn, and orientation, disorientation, CSL, "
+            "textures, MDF targets, doping and twins are refused for it "
+            "(Rules 30b-30f); a grain larger than the cell is refused "
+            "(gate G34). Omitted from resolved_config.yaml when unset."
+        ),
+    )
+    amorphous: AmorphousConfig | None = Field(
+        default=None,
+        description=(
+            "Options of an amorphous phase (d_ref, random_rotation); only "
+            "valid with phase_kind: amorphous (Rule 30g). Omitted from "
+            "resolved_config.yaml when unset; the defaults apply when "
+            "phase_kind is amorphous and this block is absent."
+        ),
+    )
+
     @model_serializer(mode="wrap")
     def _serialize_cif_or_manual(self, handler):
         """Dump ONLY the input form actually given, not both.
@@ -516,6 +683,14 @@ class CrystalConfig(BaseModel):
             data["space_group"] = None
             data["lattice"] = None
             data["wyckoff_sites"] = None
+        # phase_kind (Rule 30) is emitted only when the user stated it, so the
+        # resolved_config.yaml (and its SHA-256 identity) of every existing
+        # config stays byte-identical.
+        if data.get("phase_kind") is None:
+            data.pop("phase_kind", None)
+        # likewise the amorphous-phase options (Rule 30g)
+        if data.get("amorphous") is None:
+            data.pop("amorphous", None)
         return data
 
 
@@ -529,7 +704,7 @@ class PhaseConfig(BaseModel):
     as the grain-count granularity allows (gate G15, warn).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     name: str = Field(
         min_length=1,
@@ -568,7 +743,7 @@ class PhaseConfig(BaseModel):
 class OrientationFixedHklUvw(BaseModel):
     """Fix orientation by aligning a crystal plane and direction to lab axes."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     plane: list[int] = Field(
         min_length=3,
@@ -585,7 +760,7 @@ class OrientationFixedHklUvw(BaseModel):
 class AxisAngleConfig(BaseModel):
     """Rotation expressed as an axis vector and an angle."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     axis: list[float] = Field(
         min_length=3,
@@ -605,7 +780,7 @@ class OrientationFixedConfig(BaseModel):
     the orientation stage.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     hkl_uvw: OrientationFixedHklUvw | None = Field(
         default=None,
@@ -628,11 +803,20 @@ class OrientationFixedConfig(BaseModel):
         description="Orientation quaternion (w, x, y, z) — scalar-first, unit norm.",
     )
 
+    @field_validator("quaternion")
+    @classmethod
+    def _quaternion_nonzero(cls, v: list[float] | None) -> list[float] | None:
+        # normalised at use (orientation/samplers.py); the zero quaternion has no direction and gave NaN
+        if v is not None and math.sqrt(sum(x * x for x in v)) < ZERO_VECTOR_TOL:
+            raise ValueError(
+                f"orientation.fixed.quaternion must have a non-zero norm (it is normalised), got {v!r}")
+        return v
+
 
 class OrientationFiberConfig(BaseModel):
     """Fiber-texture orientation parameters."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     crystal_axis: list[float] = Field(
         min_length=3,
@@ -647,7 +831,13 @@ class OrientationFiberConfig(BaseModel):
         default=10.0,
         ge=0.0,
         le=180.0,
-        description="Gaussian angular spread (standard deviation) around the fiber axis in degrees.",
+        description=(
+            "Angular spread of the fiber in degrees: the standard deviation σ of a Gaussian "
+            "kernel on the sphere. The misalignment between the crystal axis and the sample "
+            "direction has density per unit solid angle ∝ exp(−θ²/(2σ²)) (θ itself has pdf "
+            "∝ sin θ · exp(−θ²/(2σ²))), so there is no density singularity at the fiber axis; "
+            "the rotation about the fiber axis is uniform."
+        ),
     )
 
 
@@ -658,7 +848,7 @@ class OdfComponentConfig(BaseModel):
     (cross-checked in resolve.py).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     euler_bunge_deg: list[float] | None = Field(
         default=None,
@@ -723,7 +913,7 @@ class MdfTargetConfig(BaseModel):
     (warn) reports the final χ² distance.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     type: Literal[
         "mackenzie", "haar_random", "csl_enriched", "sigma3_angle_enriched",
@@ -794,11 +984,29 @@ class MdfTargetConfig(BaseModel):
         gt=0.0,
         description="Initial annealing temperature (χ² energy units).",
     )
-    cooling: float = Field(
-        default=0.995,
+    cooling: float | Literal["auto"] = Field(
+        default="auto",
+        description=(
+            "Annealing schedule. 'auto' (default): geometric schedule that "
+            "spans the WHOLE step budget, T_k = t0 · (t_end/t0)^(k/(n−1)) "
+            "with n = annealing_steps, so T_0 = t0 and T_(n−1) = t_end and "
+            "annealing_steps acts as a budget. A number in (0, 1): legacy "
+            "fixed ratio T_k = t0 · cooling^k, independent of "
+            "annealing_steps (the temperature freezes after ≈ "
+            "ln(t0/T_floor)/ln(1/cooling) steps — 0.995 is frozen after "
+            "~3000); it cannot be combined with an explicit t_end."
+        ),
+    )
+    t_end: float | None = Field(
+        default=None,
         gt=0.0,
-        lt=1.0,
-        description="Geometric cooling ratio: T_k = t0 · cooling^k.",
+        description=(
+            "Final annealing temperature (χ² energy units) of the 'auto' "
+            "schedule, reached at the last step. null (default) = "
+            "MDF_T_END_DEFAULT (1e-4, constants.py) when cooling is 'auto'; "
+            "the resolved value is echoed in resolved_config.yaml. Must be "
+            "≤ t0. Not allowed (null only) when cooling is a number."
+        ),
     )
     chi2_max: float = Field(
         default=0.5,
@@ -854,11 +1062,50 @@ class MdfTargetConfig(BaseModel):
         ),
     )
 
+    @model_validator(mode="after")
+    def _check_schedule(self) -> MdfTargetConfig:
+        """Annealing-schedule consistency (schema-level, not a numbered rule).
+
+        Every condition involves only fields of this block, so it is
+        enforced here rather than as a cross-field rule of config/resolve.py
+        (the paper's count of cross-field rules is unchanged).  The
+        ``t_end`` default is filled in for ``cooling: 'auto'`` so that the
+        resolved config (and its sha256) records the temperature actually
+        used; a legacy numeric ``cooling`` keeps ``t_end`` null, which makes
+        the resolved file reload without tripping the contradiction check.
+        """
+        if self.cooling == "auto":
+            t_end = MDF_T_END_DEFAULT if self.t_end is None else self.t_end
+            if t_end > self.t0:
+                raise ValueError(
+                    f"mdf_target.t_end ({t_end:g}) must be <= t0 "
+                    f"({self.t0:g}) for the 'auto' (cooling) schedule; "
+                    "a final temperature above the initial one is not a "
+                    "cooling schedule. Lower t_end or raise t0."
+                )
+            self.t_end = t_end
+        else:
+            if not 0.0 < self.cooling < 1.0:
+                raise ValueError(
+                    "mdf_target.cooling must be 'auto' or a ratio in the "
+                    f"open interval (0, 1); got {self.cooling!r}."
+                )
+            if self.t_end is not None:
+                raise ValueError(
+                    f"mdf_target.t_end ({self.t_end:g}) contradicts a fixed "
+                    f"cooling ratio (cooling: {self.cooling:g}): with a "
+                    "fixed ratio the final temperature is t0 · "
+                    "cooling^(annealing_steps−1), not a free parameter. Use "
+                    "cooling: auto (the default) to specify t_end, or drop "
+                    "t_end to keep the legacy fixed-ratio schedule."
+                )
+        return self
+
 
 class OrientationConfig(BaseModel):
     """Grain-orientation assignment scheme and parameters."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     scheme: Literal["random_uniform", "fixed", "fiber", "from_list",
                     "odf_components", "imported"] = Field(
@@ -938,7 +1185,7 @@ class OrientationConfig(BaseModel):
 class CurvedBoundaryConfig(BaseModel):
     """Parameters for curved-boundary methods (§3.3, §6.6)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     method: Literal[
         "warp", "additive_weights", "anisotropic", "perturbed_distance",
@@ -973,7 +1220,10 @@ class CurvedBoundaryConfig(BaseModel):
             "Base tessellation for the warp method (ignored for other "
             "methods). 'power' requires grains.size_distribution (a "
             "volume-fitted Laguerre base) — and is implied when "
-            "size_distribution is present with base 'flat'."
+            "size_distribution is present with base 'flat' (summary.csv "
+            "then reports 'power'). With size_distribution the bases "
+            "'additive_weights' and 'anisotropic' are rejected (the power "
+            "diagram would replace them)."
         ),
     )
     amplitude: float = Field(
@@ -991,6 +1241,10 @@ class CurvedBoundaryConfig(BaseModel):
         description=(
             "Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. "
             "Larger ℓ produces smoother, more gently curved boundaries. "
+            "When omitted under method 'warp' (including geometry 'curved' "
+            "with no 'curved' block), resolves to 80.0 Å at validation so "
+            "default warp runs pass gate G6; other methods keep the 15.0 Å "
+            "schema default, and any explicitly given value is kept as given. "
             "Used only by the gaussian spectrum; ignored by "
             "perturbed_distance's self_affine spectrum (band limits "
             "l_min/l_max take its place there — warp does not accept "
@@ -1110,7 +1364,8 @@ class CurvedBoundaryConfig(BaseModel):
         default=0.0,
         ge=0.0,
         description=(
-            "Weight spread σ_w in Å for the additive_weights method. "
+            "Weight spread σ_w in Å for the additive_weights method and "
+            "for a warp over an additive_weights base. "
             "Constraint: σ_w ≤ min_seed_distance / 6."
         ),
     )
@@ -1143,7 +1398,7 @@ class CurvedBoundaryConfig(BaseModel):
 class OverlapRemovalConfig(BaseModel):
     """Atom-overlap removal parameters (§6.9)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: bool = Field(
         default=True,
@@ -1172,7 +1427,7 @@ class OverlapRemovalConfig(BaseModel):
 class VoxelImportConfig(BaseModel):
     """Imported voxel label field."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     file: str = Field(
         description=(
@@ -1225,12 +1480,31 @@ class VoxelImportConfig(BaseModel):
             "convention), true = degrees."
         ),
     )
+    sha256: str | None = Field(
+        default=None,
+        description=(
+            "DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file' (the whole HDF5 "
+            "container for a DREAM.3D file). When absent it is computed at validation (streamed in 1 MiB "
+            "blocks, so a multi-GB file is never read into memory) and written back onto this config by "
+            "config/resolve.py (Rule 17), so it lands in resolved_config.yaml, in config_sha256 and therefore "
+            "in provenance_sha256: two different label fields under the same path give different digests. "
+            "When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with "
+            "the file on disk and a mismatch is a configuration error naming the path and both digests. "
+            "Upper-case hex is accepted and normalised to lower case. Not computed when geometry is not "
+            "'voxel_import' (the block is then ignored). The input file itself is not part of MANIFEST.txt."
+        ),
+    )
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha256_is_hex(cls, v: str | None) -> str | None:
+        return _normalise_sha256(v)
 
 
 class BoundariesConfig(BaseModel):
     """Grain-boundary geometry and overlap removal."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     geometry: Literal["flat", "curved", "voxel_import"] = Field(
         default="flat",
@@ -1247,7 +1521,11 @@ class BoundariesConfig(BaseModel):
         description=(
             "Curved-boundary parameters. Used when geometry == 'curved'. "
             "Providing this block with geometry == 'flat' is a config "
-            "error (it would otherwise be silently ignored)."
+            "error (it would otherwise be silently ignored). With geometry "
+            "== 'curved' and no block (or a method == 'warp' block that omits "
+            "correlation_length), the warp defaults (method warp, amplitude "
+            "4 Å, correlation_length 80 Å) are resolved at validation and "
+            "checked by Rules 7–9 like an explicit block."
         ),
     )
     voxel_import: VoxelImportConfig | None = Field(
@@ -1277,7 +1555,7 @@ class SectionConfig(BaseModel):
     EBSD map (e.g. in MTEX).
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     axis: Literal["x", "y", "z"] = Field(
         default="z",
@@ -1297,7 +1575,7 @@ class SectionConfig(BaseModel):
 class AnalysisConfig(BaseModel):
     """Post-generation analysis options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     statistics: bool = Field(
         default=True,
@@ -1321,9 +1599,19 @@ class AnalysisConfig(BaseModel):
         description=(
             "Voxel grid resolution. "
             "'auto': derive from ℓ/4 and r_ws/10, capped at VOXEL_GRID_MAX³. "
-            "Integer: explicit number of voxels along the shortest box edge."
+            "Integer: explicit number of voxels along the shortest box edge. "
+            "Ignored for boundaries.geometry 'voxel_import' (the imported label "
+            "field is the geometry and every analysis output is measured on its "
+            "own grid; resolve warns when an integer is given)."
         ),
     )
+    @field_validator("voxel_grid")
+    @classmethod
+    def _voxel_grid_positive(cls, v: int | str) -> int | str:
+        if not isinstance(v, str) and v < 1:
+            raise ValueError(f"analysis.voxel_grid must be 'auto' or an integer >= 1, got {v!r}")
+        return v
+
     gb_character: bool = Field(
         default=True,
         description=(
@@ -1344,8 +1632,10 @@ class AnalysisConfig(BaseModel):
         description=(
             "Compute local grain-boundary mean/Gaussian curvature (H in "
             "1/Å, K in 1/Å²) at the boundary sample points: appends six "
-            "area-weighted per-boundary columns to boundaries.csv and "
-            "writes the local samples to gb_curvature.csv (fixed name). "
+            "surface-area-weighted per-boundary columns to boundaries.csv "
+            "(each voxel-face sample weighted by A_face/‖n̂‖₁, the area of "
+            "the true surface it represents) and writes the local samples "
+            "to gb_curvature.csv (fixed name). "
             "Flat geometry writes exact zeros — planar boundaries have "
             "no curvature by construction.  Sign: H > 0 means grain_i "
             "is locally convex.  Not supported with geometry "
@@ -1379,7 +1669,7 @@ class AnalysisConfig(BaseModel):
 class OutputLammpsConfig(BaseModel):
     """LAMMPS data-file output settings."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     filename: str = Field(
         default="polycrystal.data",
@@ -1400,9 +1690,19 @@ class OutputLammpsConfig(BaseModel):
             "Optional per-element mass overrides in amu for the Masses "
             "section (e.g. {Fe: 55.0}). Elements not listed fall back to "
             "constants.ATOMIC_MASSES; unknown elements without an override "
-            "raise a ConfigError."
+            "raise a ConfigError. Every mass must be positive."
         ),
     )
+
+    @field_validator("masses")
+    @classmethod
+    def _masses_positive(cls, v: dict[str, float] | None) -> dict[str, float] | None:
+        if v is not None:
+            for sp, m in v.items():
+                if m <= 0.0:
+                    raise ValueError(f"output.lammps.masses[{sp}] must be a positive mass in amu, got {m!r}")
+        return v
+
     g10_readback: Literal["full", "sampled", "off"] = Field(
         default="sampled",
         description=(
@@ -1429,7 +1729,7 @@ class OutputLammpsConfig(BaseModel):
 class OutputXyzConfig(BaseModel):
     """Extended XYZ output settings."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: bool = Field(
         default=True,
@@ -1444,7 +1744,7 @@ class OutputXyzConfig(BaseModel):
 class OutputCsvConfig(BaseModel):
     """CSV report filenames."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     grains: str = Field(
         default="grains.csv",
@@ -1473,7 +1773,7 @@ class OutputCsvConfig(BaseModel):
 class OutputGnuplotConfig(BaseModel):
     """Gnuplot visualization bundle settings."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: bool = Field(
         default=True,
@@ -1487,7 +1787,7 @@ class OutputGnuplotConfig(BaseModel):
 class OutputMeshConfig(BaseModel):
     """Boundary mesh output settings (curved geometry, optional)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: bool = Field(
         default=False,
@@ -1505,7 +1805,7 @@ class OutputMeshConfig(BaseModel):
 class OutputConfig(BaseModel):
     """All output-file settings."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     directory: str = Field(
         default="./out",
@@ -1519,7 +1819,7 @@ class OutputConfig(BaseModel):
         description=(
             "Write METHODS.md: an auto-generated methods "
             "paragraph describing the exact algorithm chain of THIS run "
-            "with parameter values and numbered literature citations — a "
+            "with parameter values and author-year literature citations — a "
             "copy-paste starting point for the paper."
         ),
     )
@@ -1548,7 +1848,7 @@ class OutputConfig(BaseModel):
 class GbSegregationConfig(BaseModel):
     """GB-segregation control for one dopant."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     enabled: bool = Field(
         default=False,
@@ -1589,7 +1889,7 @@ class SitesCoordsConfig(BaseModel):
     (duplicates are removed), so the expansion is idempotent.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     coords: list[list[float]] = Field(
         min_length=1,
@@ -1619,7 +1919,7 @@ class SitesCoordsConfig(BaseModel):
 class DopantConfig(BaseModel):
     """One dopant species and its placement rule."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     element: str = Field(
         description=(
@@ -1683,7 +1983,7 @@ class DopantConfig(BaseModel):
 class DopingConfig(BaseModel):
     """Dopant insertion stage — runs after overlap removal."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     dopants: list[DopantConfig] = Field(
         min_length=1,
@@ -1693,6 +1993,458 @@ class DopingConfig(BaseModel):
         ),
     )
 
+
+
+# ---------------------------------------------------------------------------
+# Coherent twins (H+)
+# ---------------------------------------------------------------------------
+
+
+class TwinThicknessConfig(BaseModel):
+    """Log-normal lamella-thickness law (cut-plane layers)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    median_layers: float = Field(
+        ge=3.0,
+        description=(
+            "Median lamella thickness in {111} cut-plane layers (d111 each); "
+            "the drawn thickness is max(m_min, round(median * exp(sigma * Z))), "
+            "Z ~ N(0,1) — a thickness below m_min layers is never produced."
+        ),
+    )
+    sigma: float = Field(
+        default=0.5,
+        ge=0.0,
+        description="Log-normal shape parameter (std of ln thickness).",
+    )
+
+
+class TwinWedgeConfig(BaseModel):
+    """Optional local chord ('wedge') rule R1."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Reject a split whose new coherent contact sides carry more than "
+            "'sliver_atoms' atoms of area where the local chord of an adjacent "
+            "piece is below lam_layers * d111 outside the exemption bands. "
+            "OFF by default; the thin-tip area share is reported either way."
+        ),
+    )
+    delta_A: float = Field(
+        default=3.2,
+        gt=0.0,
+        description=(
+            "Exemption band (A) next to the terminating TRD-TRD envelope "
+            "surface (random-HAGB core half-width; relaxed 180 A Cu models: "
+            "median 3.1-3.2 A)."
+        ),
+    )
+    delta_int_A: float | None = Field(
+        default=None,
+        gt=0.0,
+        description=(
+            "Exemption band (A) next to an internal terminating twin plane; "
+            "null = d111 of the crystal."
+        ),
+    )
+    lam_layers: int | None = Field(
+        default=None,
+        ge=1,
+        description="Minimum local chord in {111} layers; null = m_min.",
+    )
+    sliver_atoms: float = Field(
+        default=1.0,
+        ge=0.0,
+        description=(
+            "Tolerated sliver area per contact side, in units of the area per "
+            "atom of a {111} layer, sqrt(3)/2 d_nn^2."
+        ),
+    )
+
+
+class TwinCroftonConfig(BaseModel):
+    """Crofton line design used to estimate the boundary area of non-polytope envelopes."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    n_lines: int = Field(
+        default=16000,
+        ge=100,
+        description=(
+            "Number of isotropic random lines (S_V = 2 P_L); replicate rms "
+            "scatter 0.25 % at 16000 lines (CPC-revision benchmark)."
+        ),
+    )
+    step_A: float = Field(
+        default=0.5,
+        gt=0.0,
+        description="Sampling step (A) along each line; step bias <= 0.4 % at 0.5 A.",
+    )
+    length_factor: float = Field(
+        default=2.0,
+        gt=0.0,
+        description="Line length = length_factor * max(box length).",
+    )
+
+
+class TwinBudgetConfig(BaseModel):
+    """Iteration budgets. There is deliberately NO wall-clock cap: a clock would make the
+    result depend on machine load and break same-seed -> bit-identical-model."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    max_candidates: int = Field(
+        default=200000, ge=1,
+        description="Hard cap on proposed splits (stop reason 'max_candidates').",
+    )
+    reject_streak_base: int = Field(
+        default=400, ge=1,
+        description="Stop after max(base, per_piece * n_pieces) consecutive rejections.",
+    )
+    reject_streak_per_piece: float = Field(
+        default=10.0, ge=0.0,
+        description="Per-piece term of the reject-streak limit.",
+    )
+    creep_window: int = Field(
+        default=200, ge=1,
+        description=(
+            "Stop ('creep') if the last creep_window accepted splits improved "
+            "the target distance by less than creep_min_gain."
+        ),
+    )
+    creep_min_gain: float = Field(
+        default=0.005, ge=0.0,
+        description="Minimum distance improvement over the creep window.",
+    )
+    forced_tries: int = Field(
+        default=400, ge=1,
+        description=(
+            "Attempts per twinned TRD to place its forced first lamella "
+            "(twinned_fraction < 1 only)."
+        ),
+    )
+
+
+class TwinSampleConfig(BaseModel):
+    """Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    h_plane_A: float = Field(
+        default=2.0, gt=0.0,
+        description="Grid spacing (A) of the twin-plane area quadrature.",
+    )
+    h_mesh_A: float = Field(
+        default=2.0, gt=0.0,
+        description="Marching-cubes spacing (A) of the envelope surface (needs scikit-image).",
+    )
+    max_edge_A: float = Field(
+        default=4.0, gt=0.0,
+        description="Maximum edge (A) of the envelope surface samples.",
+    )
+    min_area_A2: float = Field(
+        default=10.0, ge=0.0,
+        description=("No effect on gate decisions (kept for configuration compatibility): the "
+                     "sample-engine build gates judge every contact of any area, exactly as "
+                     "the final audit does. A non-default value is reported with a warning."),
+    )
+
+
+class TwinFamilyConfig(BaseModel):
+    """Explicit periodic twin family (commensurate mode, ``single_crystal`` / ``bicrystal``).
+
+    The family cuts EVERY piece of the matrix lattice of one grain by all periodic images of a
+    pair of parallel {111} twin planes (docs/physics.md, commensurate subsection); the pieces
+    between the planes are coherent twin lamellae.  Layer indices are counted in {111}
+    layers (d111 = a / sqrt 3) along the plane normal, from the lattice origin of the grain.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    grain: int = Field(
+        default=0, ge=0,
+        description="Index (x order, 0-based) of the grain whose matrix lattice is cut.")
+    variant: Literal["111", "-111", "1-11", "11-1"] = Field(
+        default="111",
+        description="{111} plane family in the CRYSTAL frame of the grain (lab normal = R @ variant).")
+    period_layers: int = Field(
+        ge=0,
+        description=(
+            "Family period P in {111} layers. Must divide the image period of the plane "
+            "(derived from the box vectors; the error message lists the admissible values). 0 = a "
+            "single lamella (the plane contains every periodic vector)."))
+    thickness_layers: int = Field(
+        ge=3,
+        description=(
+            "Lamella thickness s = twin-plane separation in {111} layers: a multiple of 3 (mod-3 "
+            "rule), >= s_min, and period_layers - thickness_layers >= s_min."))
+    offset_layers: int = Field(
+        default=0, ge=0,
+        description="Layer index of the lower twin plane of the first period (0 <= offset < period).")
+
+
+def _default_twin_variants() -> list[Literal["111", "-111", "1-11", "11-1"]]:
+    return ["111", "-111", "1-11", "11-1"]
+
+
+class CommensurateRandomFamiliesConfig(BaseModel):
+    """Seeded random periodic twin families (the ``twins`` RNG stream)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    n_families: int = Field(ge=1, description="Number of families to place.")
+    generation: int = Field(
+        default=1, ge=1, le=3,
+        description="Maximum twin generation G (2 = twins of twins; needs a large box, see docs).")
+    variants: list[Literal["111", "-111", "1-11", "11-1"]] = Field(
+        default_factory=_default_twin_variants, min_length=1,
+        description="{111} variants proposed (crystal frame of the class being cut).")
+    trials: int = Field(
+        default=300, ge=1,
+        description="Maximum number of proposals; a family is kept iff the full contact audit passes.")
+
+
+class CommensurateConfig(BaseModel):
+    """Commensurate mode: periodic models whose box vectors are EXACT lattice vectors.
+
+    ``kind`` selects the construction; box, orientations and twin planes are derived from the
+    discrete parameters below (docs/physics.md).  Which keys apply to which kind is checked in
+    ``config/resolve.py`` (Rules 36-40).
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    kind: Literal["single_crystal", "film", "bicrystal"] = Field(
+        description=(
+            "'single_crystal': N = 1 cubic periodic crystal (optionally with periodic twin "
+            "families); 'film': N = 1 nanotwinned film, z || [111], parallel {111} twin planes; "
+            "'bicrystal': N = 2 symmetric tilt [001] CSL bicrystal (two boundaries), optionally "
+            "with internal twin families."))
+    # --- single_crystal ---
+    cells: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="single_crystal: [n1, n2, n3] cubic cells; box = (n1 a, n2 a, n3 a), x||[100], y||[010], z||[001].")
+    # --- film ---
+    lateral_cells: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="film: [nx, ny] lateral cells; Lx = nx a/sqrt2 (x||[1-10]), Ly = ny a sqrt6/2 (y||[11-2]).")
+    layers: list[int] | None = Field(
+        default=None,
+        description=(
+            "film: domain thicknesses t_1..t_J (twin-plane separations in {111} layers; domain 1 = "
+            "matrix). Lz = sum(t) d111. Must satisfy the mod-3 rule: sum(odd) - sum(even) = 0 (mod 3)."))
+    n_domains: int | None = Field(
+        default=None, ge=1,
+        description="film (random stack): number of domains J; thickness law = twins.thickness.")
+    total_layers: int | None = Field(
+        default=None, ge=3,
+        description="film (random stack): total number of {111} layers N (Lz = N d111).")
+    # --- bicrystal ---
+    boundary_plane: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="bicrystal: boundary plane [h, k, 0] (symmetric tilt about [001], h > k > 0, coprime).")
+    sigma: int | None = Field(
+        default=None, ge=3,
+        description="bicrystal: Sigma value; selects a default plane for 5/13/17 and is cross-checked otherwise.")
+    tilt_axis: list[int] | None = Field(
+        default=None, min_length=3, max_length=3,
+        description="bicrystal: tilt axis; only [0, 0, 1] is implemented (null = [0, 0, 1]).")
+    lateral_multiples: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: [m_y, m_z] multiples of the coincidence-site-lattice periods along y and z.")
+    grain_periods: list[int] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: number of lattice periods along x of each grain.")
+    grain_thickness_A: list[float] | None = Field(
+        default=None, min_length=2, max_length=2,
+        description="bicrystal: minimum grain thickness (A) along x, rounded UP to whole lattice periods; default [25, 25].")
+    grain2_translation: Literal["scan"] | list[float] = Field(
+        default="scan",
+        description=(
+            "bicrystal: rigid translation of grain 2 in fractions [u, v, w] of its conventional "
+            "cell, or 'scan' (deterministic grid minimising the number of overlapping pairs)."))
+    translation_steps: int = Field(
+        default=8, ge=1, le=32,
+        description="bicrystal: grid steps per axis of the translation scan (steps^3 candidates).")
+    # --- internal twins (single_crystal, bicrystal) ---
+    families: list[TwinFamilyConfig] | None = Field(
+        default=None, description="Explicit periodic twin families (generation 1).")
+    random_families: CommensurateRandomFamiliesConfig | None = Field(
+        default=None, description="Seeded random periodic twin families (exclusive with 'families').")
+    resolved: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "DERIVED (not user-set): box, axes, orientations (rotation matrices and quaternions), "
+            "lattice parameter and units resolved by config/resolve.py; recomputed on every load."))
+
+
+class TwinsConfig(BaseModel):
+    """Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
+
+    Every grain of the configured tessellation becomes a twin-related domain (TRD); inside
+    each TRD a multi-generation binary space partition by {111} planes of the piece's own
+    lattice creates coherent Sigma3 lamellae (each piece is the mirror image of its parent
+    across the cut plane). FCC centrosymmetric phases only (resolve Rules 31-35).
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    mode: Literal["lamella", "bsp", "commensurate"] = Field(
+        default="lamella",
+        description=(
+            "'lamella': two parallel planes per operation (X | T | X'); "
+            "'bsp': one plane per operation (X | T); "
+            "'commensurate': periodic N = 1 / N = 2 models whose box vectors are exact "
+            "lattice vectors (requires the 'commensurate' block; box, orientations and "
+            "grain count are derived)."
+        ),
+    )
+    f3_target: float | Literal["capacity"] | None = Field(
+        default=None,
+        description=(
+            "Target COHERENT {111} Sigma3 area fraction of the grain-boundary "
+            "network (coherent twin area / all boundary area), or 'capacity' to "
+            "build the largest fraction the constraints allow and report it. "
+            "Coherent, not strict-Sigma3: strict counts twin-related own-image "
+            "faces that are not {111}."
+        ),
+    )
+    f9_target: float | None = Field(
+        default=None, gt=0.0, lt=1.0,
+        description=(
+            "Optional second target: strict Sigma9 area fraction (two-target "
+            "acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10."
+        ),
+    )
+    tolerance: float = Field(
+        default=2.0e-3, gt=0.0,
+        description="Stop tolerance on |f3 - target| (and |f9 - target|).",
+    )
+    max_generation: int = Field(
+        default=2, ge=1, le=6,
+        description="Maximum twin generation G (twin-of-twin depth).",
+    )
+    p_multi: float = Field(
+        default=0.5, ge=0.0, le=1.0,
+        description=(
+            "Probability that a piece created by a twin operation on variant k "
+            "is cut next by a DIFFERENT {111} variant (non-parallel plane -> "
+            "Sigma9-producing crossing) instead of the same one."
+        ),
+    )
+    twinned_fraction: float = Field(
+        default=1.0, gt=0.0, le=1.0,
+        description=(
+            "Fraction phi of TRDs allowed to carry twins; with phi < 1 each "
+            "eligible TRD receives one forced first lamella."
+        ),
+    )
+    thickness: TwinThicknessConfig | None = Field(
+        default=None,
+        description=(
+            "Log-normal lamella thickness law; null = the two lamella layers are drawn "
+            "uniformly over the admissible layer pairs (so thin lamellae are not favoured)."
+        ),
+    )
+    m_min: int = Field(
+        default=3, ge=3,
+        description="Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3).",
+    )
+    s_min: int = Field(
+        default=3, ge=3,
+        description=(
+            "Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): "
+            "s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin."
+        ),
+    )
+    min_piece_volume_A3: float = Field(
+        default=300.0, gt=0.0,
+        description="Smallest admissible piece volume (A^3).",
+    )
+    capacity_eta: float = Field(
+        default=0.515, gt=0.0,
+        description=(
+            "Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), "
+            "x = S_V * lambda_min (warning and report only; never changes a model). "
+            "Default 0.515 = pooled fit of the production capacity builds (120-360 A, "
+            "10 TRDs, flat/power); eta depends on box size and boundary family "
+            "(0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family."
+        ),
+    )
+    identity_gate: Literal["lattice_inherit", "reject"] = Field(
+        default="lattice_inherit",
+        description=(
+            "Same-orientation contacts: 'lattice_inherit' accepts them only if "
+            "perfect (translation is a lattice vector) or inherited (same "
+            "orientation as the parent TRD, same TRD, lattice-vector offset: the "
+            "misfit equals the pre-existing self-join misfit eps0); 'reject' "
+            "refuses every identity contact (freezes TRDs that touch their own "
+            "periodic image)."
+        ),
+    )
+    wedge_rule: TwinWedgeConfig = Field(
+        default_factory=TwinWedgeConfig,
+        description="Optional local chord rule R1 (default off).",
+    )
+    crofton: TwinCroftonConfig = Field(
+        default_factory=TwinCroftonConfig,
+        description="Crofton area estimator (non-polytope envelopes only).",
+    )
+    budget: TwinBudgetConfig = Field(
+        default_factory=TwinBudgetConfig,
+        description="Iteration budgets (no wall-clock cap).",
+    )
+    sample: TwinSampleConfig = Field(
+        default_factory=TwinSampleConfig,
+        description="Sample-based engine parameters (non-convex envelopes).",
+    )
+    report_csv: str = Field(
+        default="twins_report.csv",
+        description="Filename of the per-contact/diagnostics CSV report.",
+    )
+    report_md: str = Field(
+        default="twins_report.md",
+        description="Filename of the human-readable twins report.",
+    )
+    contacts_csv: str = Field(
+        default="twins_contacts.csv",
+        description="Filename of the per-contact table (one row per exact boundary patch).",
+    )
+
+    commensurate: CommensurateConfig | None = Field(
+        default=None,
+        description=(
+            "Commensurate-mode block (required iff mode is 'commensurate', forbidden "
+            "otherwise); absent from resolved_config.yaml when not configured."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_f3(self) -> TwinsConfig:
+        if self.mode == "commensurate":
+            return self                      # no stochastic target: Rule 36c checks the rest
+        if self.f3_target is None:
+            raise ValueError(
+                "twins.f3_target is required (a float in (0, 1) or 'capacity') unless "
+                "mode is 'commensurate'.")
+        if not isinstance(self.f3_target, str) and not (0.0 < self.f3_target < 1.0):
+            raise ValueError(
+                f"twins.f3_target must be in (0, 1) or 'capacity', got {self.f3_target!r}.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_commensurate(self, handler):
+        """Drop ``commensurate: null`` (and the unused ``f3_target: null`` of commensurate
+        runs is kept explicit): a pre-existing ``twins:`` block must serialise byte-identically
+        to the one the hplus twins code wrote, so the new optional block appears only when set."""
+        data = handler(self)
+        if isinstance(data, dict) and data.get("commensurate") is None:
+            data.pop("commensurate", None)
+        return data
 
 # ---------------------------------------------------------------------------
 # Top-level RunConfig
@@ -1707,7 +2459,7 @@ class RunConfig(BaseModel):
     are caught at validation time (gate G1) rather than silently ignored.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     meta: MetaConfig = Field(
         default_factory=MetaConfig,
@@ -1763,6 +2515,16 @@ class RunConfig(BaseModel):
             "G18 (hard).  Single-phase configs only."
         ),
     )
+    twins: TwinsConfig | None = Field(
+        default=None,
+        description=(
+            "Optional coherent-twin (H+) generator: every grain becomes a "
+            "twin-related domain cut into {111} Sigma3 lamellae. Writes "
+            "twins_report.csv/.md; gates G27-G32. Single-phase FCC "
+            "centrosymmetric crystals, fully periodic orthogonal box. Absent "
+            "from resolved_config.yaml when not configured."
+        ),
+    )
     analysis: AnalysisConfig = Field(
         default_factory=AnalysisConfig,
         description="Post-generation analysis options (voxel grid, GB character, CSL).",
@@ -1771,3 +2533,17 @@ class RunConfig(BaseModel):
         default_factory=OutputConfig,
         description="Output directory and per-format file settings.",
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_twins(self, handler):
+        """Drop ``twins: null`` from the serialised config.
+
+        ``resolved_config.yaml`` and ``config_sha256`` are built from this dump; a
+        config WITHOUT a ``twins`` block must stay byte-identical to the one v1.1.1
+        wrote (provenance contract), so the new optional block is serialised only when
+        it is configured.
+        """
+        data = handler(self)
+        if isinstance(data, dict) and data.get("twins") is None:
+            data.pop("twins", None)
+        return data
