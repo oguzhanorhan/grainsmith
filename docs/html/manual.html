@@ -199,8 +199,11 @@ grainsmith --help
 grainsmith generate examples/basics/b2_nial_flat.yaml    # full run → ./out_*/
 grainsmith verify ./out_b2_flat                          # re-check the outputs' digests
 </code></pre>
-<p><code>generate</code> prints <code>OK: N/N QA gates passed</code> (or <code>WARN: …</code> with the failed warn
-gates). Then read <code>summary.csv</code> first, then <code>grains.csv</code> / <code>boundaries.csv</code>, and
+<p><code>generate</code> prints one summary line, <code>OK: … N/N QA gates passed</code>; the status word is
+<code>WARN</code> and the line ends the gate count with <code>[WARN gates: G…]</code> only when a gate recorded a
+failure. A warn-only gate that warned does not change the status word: it is listed as
+<code>[warnings: G…]</code> after the gate count (<code>OK: … 12/12 QA gates passed [warnings: G9]</code>), so a warning is
+never hidden behind the count. Then read <code>summary.csv</code> first, then <code>grains.csv</code> / <code>boundaries.csv</code>, and
 visualize with <code>gnuplot view.plt</code> → <code>view.png</code> or by loading <code>polycrystal.data</code>
 in OVITO (colour by molecule-id = grain).</p>
 <p><code>b2_nial_flat.yaml</code> also demonstrates <code>analysis.gb_curvature</code> (writes
@@ -243,6 +246,14 @@ unaffected by which input form was used. <code>crystal.cif</code> requires the o
 <code>ase</code> extra (<code>pip install ".[cif]"</code>); only full site occupancy is supported
 (partial/mixed occupancy needs the manual <code>wyckoff_sites</code> path with an
 explicit occupancy dict).</p>
+<p>The CIF must describe the <strong>conventional standard cell</strong>. The crystal is built from spglib's conventional
+cell and orientations refer to its frame, so a CIF that lists a <em>primitive</em> cell of a centred lattice (a
+Materials Project fcc / bcc export, the 60° / 109.47° rhombohedral setting of a cubic crystal, an I- or
+C-centred primitive cell, a one-atom P1 file) is rejected at G1 with the conversion recipe (pymatgen
+<code>SpacegroupAnalyzer(structure).get_conventional_standard_structure()</code>, or
+<code>spglib.standardize_cell(cell, to_primitive=False)</code>); it is not re-standardised for you, since that can
+rotate the crystal frame, and no <code>symprec</code> repairs it. A primitive rhombohedral cell of an R-centred group
+keeps its own message (re-export in hexagonal axes).</p>
 <p>Traceability: the detected space-group number + Hermann–Mauguin symbol, the
 <code>symprec</code> used, and the per-site Wyckoff letters are written to
 <code>summary.csv</code> (section <code>crystal</code>, rows <code>cif_file</code> / <code>cif_symprec</code> alongside
@@ -253,6 +264,13 @@ assumption. See <code>examples/cif/tini_cif_polycrystal.yaml</code>,
 <code>examples/cif/ti2ni_cif_single_crystal.yaml</code>, and
 <code>examples/cif/tini3_cif_polycrystal.yaml</code> for worked examples (the last
 demonstrates the declared-vs-detected mismatch WARNing).</p>
+<h4>Mixed site occupancy: the order of the species</h4>
+<p>A <code>wyckoff_sites</code> entry whose <code>element</code> is a mapping (<code>{Cu: 0.90, Ni: 0.10}</code>) gets its species drawn
+per atom, with those probabilities, from the <code>occupancy</code> stream. The draw runs over the species in
+alphabetical order of their symbols, whatever order the mapping is written in: <code>{Cu: 0.9, Ni: 0.1}</code>
+and <code>{Ni: 0.1, Cu: 0.9}</code> give the same model for the same seed, and a re-run from
+<code>resolved_config.yaml</code> (which lists the species alphabetically, as <code>config_sha256</code> does) regenerates it.
+LAMMPS atom types follow the same alphabetical order of the species present.</p>
 <h4>P1 cells and <code>phase_kind</code> (Rule 30)</h4>
 <p>Every phase is built from a periodic <strong>crystal</strong> cell, so a periodic <em>amorphous</em>
 (melt-quenched) cell is not a valid input: orientation, disorientation and CSL are
@@ -401,8 +419,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
 <h2 id="the-four-subcommands">The four subcommands</h2>
 <ul>
 <li><strong><code>grainsmith info --sg &lt;N&gt; [--setting S] [--site "x,y,z"]</code></strong> — inspect a space
-  group: point group, and (with <code>--site</code>) the Wyckoff orbit of a position. No
-  config needed.</li>
+  group: point group, and (with <code>--site</code>) the Wyckoff orbit of a position (three finite
+  numbers; <code>nan</code> and <code>inf</code> are refused). No config needed.</li>
 <li><strong><code>grainsmith validate &lt;config.yaml&gt;</code></strong> — run only the cheap gates G1 (schema +
   cross-field rules) and G2 (crystal symmetry round-trip). Use it to check a
   config before a long run.</li>
@@ -413,8 +431,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
   sets the thread count for the overlap-removal neighbour search and gate G7's
   fresh query; outputs are bit-identical for every <code>--jobs</code> value (see
   <em>Determinism</em>).
-  <code>--max-rss</code> sets a soft WARN ceiling (GB) for the best-effort total-RSS
-  monitor (needs the optional <code>psutil</code> extra); it only logs a warning and never
+  <code>--max-rss</code> sets a soft WARN ceiling (GB, a positive finite number) for the best-effort
+  total-RSS monitor (needs the optional <code>psutil</code> extra); it only logs a warning and never
   changes the output (see <em>Performance notes</em>).</li>
 <li><strong><code>grainsmith verify &lt;outdir&gt; [--strict] [--expect-version X.Y.Z] [--quiet]</code></strong>
   — check an output directory against its own <code>MANIFEST.txt</code>: recompute every
@@ -551,7 +569,8 @@ reproduced later.</p>
 <p><code>SOURCE_DATE_EPOCH</code> is the standard <a href="https://reproducible-builds.org/docs/source-date-epoch/">reproducible-builds</a> environment
 variable: an integer count of seconds since the Unix epoch, interpreted as UTC.
 When it is set, grainsmith stamps that instant into every provenance header
-instead of the wall clock. An unparseable value is an error, not a silent
+instead of the wall clock. An unparseable value, a negative one, or one beyond 253402300799
+(9999-12-31T23:59:59Z, the last second a timestamp can be formatted for) is an error, not a silent
 fallback.</p>
 <p>It does <strong>not</strong> freeze the two row families in <code>summary.csv</code> that are a
 measurement of the run itself: the wall-clock stage timings (<code>timings,*_s</code>)
@@ -616,6 +635,9 @@ checks that the version agrees across <code>MANIFEST.txt</code>, <code>resolved_
 <code>summary.csv</code> and <code>microstructure.json</code>. It exits <strong>0</strong> when everything checks
 out, <strong>1</strong> on any mismatch, and <strong>2</strong> when the directory cannot be verified at
 all (no <code>MANIFEST.txt</code>, or an unreadable one).</p>
+<p><code>run.log</code> is the only file <code>MANIFEST.txt</code> may list without a digest (its log handler is still open
+when the manifest is written); a digest-less line for any other file is a mismatch, because it would let
+that file be edited unnoticed.</p>
 <p>Files left over in a reused output directory are reported as a warning, not a
 failure, because <code>MANIFEST.txt</code> deliberately lists only the files <em>this</em> run
 wrote; <code>--strict</code> promotes that warning to a failure. <code>--expect-version X.Y.Z</code>

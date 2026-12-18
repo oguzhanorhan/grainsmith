@@ -526,10 +526,10 @@ Three mechanisms, at three different levels of the stack, make this true.</p>
 <p><code>np.random.*</code> module-level calls are forbidden everywhere in the engine (a
 project-wide guardrail — see <code>rng.py</code>'s module docstring); every stochastic
 draw goes through an <code>RNGBundle</code> (<code>rng.make_rng(seed)</code>). <code>make_rng</code> spawns
-<strong>seven</strong> independent PCG64 streams from one <code>numpy.random.SeedSequence(seed)</code>,
+<strong>nine</strong> independent PCG64 streams from one <code>numpy.random.SeedSequence(seed)</code>,
 in a fixed order (<code>STAGE_NAMES</code>: <code>seeding, orientation, fields, occupancy,
-sizes, mdf, doping</code>) — reordering that tuple, or inserting a new stage before
-its end, would silently change every later stream and break reproducibility
+sizes, mdf, doping, twins, amorphous</code>) — reordering that tuple, or inserting
+a new stage before its end, would silently change every later stream and break reproducibility
 of existing configs, which is why the module docstring pins "add new stages
 at the end only".</p>
 <p>Two of those streams (<code>occupancy</code>, <code>doping</code>) are themselves the PARENT of a
@@ -569,16 +569,21 @@ depend on <code>jobs</code>, only the discovery wall time does.</p>
 same soft-dependency pattern:</p>
 <ul>
 <li><code>tessellation/_local_owns.py</code> — the shared owns()-tie-break kernel behind
-  <code>FlatTessellation</code> and <code>PowerTessellation</code>; always uses numba when it is
-  importable (no environment override outside the equality tests' own
-  <code>use_numba=</code> argument).</li>
+  <code>FlatTessellation</code> and <code>PowerTessellation</code>; uses numba when it is importable
+  and <code>GRAINSMITH_NO_NUMBA</code> is unset (the equality tests also pass their own
+  <code>use_numba=</code> argument). The competitor set it is given must hold every replica
+  within the tie band of the home replica: for a cospherical seed arrangement (cubic,
+  body- or face-centred lattices) the face neighbours alone are not enough, and
+  <code>FlatTessellation.owns</code> adds the replicas tied at the vertices of the home cell
+  (<code>vertex_tie_replicas</code>), so a point where more than four cells meet is claimed
+  once.</li>
 <li><code>tessellation/weighted.py</code> — <code>WeightedTessellation</code>/<code>AnisotropicTessellation</code>'s
   owns()/margin() kernels.</li>
 <li><code>tessellation/perturbed.py</code> — <code>PerturbedDistanceTessellation</code>'s three
   fused kernels (K1 <code>owns</code>, K2 <code>margin</code>, K3 <code>grain_of</code>), all built on one
   shared <code>_eval_candidate</code>/<code>_interp_eta</code> primitive.</li>
 </ul>
-<p>The latter two read <code>GRAINSMITH_NO_NUMBA</code> (<code>1</code>/<code>true</code>/<code>yes</code>/<code>on</code>,
+<p>All three read <code>GRAINSMITH_NO_NUMBA</code> (<code>1</code>/<code>true</code>/<code>yes</code>/<code>on</code>,
 case-insensitive) to force the plain-NumPy path even when numba is installed.
 Every kernel is compiled with <code>@numba.njit(cache=True)</code>; a few (in
 <code>weighted.py</code>) also pass <code>nogil=True</code>, which only releases the GIL during
@@ -704,7 +709,7 @@ required contract is five abstract methods and two abstract properties:</p>
 <tr>
 <td><code>margin</code></td>
 <td><code>(X:(N,3), i:int) -&gt; (N,) float64</code></td>
-<td>signed distance to grain <code>i</code>'s boundary (+ inside), Å</td>
+<td>signed distance to the boundary of grain <code>i</code>'s home cell (+ inside), Å; see <em>What <code>margin</code> promises</em> below</td>
 </tr>
 <tr>
 <td><code>adjacency</code></td>
@@ -728,6 +733,30 @@ required contract is five abstract methods and two abstract properties:</p>
 </tr>
 </tbody>
 </table>
+<p><strong>What <code>margin</code> promises.</strong> Three things, in decreasing strength.</p>
+<ul>
+<li><em>Sign</em> (always): <code>margin &gt;= 0</code> inside the home cell of grain <code>i</code> and <code>&lt;= 0</code> outside. The fill, the overlap
+  policy and the doping classification rely on this.</li>
+<li><em>Which boundary.</em> The home cell is what the fill cuts: besides the interfaces with the other grains it
+  ends at the interface with the grain's OWN other periodic images, wherever the grain reaches around a
+  periodic axis (<code>owns</code> lets the identity replica beat every replica, the own images included). <code>margin</code>
+  therefore counts the own image among the competitors. The flat, power, single-crystal and imported backends
+  do so by construction; the perturbed, additive-weights and anisotropic backends add the distance to the
+  second-nearest image of their own seed (<code>tessellation/_own_image.py</code>: Euclidean in an orthogonal box,
+  <code>d2² = |dr|² + min_a L_a (L_a − 2|dr_a|)</code> over the periodic axes; the anisotropic backend takes the second
+  image in its own metric); the warp backend inherits it from its base, and the sampled twin path from its
+  parent. A new backend has to include it, or a grain's own periodic seam is invisible to <code>gb_margin</code>, the
+  overlap policies and the level-set statistics.</li>
+<li><em>Magnitude</em>: a lower bound of the Euclidean distance to the boundary only where the backend certifies it.
+  Exact for Voronoi / power cells; for the anisotropic backend <code>1/s_min</code>-Lipschitz in the Euclidean distance,
+  a lower bound when every semi-axis scaling is <code>&gt;= 1</code>; the margin of a twin piece on the sampled path is the
+  minimum of the parent margin and the exact Euclidean slacks of the cut planes (a lower bound whenever the
+  parent's is; Lipschitz wherever the parent's is, across the boundary of the parent grain included, so wrapped
+  and unwrapped queries of one torus point agree); the warp margin (the base margin at <code>x + u(x)</code>) and the
+  perturbed margin are proxies without a certificate, which is why those backends return <code>None</code> from
+  <code>gb_shell_lower_bound</code>. The voxel-import margin is a distance transform between voxel centres with a bias of
+  order <code>h</code>, and it is not differentiable into a curvature (<code>margin_is_smooth = False</code>).</li>
+</ul>
 <p>The distinction between <code>grain_of</code> and <code>owns</code> is the key to grainsmith's
 image-exact periodic fill: <code>grain_of</code> folds periodic images of a grain onto its
 home id, while <code>owns</code> distinguishes the home cell from its images so the home
@@ -914,7 +943,8 @@ appends, for WARN gates that should complete the run but still flag a
 quality concern. The CLI's one-line summary (<code>OK: &lt;atoms&gt; atoms, &lt;grains&gt;
 grains, &lt;boundaries&gt; boundaries; N/N QA gates passed; outputs in &lt;dir&gt;
 (&lt;s&gt; s).</code>, or <code>WARN: ...; k/N QA gates passed [WARN gates: g1, g2]; ...</code>
-when any gate failed) is generated straight from this same list
+when any gate failed; a warn-only gate that warned keeps the status word and is
+listed as <code>[warnings: g3]</code> after the count) is generated straight from this same list
 (<code>cli._cmd_generate</code>) — so a caller working programmatically gets the exact
 same information via <code>RunResult.gates.results()</code> that the CLI prints, just
 as <code>GateResult</code> objects instead of a formatted string. See

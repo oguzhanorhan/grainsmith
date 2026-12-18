@@ -740,7 +740,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>DERIVED (K-9): SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different CIFs under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt.</td>
+<td>DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different CIFs under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt.</td>
 </tr>
 </tbody>
 </table>
@@ -1204,7 +1204,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td><a href="#curvedboundaryconfig">CurvedBoundaryConfig</a> | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Curved-boundary parameters. Used when geometry == 'curved'. Providing this block with geometry == 'flat' is a config error (it would otherwise be silently ignored). With geometry == 'curved' and no block the CurvedBoundaryConfig defaults (method warp, amplitude 4 Å, correlation_length 15 Å) are resolved at validation and checked by Rules 7–9 like an explicit block.</td>
+<td>Curved-boundary parameters. Used when geometry == 'curved'. Providing this block with geometry == 'flat' is a config error (it would otherwise be silently ignored). With geometry == 'curved' and no block (or a method == 'warp' block that omits correlation_length), the warp defaults (method warp, amplitude 4 Å, correlation_length 80 Å) are resolved at validation and checked by Rules 7–9 like an explicit block.</td>
 </tr>
 <tr>
 <td><code>voxel_import</code></td>
@@ -1263,7 +1263,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>15.0</code></td>
 <td>&gt; 0.0</td>
-<td>Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. Larger ℓ produces smoother, more gently curved boundaries. Used only by the gaussian spectrum; ignored by perturbed_distance's self_affine spectrum (band limits l_min/l_max take its place there — warp does not accept self_affine at all, so this key and self_affine are never both active together).</td>
+<td>Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. Larger ℓ produces smoother, more gently curved boundaries. When omitted under method 'warp' (including geometry 'curved' with no 'curved' block), resolves to 80.0 Å at validation so default warp runs pass gate G6; other methods keep the 15.0 Å schema default, and any explicitly given value is kept as given. Used only by the gaussian spectrum; ignored by perturbed_distance's self_affine spectrum (band limits l_min/l_max take its place there — warp does not accept self_affine at all, so this key and self_affine are never both active together).</td>
 </tr>
 <tr>
 <td><code>spectrum</code></td>
@@ -1385,7 +1385,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>DERIVED (K-9): SHA-256 (64 hexadecimal characters) of the exact bytes of 'file' (the whole HDF5 container for a DREAM.3D file). When absent it is computed at validation (streamed in 1 MiB blocks, so a multi-GB file is never read into memory) and written back onto this config by config/resolve.py (Rule 17), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different label fields under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. Not computed when geometry is not 'voxel_import' (the block is then ignored). The input file itself is not part of MANIFEST.txt.</td>
+<td>DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file' (the whole HDF5 container for a DREAM.3D file). When absent it is computed at validation (streamed in 1 MiB blocks, so a multi-GB file is never read into memory) and written back onto this config by config/resolve.py (Rule 17), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different label fields under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. Not computed when geometry is not 'voxel_import' (the block is then ignored). The input file itself is not part of MANIFEST.txt.</td>
 </tr>
 </tbody>
 </table>
@@ -2412,7 +2412,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>dict[str, float] | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Optional per-element mass overrides in amu for the Masses section (e.g. {Fe: 55.0}). Elements not listed fall back to constants.ATOMIC_MASSES; unknown elements without an override raise a ConfigError.</td>
+<td>Optional per-element mass overrides in amu for the Masses section (e.g. {Fe: 55.0}). Elements not listed fall back to constants.ATOMIC_MASSES; unknown elements without an override raise a ConfigError. Every mass must be positive.</td>
 </tr>
 <tr>
 <td><code>g10_readback</code></td>

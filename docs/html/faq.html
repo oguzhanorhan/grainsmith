@@ -180,7 +180,11 @@ set" means the manual trio is incomplete (no <code>cif</code> present either). S
 error — only a logged WARNing; spglib's detection is always authoritative.
 Partial or mixed site occupancy in a CIF raises a clear ConfigError (use the
 manual <code>wyckoff_sites</code> path with an explicit <code>{element: {...}, ...}</code> dict
-instead).</p>
+instead). A CIF that lists a <em>primitive</em> cell of a centred lattice (a Materials
+Project fcc / bcc export, a 60° rhombohedral cell of a cubic crystal) is also a
+ConfigError: grainsmith needs the conventional standard cell, and <code>symprec</code> cannot
+repair it — convert it as the message says (pymatgen
+<code>get_conventional_standard_structure()</code>, <code>spglib.standardize_cell(..., to_primitive=False)</code>).</p>
 <p><strong>G2 round-trip failed (wrong space group).</strong> The expanded motif did not
 reproduce the requested ITA number. Causes: wrong Wyckoff <code>coords</code>, a <em>free</em>
 Wyckoff parameter left symbolic (substitute a number, e.g. O 4f x=0.305), an
@@ -189,7 +193,9 @@ at coincident coordinates. Use <code>grainsmith info --sg &lt;N&gt; --site "x,y,
 the orbit.</p>
 <p><strong>G6 warp bijectivity (clip/gradient).</strong> The warp amplitude is too large for the
 length scale. Reduce <code>boundaries.curved.amplitude</code> (hard cap:
-≤ <code>min_seed_distance</code>/4), or increase <code>correlation_length</code>. <code>warp</code> only ever
+≤ <code>min_seed_distance</code>/4), or increase <code>correlation_length</code> (once ‖u‖ saturates at the cap the
+gradient scales with cap/ℓ whatever the amplitude, so a shorter ℓ is what trips it; G6 measures the
+exact supremum of the interpolated field's gradient). <code>warp</code> only ever
 accepts <code>spectrum: gaussian</code> — a <code>ConfigError</code> (<code>method 'warp' does not accept
 spectrum 'self_affine'</code>) means you want <code>boundaries.curved.method:
 perturbed_distance</code> instead, the only method the <code>self_affine</code>
@@ -294,15 +300,15 @@ over the synthesis band, not a converged fractal-dimension certificate at
 MD-typical grain sizes (see <code>docs/physics.md</code> §5b and <code>docs/gates.md</code>).
 <code>d_b = n/a</code> means no sampled (grain, section) combination yielded a usable
 fit (grains too small relative to the section resolution).</p>
-<p><strong>G21 Gauss-Bonnet residual (WARN).</strong> The per-grain face-interior curvature
-residual exceeded one topological unit (4π). This is a standing, coarse
-fidelity caveat on the <code>gb_curvature.csv</code> H/K columns for the current
-estimator — it often fires on ordinary curved runs (occasionally even on
-near-flat ones), and does <strong>not</strong> shrink by refining <code>analysis.voxel_grid</code>
-over the tested range. It never touches the atomistic output itself (G3/G4/G7
-already certify that independently); treat a WARN here as a reminder to
-read curvature numbers with that caveat in mind, not as an actionable
-defect by itself. See <code>docs/gates.md</code> G21 for the calibration numbers.</p>
+<p><strong>G21 Gauss-Bonnet residual (WARN).</strong> The worst grain's face-interior
+Gaussian-curvature integral exceeded one topological unit (4π). On a
+resolved analysis grid that reflects strongly curved or rough boundaries; on
+an under-resolved grid it also carries discretisation error. Check
+<code>curvature,estimator</code> in <code>summary.csv</code> (with <code>margin</code>, the fallback for
+sampled twin tessellations, the old ridge artefact is still present) and, for
+<code>self_affine</code>, set <code>analysis.voxel_grid</code> so that the voxel spacing is
+<code>h ≤ l_min/8</code>. It never touches the atomistic output (G3/G4/G7 certify that
+independently). See <code>docs/gates.md</code> G21 for the calibration numbers.</p>
 <p><strong>My crystal isn't fcc/bcc/hcp — can I still add interstitials?</strong> Yes: give
 explicit <code>sites: {coords: [[x, y, z]]}</code> — any of the 230 space groups works.
 One representative per interstitial orbit is enough: by default

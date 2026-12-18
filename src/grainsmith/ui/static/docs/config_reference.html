@@ -255,6 +255,13 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>Optional dopant insertion: GB-segregated substitutional and interstitial dopants, applied deterministically after overlap removal. Writes doping.csv; gates G17 (warn) and G18 (hard). Single-phase configs only.</td>
 </tr>
 <tr>
+<td><code>twins</code></td>
+<td><a href="#twinsconfig">TwinsConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Optional coherent-twin (H+) generator: every grain becomes a twin-related domain cut into {111} Sigma3 lamellae. Writes twins_report.csv/.md; gates G27-G32. Single-phase FCC centrosymmetric crystals, fully periodic orthogonal box. Absent from resolved_config.yaml when not configured.</td>
+</tr>
+<tr>
 <td><code>analysis</code></td>
 <td><a href="#analysisconfig">AnalysisConfig</a></td>
 <td>(sub-block defaults)</td>
@@ -390,7 +397,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>list[list[float]] | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>DERIVED (not user-set): the resolved (3,3) LAMMPS-tilt-reduced box matrix for box.cells, written back onto this config by config/resolve.py Rule 28 — the same 'resolve once, cache on the config' pattern crystal.cif uses. Row-major nested list (row i = box vector component i across a, b, c). None for the box.lengths (orthogonal) path.</td>
+<td>DERIVED (not user-set): the resolved (3,3) LAMMPS-tilt-reduced box matrix for box.cells, written back onto this config by config/resolve.py Rule 28 — the same 'resolve once, cache on the config' pattern crystal.cif uses. Row-major nested list (row i = box vector component i across a, b, c). None for the box.lengths (orthogonal) path. A value present on input (a re-loaded resolved_config.yaml) must agree with the box it is derived from — box.cells and the crystal cell, or diag(box.lengths) — to rtol 1e-9 / atol 1e-9 Å, otherwise Rule 28 refuses the config; the freshly derived matrix then replaces it.</td>
 </tr>
 <tr>
 <td><code>periodic</code></td>
@@ -555,6 +562,20 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>—</td>
 <td>Direct CIF input (ASE read + spglib symmetry detection). Mutually exclusive with the space_group/lattice/wyckoff_sites trio — exactly one of the two input forms must be given.</td>
 </tr>
+<tr>
+<td><code>phase_kind</code></td>
+<td>one of: 'crystalline' | 'amorphous' | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Declared nature of this phase (resolve Rule 30). Unset (default) means 'crystalline' for every cell that is not a detected-P1 cell of more than constants.AMORPHOUS_P1_ATOMS_MIN atoms. A cell whose spglib-DETECTED space group is P1 and that holds more atoms than that threshold is refused unless this field is given: write 'crystalline' for a genuine low-symmetry P1 crystal. 'amorphous' declares a glass / melt-quench cell: its spglib-detected group must be P1 (Rule 30a), every grain of the phase is a randomly translated (and rotated) window of the periodic cell, the overlap length is the g(r) first peak instead of d_nn, and orientation, disorientation, CSL, textures, MDF targets, doping and twins are refused for it (Rules 30b-30f); a grain larger than the cell is refused (gate G34). Omitted from resolved_config.yaml when unset.</td>
+</tr>
+<tr>
+<td><code>amorphous</code></td>
+<td><a href="#amorphousconfig">AmorphousConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Options of an amorphous phase (d_ref, random_rotation); only valid with phase_kind: amorphous (Rule 30g). Omitted from resolved_config.yaml when unset; the defaults apply when phase_kind is amorphous and this block is absent.</td>
+</tr>
 </tbody>
 </table>
 <h2 id="spacegroupconfig">SpaceGroupConfig</h2>
@@ -584,7 +605,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Optional setting string for groups with multiple standard settings, e.g. '2' (origin choice 2), 'H' or 'R' (rhombohedral). null = first / standard setting.</td>
+<td>Optional setting string for groups with more than one standard setting. It must be one of the strings spglib lists for this space-group number, spelled exactly: e.g. '2' (origin choice 2 of 227); 'H' / 'R' (hexagonal / rhombohedral axes of the seven R-centred groups 146, 148, 155, 160, 161, 166, 167; case-insensitive); 'b1', 'c1', 'a1' (monoclinic cell choice and unique axis). 'H' is also accepted, as the default, for every other group 143-194, whose only axes are hexagonal. An unknown string (and 'R' for a group without a rhombohedral setting) is an error that lists the valid ones. null = first listed setting (origin choice 1, hexagonal axes, monoclinic unique axis b).</td>
 </tr>
 </tbody>
 </table>
@@ -667,7 +688,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | dict[str, float]</td>
 <td><strong>required</strong></td>
 <td>—</td>
-<td>Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6.</td>
+<td>Element symbol (e.g. 'Ni') for a fully-occupied site, or an occupancy dict (e.g. {'Ti': 0.90, 'Al': 0.10}) for a solid solution. Occupancy values must sum to 1 ± 1e-6. An occupancy site is labelled by its dominant element (largest fraction, ties to the alphabetically first symbol); sites with different mixtures are different atom types in the G2 round-trip.</td>
 </tr>
 <tr>
 <td><code>coords</code></td>
@@ -681,7 +702,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>str | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry.</td>
+<td>Wyckoff letter (e.g. 'a', 'b', '4c'). Optional; if provided, the crystal module verifies it matches the detected site symmetry. Only for space group 47 is the 27th position (alpha in the ITA) written 'A', 'α' or 'alpha'; there a lower-case 'a' means position 1a. In any other group 'α' / 'alpha' never match and a capital 'A' is read as 'a'.</td>
 </tr>
 </tbody>
 </table>
@@ -712,7 +733,45 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>0.0001</code></td>
 <td>&gt; 0.0</td>
-<td>spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure — analogous to constants.VERIFY_SYMPREC used for the manual-path G2 round-trip. Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings.</td>
+<td>spglib symmetry-detection tolerance (Å-scale fractional distance) used for the CIF structure. It is also the tolerance of this crystal's G2 round-trip (loader and pipeline), so the group is verified at the tolerance it was detected at; the manual space-group path uses constants.VERIFY_SYMPREC (1e-4). Loosen for CIFs with larger coordinate roundoff (e.g. Rietveld-refined structures); tighten to separate nearly-degenerate settings.</td>
+</tr>
+<tr>
+<td><code>sha256</code></td>
+<td>str | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file'. When absent it is computed at validation (the file is streamed in 1 MiB blocks) and written back onto this config by config/resolve.py (Rule 27), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different CIFs under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. The input file itself is not part of MANIFEST.txt.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="amorphousconfig">AmorphousConfig</h2>
+<p><a id="amorphousconfig"></a></p>
+<p>Options of an amorphous phase (<code>crystal.phase_kind: amorphous</code>, resolve Rule 30). Only valid together with that <code>phase_kind</code> (Rule 30g).</p>
+<p><strong>Config path:</strong> <code>crystal.amorphous</code> · <code>phases[].crystal.amorphous</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>d_ref</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0</td>
+<td>Length scale d_ref (A) that the overlap-cutoff expression '<f>*d_nn' resolves to for this phase. Unset (default): the position r1 of the first peak of the glass cell's g(r) (histogram bin constants.AMORPHOUS_GR_BIN_A, evaluated to half the cell's smallest perpendicular width). A crystal's d_nn is its bond length; the shortest pair of a finite glass cell is an extreme-value statistic well below the first-peak position, so the g(r) peak is the glass' own scale. The value used and its source are written to summary.csv and METHODS.md. Gate G33 refuses a run whose resulting cutoff is not below the glass cell's own shortest pair.</td>
+</tr>
+<tr>
+<td><code>random_rotation</code></td>
+<td>bool</td>
+<td><code>True</code></td>
+<td>—</td>
+<td>Rotate each grain's window of the glass cell by a Haar-uniform random SO(3) rotation (RNG stream 'amorphous') in addition to the random translation. Default true: a glass is statistically isotropic, so the rotation changes no property of a single grain, but it breaks the common lattice registry the periodic images of different grains would otherwise share (identically oriented windows are translated copies of ONE periodic structure). false: translation only (grains keep the cell's own axes). The per-grain translation and rotation are written to grains.csv.</td>
 </tr>
 </tbody>
 </table>
@@ -961,7 +1020,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>10.0</code></td>
 <td>≥ 0.0, ≤ 180.0</td>
-<td>Gaussian angular spread (standard deviation) around the fiber axis in degrees.</td>
+<td>Angular spread of the fiber in degrees: the standard deviation σ of a Gaussian kernel on the sphere. The misalignment between the crystal axis and the sample direction has density per unit solid angle ∝ exp(−θ²/(2σ²)) (θ itself has pdf ∝ sin θ · exp(−θ²/(2σ²))), so there is no density singularity at the fiber axis; the rotation about the fiber axis is uniform.</td>
 </tr>
 </tbody>
 </table>
@@ -1044,7 +1103,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>0.3</code></td>
 <td>&gt; 0.0, &lt; 1.0</td>
-<td>sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)<em>haar_random + f</em>angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23.</td>
+<td>sigma3_angle_enriched (and its deprecated alias csl_enriched): mixture coefficient f in target = (1-f)*haar_random + f*angle_window, where angle_window is supported on 60° ± 15°/√3. This is NOT the total target window fraction: the Haar reference already has mass in that window. This is angle-only — the realised CSL Σ3 AREA fraction (the true class, axis condition included) is measured separately; compare it against the realised angle-window fraction in G23.</td>
 </tr>
 <tr>
 <td><code>bin_edges</code></td>
@@ -1076,10 +1135,17 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 </tr>
 <tr>
 <td><code>cooling</code></td>
-<td>float</td>
-<td><code>0.995</code></td>
-<td>&gt; 0.0, &lt; 1.0</td>
-<td>Geometric cooling ratio: T_k = t0 · cooling^k.</td>
+<td>float | one of: 'auto'</td>
+<td><code>'auto'</code></td>
+<td>—</td>
+<td>Annealing schedule. 'auto' (default): geometric schedule that spans the WHOLE step budget, T_k = t0 · (t_end/t0)^(k/(n−1)) with n = annealing_steps, so T_0 = t0 and T_(n−1) = t_end and annealing_steps acts as a budget. A number in (0, 1): legacy fixed ratio T_k = t0 · cooling^k, independent of annealing_steps (the temperature freezes after ≈ ln(t0/T_floor)/ln(1/cooling) steps — 0.995 is frozen after ~3000); it cannot be combined with an explicit t_end.</td>
+</tr>
+<tr>
+<td><code>t_end</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0</td>
+<td>Final annealing temperature (χ² energy units) of the 'auto' schedule, reached at the last step. null (default) = MDF_T_END_DEFAULT (1e-4, constants.py) when cooling is 'auto'; the resolved value is echoed in resolved_config.yaml. Must be ≤ t0. Not allowed (null only) when cooling is a number.</td>
 </tr>
 <tr>
 <td><code>chi2_max</code></td>
@@ -1138,7 +1204,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td><a href="#curvedboundaryconfig">CurvedBoundaryConfig</a> | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Curved-boundary parameters. Used when geometry == 'curved'. Providing this block with geometry == 'flat' is a config error (it would otherwise be silently ignored).</td>
+<td>Curved-boundary parameters. Used when geometry == 'curved'. Providing this block with geometry == 'flat' is a config error (it would otherwise be silently ignored). With geometry == 'curved' and no block (or a method == 'warp' block that omits correlation_length), the warp defaults (method warp, amplitude 4 Å, correlation_length 80 Å) are resolved at validation and checked by Rules 7–9 like an explicit block.</td>
 </tr>
 <tr>
 <td><code>voxel_import</code></td>
@@ -1183,7 +1249,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>one of: 'flat' | 'additive_weights' | 'anisotropic' | 'power'</td>
 <td><code>'flat'</code></td>
 <td>—</td>
-<td>Base tessellation for the warp method (ignored for other methods). 'power' requires grains.size_distribution (a volume-fitted Laguerre base) — and is implied when size_distribution is present with base 'flat'.</td>
+<td>Base tessellation for the warp method (ignored for other methods). 'power' requires grains.size_distribution (a volume-fitted Laguerre base) — and is implied when size_distribution is present with base 'flat' (summary.csv then reports 'power'). With size_distribution the bases 'additive_weights' and 'anisotropic' are rejected (the power diagram would replace them).</td>
 </tr>
 <tr>
 <td><code>amplitude</code></td>
@@ -1197,7 +1263,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>15.0</code></td>
 <td>&gt; 0.0</td>
-<td>Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. Larger ℓ produces smoother, more gently curved boundaries. Used only by the gaussian spectrum; ignored by perturbed_distance's self_affine spectrum (band limits l_min/l_max take its place there — warp does not accept self_affine at all, so this key and self_affine are never both active together).</td>
+<td>Gaussian correlation length ℓ in Å — the boundary 'waviness wavelength'. Larger ℓ produces smoother, more gently curved boundaries. When omitted under method 'warp' (including geometry 'curved' with no 'curved' block), resolves to 80.0 Å at validation so default warp runs pass gate G6; other methods keep the 15.0 Å schema default, and any explicitly given value is kept as given. Used only by the gaussian spectrum; ignored by perturbed_distance's self_affine spectrum (band limits l_min/l_max take its place there — warp does not accept self_affine at all, so this key and self_affine are never both active together).</td>
 </tr>
 <tr>
 <td><code>spectrum</code></td>
@@ -1246,7 +1312,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>float</td>
 <td><code>0.0</code></td>
 <td>≥ 0.0</td>
-<td>Weight spread σ_w in Å for the additive_weights method. Constraint: σ_w ≤ min_seed_distance / 6.</td>
+<td>Weight spread σ_w in Å for the additive_weights method and for a warp over an additive_weights base. Constraint: σ_w ≤ min_seed_distance / 6.</td>
 </tr>
 <tr>
 <td><code>aspect_ratio_range</code></td>
@@ -1313,6 +1379,13 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td><code>False</code></td>
 <td>—</td>
 <td>Unit of euler_dataset angles: false = radians (the DREAM.3D convention), true = degrees.</td>
+</tr>
+<tr>
+<td><code>sha256</code></td>
+<td>str | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>DERIVED: SHA-256 (64 hexadecimal characters) of the exact bytes of 'file' (the whole HDF5 container for a DREAM.3D file). When absent it is computed at validation (streamed in 1 MiB blocks, so a multi-GB file is never read into memory) and written back onto this config by config/resolve.py (Rule 17), so it lands in resolved_config.yaml, in config_sha256 and therefore in provenance_sha256: two different label fields under the same path give different digests. When given (a re-loaded resolved_config.yaml, or an input you want to lock) it is compared with the file on disk and a mismatch is a configuration error naming the path and both digests. Upper-case hex is accepted and normalised to lower case. Not computed when geometry is not 'voxel_import' (the block is then ignored). The input file itself is not part of MANIFEST.txt.</td>
 </tr>
 </tbody>
 </table>
@@ -1419,7 +1492,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>one of: 'fcc_octahedral' | 'fcc_tetrahedral' | 'bcc_octahedral' | 'bcc_tetrahedral' | 'hcp_octahedral' | 'hcp_tetrahedral' | <a href="#sitescoordsconfig">SitesCoordsConfig</a> | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Interstitial only: named preset (fcc_<em> requires SG 225, bcc_</em> SG 229, hcp_* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig).</td>
+<td>Interstitial only: named preset (fcc_* requires SG 225, bcc_* SG 229, hcp_* SG 194 with the motif on Wyckoff 2c) or explicit fractional coords for any other structure (any of the 230 space groups; orbit-expanded by default, see SitesCoordsConfig).</td>
 </tr>
 <tr>
 <td><code>host</code></td>
@@ -1513,6 +1586,628 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 </tr>
 </tbody>
 </table>
+<h2 id="twinsconfig">TwinsConfig</h2>
+<p><a id="twinsconfig"></a></p>
+<p>Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.</p>
+<p><strong>Config path:</strong> <code>twins</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mode</code></td>
+<td>one of: 'lamella' | 'bsp' | 'commensurate'</td>
+<td><code>'lamella'</code></td>
+<td>—</td>
+<td>'lamella': two parallel planes per operation (X | T | X'); 'bsp': one plane per operation (X | T); 'commensurate': periodic N = 1 / N = 2 models whose box vectors are exact lattice vectors (requires the 'commensurate' block; box, orientations and grain count are derived).</td>
+</tr>
+<tr>
+<td><code>f3_target</code></td>
+<td>float | one of: 'capacity' | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Target COHERENT {111} Sigma3 area fraction of the grain-boundary network (coherent twin area / all boundary area), or 'capacity' to build the largest fraction the constraints allow and report it. Coherent, not strict-Sigma3: strict counts twin-related own-image faces that are not {111}.</td>
+</tr>
+<tr>
+<td><code>f9_target</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0, &lt; 1.0</td>
+<td>Optional second target: strict Sigma9 area fraction (two-target acceptance in the (f3, f9) plane). Coarse below ~0.05 at N ~ 10.</td>
+</tr>
+<tr>
+<td><code>tolerance</code></td>
+<td>float</td>
+<td><code>0.002</code></td>
+<td>&gt; 0.0</td>
+<td>Stop tolerance on |f3 - target| (and |f9 - target|).</td>
+</tr>
+<tr>
+<td><code>max_generation</code></td>
+<td>int</td>
+<td><code>2</code></td>
+<td>≥ 1, ≤ 6</td>
+<td>Maximum twin generation G (twin-of-twin depth).</td>
+</tr>
+<tr>
+<td><code>p_multi</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>≥ 0.0, ≤ 1.0</td>
+<td>Probability that a piece created by a twin operation on variant k is cut next by a DIFFERENT {111} variant (non-parallel plane -&gt; Sigma9-producing crossing) instead of the same one.</td>
+</tr>
+<tr>
+<td><code>twinned_fraction</code></td>
+<td>float</td>
+<td><code>1.0</code></td>
+<td>&gt; 0.0, ≤ 1.0</td>
+<td>Fraction phi of TRDs allowed to carry twins; with phi &lt; 1 each eligible TRD receives one forced first lamella.</td>
+</tr>
+<tr>
+<td><code>thickness</code></td>
+<td><a href="#twinthicknessconfig">TwinThicknessConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Log-normal lamella thickness law; null = uniform admissible window.</td>
+</tr>
+<tr>
+<td><code>m_min</code></td>
+<td>int</td>
+<td><code>3</code></td>
+<td>≥ 3</td>
+<td>Minimum cut-plane layers of any piece along a cut normal (MANDATORY &gt;= 3).</td>
+</tr>
+<tr>
+<td><code>s_min</code></td>
+<td>int</td>
+<td><code>3</code></td>
+<td>≥ 3</td>
+<td>Minimum mirror-layer separation s of a lamella (MANDATORY &gt;= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin.</td>
+</tr>
+<tr>
+<td><code>min_piece_volume_A3</code></td>
+<td>float</td>
+<td><code>300.0</code></td>
+<td>&gt; 0.0</td>
+<td>Smallest admissible piece volume (A^3).</td>
+</tr>
+<tr>
+<td><code>capacity_eta</code></td>
+<td>float</td>
+<td><code>0.515</code></td>
+<td>&gt; 0.0</td>
+<td>Capacity-law constant eta of the pre-check f3_max ~ 1/(1 + x/eta), x = S_V * lambda_min (warning and report only; never changes a model). Default 0.515 = pooled fit of the production capacity builds (120-360 A, 10 TRDs, flat/power); eta depends on box size and boundary family (0.469 at 360 A, 0.535 at 120/180 A), so set it for a specific model family.</td>
+</tr>
+<tr>
+<td><code>identity_gate</code></td>
+<td>one of: 'lattice_inherit' | 'reject'</td>
+<td><code>'lattice_inherit'</code></td>
+<td>—</td>
+<td>Same-orientation contacts: 'lattice_inherit' accepts them only if perfect (translation is a lattice vector) or inherited (same orientation as the parent TRD, same TRD, lattice-vector offset: the misfit equals the pre-existing self-join misfit eps0); 'reject' refuses every identity contact (freezes TRDs that touch their own periodic image).</td>
+</tr>
+<tr>
+<td><code>wedge_rule</code></td>
+<td><a href="#twinwedgeconfig">TwinWedgeConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Optional local chord rule R1 (default off).</td>
+</tr>
+<tr>
+<td><code>crofton</code></td>
+<td><a href="#twincroftonconfig">TwinCroftonConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Crofton area estimator (non-polytope envelopes only).</td>
+</tr>
+<tr>
+<td><code>budget</code></td>
+<td><a href="#twinbudgetconfig">TwinBudgetConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Iteration budgets (no wall-clock cap).</td>
+</tr>
+<tr>
+<td><code>sample</code></td>
+<td><a href="#twinsampleconfig">TwinSampleConfig</a></td>
+<td>(sub-block defaults)</td>
+<td>—</td>
+<td>Sample-based engine parameters (non-convex envelopes).</td>
+</tr>
+<tr>
+<td><code>report_csv</code></td>
+<td>str</td>
+<td><code>'twins_report.csv'</code></td>
+<td>—</td>
+<td>Filename of the per-contact/diagnostics CSV report.</td>
+</tr>
+<tr>
+<td><code>report_md</code></td>
+<td>str</td>
+<td><code>'twins_report.md'</code></td>
+<td>—</td>
+<td>Filename of the human-readable twins report.</td>
+</tr>
+<tr>
+<td><code>contacts_csv</code></td>
+<td>str</td>
+<td><code>'twins_contacts.csv'</code></td>
+<td>—</td>
+<td>Filename of the per-contact table (one row per exact boundary patch).</td>
+</tr>
+<tr>
+<td><code>commensurate</code></td>
+<td><a href="#commensurateconfig">CommensurateConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Commensurate-mode block (required iff mode is 'commensurate', forbidden otherwise); absent from resolved_config.yaml when not configured.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinthicknessconfig">TwinThicknessConfig</h2>
+<p><a id="twinthicknessconfig"></a></p>
+<p>Log-normal lamella-thickness law (cut-plane layers).</p>
+<p><strong>Config path:</strong> <code>twins.thickness</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>median_layers</code></td>
+<td>float</td>
+<td><strong>required</strong></td>
+<td>≥ 3.0</td>
+<td>Median lamella thickness in {111} cut-plane layers (d111 each); the drawn thickness is max(m_min, round(median * exp(sigma * Z))), Z ~ N(0,1) — a thickness below m_min layers is never produced.</td>
+</tr>
+<tr>
+<td><code>sigma</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>≥ 0.0</td>
+<td>Log-normal shape parameter (std of ln thickness).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinwedgeconfig">TwinWedgeConfig</h2>
+<p><a id="twinwedgeconfig"></a></p>
+<p>Optional local chord ('wedge') rule R1.</p>
+<p><strong>Config path:</strong> <code>twins.wedge_rule</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>enabled</code></td>
+<td>bool</td>
+<td><code>False</code></td>
+<td>—</td>
+<td>Reject a split whose new coherent contact sides carry more than 'sliver_atoms' atoms of area where the local chord of an adjacent piece is below lam_layers * d111 outside the exemption bands. OFF by default; the thin-tip area share is reported either way.</td>
+</tr>
+<tr>
+<td><code>delta_A</code></td>
+<td>float</td>
+<td><code>3.2</code></td>
+<td>&gt; 0.0</td>
+<td>Exemption band (A) next to the terminating TRD-TRD envelope surface (random-HAGB core half-width; relaxed 180 A Cu models: median 3.1-3.2 A).</td>
+</tr>
+<tr>
+<td><code>delta_int_A</code></td>
+<td>float | null</td>
+<td><code>None</code></td>
+<td>&gt; 0.0</td>
+<td>Exemption band (A) next to an internal terminating twin plane; null = d111 of the crystal.</td>
+</tr>
+<tr>
+<td><code>lam_layers</code></td>
+<td>int | null</td>
+<td><code>None</code></td>
+<td>≥ 1</td>
+<td>Minimum local chord in {111} layers; null = m_min.</td>
+</tr>
+<tr>
+<td><code>sliver_atoms</code></td>
+<td>float</td>
+<td><code>1.0</code></td>
+<td>≥ 0.0</td>
+<td>Tolerated sliver area per contact side, in units of the area per atom of a {111} layer, sqrt(3)/2 d_nn^2.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twincroftonconfig">TwinCroftonConfig</h2>
+<p><a id="twincroftonconfig"></a></p>
+<p>Crofton line design used to estimate the boundary area of non-polytope envelopes.</p>
+<p><strong>Config path:</strong> <code>twins.crofton</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_lines</code></td>
+<td>int</td>
+<td><code>16000</code></td>
+<td>≥ 100</td>
+<td>Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark).</td>
+</tr>
+<tr>
+<td><code>step_A</code></td>
+<td>float</td>
+<td><code>0.5</code></td>
+<td>&gt; 0.0</td>
+<td>Sampling step (A) along each line; step bias &lt;= 0.4 % at 0.5 A.</td>
+</tr>
+<tr>
+<td><code>length_factor</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Line length = length_factor * max(box length).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinbudgetconfig">TwinBudgetConfig</h2>
+<p><a id="twinbudgetconfig"></a></p>
+<p>Iteration budgets. There is deliberately NO wall-clock cap: a clock would make the result depend on machine load and break same-seed -&gt; bit-identical-model.</p>
+<p><strong>Config path:</strong> <code>twins.budget</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_candidates</code></td>
+<td>int</td>
+<td><code>200000</code></td>
+<td>≥ 1</td>
+<td>Hard cap on proposed splits (stop reason 'max_candidates').</td>
+</tr>
+<tr>
+<td><code>reject_streak_base</code></td>
+<td>int</td>
+<td><code>400</code></td>
+<td>≥ 1</td>
+<td>Stop after max(base, per_piece * n_pieces) consecutive rejections.</td>
+</tr>
+<tr>
+<td><code>reject_streak_per_piece</code></td>
+<td>float</td>
+<td><code>10.0</code></td>
+<td>≥ 0.0</td>
+<td>Per-piece term of the reject-streak limit.</td>
+</tr>
+<tr>
+<td><code>creep_window</code></td>
+<td>int</td>
+<td><code>200</code></td>
+<td>≥ 1</td>
+<td>Stop ('creep') if the last creep_window accepted splits improved the target distance by less than creep_min_gain.</td>
+</tr>
+<tr>
+<td><code>creep_min_gain</code></td>
+<td>float</td>
+<td><code>0.005</code></td>
+<td>≥ 0.0</td>
+<td>Minimum distance improvement over the creep window.</td>
+</tr>
+<tr>
+<td><code>forced_tries</code></td>
+<td>int</td>
+<td><code>400</code></td>
+<td>≥ 1</td>
+<td>Attempts per twinned TRD to place its forced first lamella (twinned_fraction &lt; 1 only).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinsampleconfig">TwinSampleConfig</h2>
+<p><a id="twinsampleconfig"></a></p>
+<p>Sample-based engine (non-convex envelopes: curved/warped/perturbed geometries).</p>
+<p><strong>Config path:</strong> <code>twins.sample</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>h_plane_A</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Grid spacing (A) of the twin-plane area quadrature.</td>
+</tr>
+<tr>
+<td><code>h_mesh_A</code></td>
+<td>float</td>
+<td><code>2.0</code></td>
+<td>&gt; 0.0</td>
+<td>Marching-cubes spacing (A) of the envelope surface (needs scikit-image).</td>
+</tr>
+<tr>
+<td><code>max_edge_A</code></td>
+<td>float</td>
+<td><code>4.0</code></td>
+<td>&gt; 0.0</td>
+<td>Maximum edge (A) of the envelope surface samples.</td>
+</tr>
+<tr>
+<td><code>min_area_A2</code></td>
+<td>float</td>
+<td><code>10.0</code></td>
+<td>≥ 0.0</td>
+<td>No effect on gate decisions (kept for configuration compatibility): the sample-engine build gates judge every contact of any area, exactly as the final audit does. A non-default value is reported with a warning.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="commensurateconfig">CommensurateConfig</h2>
+<p><a id="commensurateconfig"></a></p>
+<p>Commensurate mode: periodic models whose box vectors are EXACT lattice vectors.</p>
+<p><strong>Config path:</strong> <code>twins.commensurate</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td>one of: 'single_crystal' | 'film' | 'bicrystal'</td>
+<td><strong>required</strong></td>
+<td>—</td>
+<td>'single_crystal': N = 1 cubic periodic crystal (optionally with periodic twin families); 'film': N = 1 nanotwinned film, z || [111], parallel {111} twin planes; 'bicrystal': N = 2 symmetric tilt [001] CSL bicrystal (two boundaries), optionally with internal twin families.</td>
+</tr>
+<tr>
+<td><code>cells</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 3, len ≤ 3</td>
+<td>single_crystal: [n1, n2, n3] cubic cells; box = (n1 a, n2 a, n3 a), x||[100], y||[010], z||[001].</td>
+</tr>
+<tr>
+<td><code>lateral_cells</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 2, len ≤ 2</td>
+<td>film: [nx, ny] lateral cells; Lx = nx a/sqrt2 (x||[1-10]), Ly = ny a sqrt6/2 (y||[11-2]).</td>
+</tr>
+<tr>
+<td><code>layers</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>film: domain thicknesses t_1..t_J (twin-plane separations in {111} layers; domain 1 = matrix). Lz = sum(t) d111. Must satisfy the mod-3 rule: sum(odd) - sum(even) = 0 (mod 3).</td>
+</tr>
+<tr>
+<td><code>n_domains</code></td>
+<td>int | null</td>
+<td><code>None</code></td>
+<td>≥ 1</td>
+<td>film (random stack): number of domains J; thickness law = twins.thickness.</td>
+</tr>
+<tr>
+<td><code>total_layers</code></td>
+<td>int | null</td>
+<td><code>None</code></td>
+<td>≥ 3</td>
+<td>film (random stack): total number of {111} layers N (Lz = N d111).</td>
+</tr>
+<tr>
+<td><code>boundary_plane</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 3, len ≤ 3</td>
+<td>bicrystal: boundary plane [h, k, 0] (symmetric tilt about [001], h &gt; k &gt; 0, coprime).</td>
+</tr>
+<tr>
+<td><code>sigma</code></td>
+<td>int | null</td>
+<td><code>None</code></td>
+<td>≥ 3</td>
+<td>bicrystal: Sigma value; selects a default plane for 5/13/17 and is cross-checked otherwise.</td>
+</tr>
+<tr>
+<td><code>tilt_axis</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 3, len ≤ 3</td>
+<td>bicrystal: tilt axis; only [0, 0, 1] is implemented (null = [0, 0, 1]).</td>
+</tr>
+<tr>
+<td><code>lateral_multiples</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 2, len ≤ 2</td>
+<td>bicrystal: [m_y, m_z] multiples of the coincidence-site-lattice periods along y and z.</td>
+</tr>
+<tr>
+<td><code>grain_periods</code></td>
+<td>list[int] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 2, len ≤ 2</td>
+<td>bicrystal: number of lattice periods along x of each grain.</td>
+</tr>
+<tr>
+<td><code>grain_thickness_A</code></td>
+<td>list[float] | null</td>
+<td><code>None</code></td>
+<td>len ≥ 2, len ≤ 2</td>
+<td>bicrystal: minimum grain thickness (A) along x, rounded UP to whole lattice periods; default [25, 25].</td>
+</tr>
+<tr>
+<td><code>grain2_translation</code></td>
+<td>one of: 'scan' | list[float]</td>
+<td><code>'scan'</code></td>
+<td>—</td>
+<td>bicrystal: rigid translation of grain 2 in fractions [u, v, w] of its conventional cell, or 'scan' (deterministic grid minimising the number of overlapping pairs).</td>
+</tr>
+<tr>
+<td><code>translation_steps</code></td>
+<td>int</td>
+<td><code>8</code></td>
+<td>≥ 1, ≤ 32</td>
+<td>bicrystal: grid steps per axis of the translation scan (steps^3 candidates).</td>
+</tr>
+<tr>
+<td><code>families</code></td>
+<td>list[<a href="#twinfamilyconfig">TwinFamilyConfig</a>] | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Explicit periodic twin families (generation 1).</td>
+</tr>
+<tr>
+<td><code>random_families</code></td>
+<td><a href="#commensuraterandomfamiliesconfig">CommensurateRandomFamiliesConfig</a> | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>Seeded random periodic twin families (exclusive with 'families').</td>
+</tr>
+<tr>
+<td><code>resolved</code></td>
+<td>dict[str, Any] | null</td>
+<td><code>None</code></td>
+<td>—</td>
+<td>DERIVED (not user-set): box, axes, orientations (rotation matrices and quaternions), lattice parameter and units resolved by config/resolve.py; recomputed on every load.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="twinfamilyconfig">TwinFamilyConfig</h2>
+<p><a id="twinfamilyconfig"></a></p>
+<p>Explicit periodic twin family (commensurate mode, <code>single_crystal</code> / <code>bicrystal</code>).</p>
+<p><strong>Config path:</strong> <code>twins.commensurate.families[]</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>grain</code></td>
+<td>int</td>
+<td><code>0</code></td>
+<td>≥ 0</td>
+<td>Index (x order, 0-based) of the grain whose matrix lattice is cut.</td>
+</tr>
+<tr>
+<td><code>variant</code></td>
+<td>one of: '111' | '-111' | '1-11' | '11-1'</td>
+<td><code>'111'</code></td>
+<td>—</td>
+<td>{111} plane family in the CRYSTAL frame of the grain (lab normal = R @ variant).</td>
+</tr>
+<tr>
+<td><code>period_layers</code></td>
+<td>int</td>
+<td><strong>required</strong></td>
+<td>≥ 0</td>
+<td>Family period P in {111} layers. Must divide the image period of the plane (derived from the box vectors; the error message lists the admissible values). 0 = a single lamella (the plane contains every periodic vector).</td>
+</tr>
+<tr>
+<td><code>thickness_layers</code></td>
+<td>int</td>
+<td><strong>required</strong></td>
+<td>≥ 3</td>
+<td>Lamella thickness s = twin-plane separation in {111} layers: a multiple of 3 (mod-3 rule), &gt;= s_min, and period_layers - thickness_layers &gt;= s_min.</td>
+</tr>
+<tr>
+<td><code>offset_layers</code></td>
+<td>int</td>
+<td><code>0</code></td>
+<td>≥ 0</td>
+<td>Layer index of the lower twin plane of the first period (0 &lt;= offset &lt; period).</td>
+</tr>
+</tbody>
+</table>
+<h2 id="commensuraterandomfamiliesconfig">CommensurateRandomFamiliesConfig</h2>
+<p><a id="commensuraterandomfamiliesconfig"></a></p>
+<p>Seeded random periodic twin families (the <code>twins</code> RNG stream).</p>
+<p><strong>Config path:</strong> <code>twins.commensurate.random_families</code></p>
+<table>
+<thead>
+<tr>
+<th>field</th>
+<th>type</th>
+<th>default</th>
+<th>constraints</th>
+<th>description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n_families</code></td>
+<td>int</td>
+<td><strong>required</strong></td>
+<td>≥ 1</td>
+<td>Number of families to place.</td>
+</tr>
+<tr>
+<td><code>generation</code></td>
+<td>int</td>
+<td><code>1</code></td>
+<td>≥ 1, ≤ 3</td>
+<td>Maximum twin generation G (2 = twins of twins; needs a large box, see docs).</td>
+</tr>
+<tr>
+<td><code>variants</code></td>
+<td>list[one of: '111' | '-111' | '1-11' | '11-1']</td>
+<td><code>['111', '-111', '1-11', '11-1']</code></td>
+<td>len ≥ 1</td>
+<td>{111} variants proposed (crystal frame of the class being cut).</td>
+</tr>
+<tr>
+<td><code>trials</code></td>
+<td>int</td>
+<td><code>300</code></td>
+<td>≥ 1</td>
+<td>Maximum number of proposals; a family is kept iff the full contact audit passes.</td>
+</tr>
+</tbody>
+</table>
 <h2 id="analysisconfig">AnalysisConfig</h2>
 <p><a id="analysisconfig"></a></p>
 <p>Post-generation analysis options.</p>
@@ -1547,7 +2242,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>int | one of: 'auto'</td>
 <td><code>'auto'</code></td>
 <td>—</td>
-<td>Voxel grid resolution. 'auto': derive from ℓ/4 and r_ws/10, capped at VOXEL_GRID_MAX³. Integer: explicit number of voxels along the shortest box edge.</td>
+<td>Voxel grid resolution. 'auto': derive from ℓ/4 and r_ws/10, capped at VOXEL_GRID_MAX³. Integer: explicit number of voxels along the shortest box edge. Ignored for boundaries.geometry 'voxel_import' (the imported label field is the geometry and every analysis output is measured on its own grid; resolve warns when an integer is given).</td>
 </tr>
 <tr>
 <td><code>gb_character</code></td>
@@ -1568,7 +2263,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>bool</td>
 <td><code>False</code></td>
 <td>—</td>
-<td>Compute local grain-boundary mean/Gaussian curvature (H in 1/Å, K in 1/Å²) at the boundary sample points: appends six area-weighted per-boundary columns to boundaries.csv and writes the local samples to gb_curvature.csv (fixed name). Flat geometry writes exact zeros — planar boundaries have no curvature by construction. Sign: H &gt; 0 means grain_i is locally convex. Not supported with geometry 'voxel_import' (piecewise-constant margins; rejected at config time).</td>
+<td>Compute local grain-boundary mean/Gaussian curvature (H in 1/Å, K in 1/Å²) at the boundary sample points: appends six surface-area-weighted per-boundary columns to boundaries.csv (each voxel-face sample weighted by A_face/‖n̂‖₁, the area of the true surface it represents) and writes the local samples to gb_curvature.csv (fixed name). Flat geometry writes exact zeros — planar boundaries have no curvature by construction. Sign: H &gt; 0 means grain_i is locally convex. Not supported with geometry 'voxel_import' (piecewise-constant margins; rejected at config time).</td>
 </tr>
 <tr>
 <td><code>per_atom_margin</code></td>
@@ -1644,7 +2339,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>bool</td>
 <td><code>True</code></td>
 <td>—</td>
-<td>Write METHODS.md: an auto-generated methods paragraph describing the exact algorithm chain of THIS run with parameter values and numbered literature citations — a copy-paste starting point for the paper.</td>
+<td>Write METHODS.md: an auto-generated methods paragraph describing the exact algorithm chain of THIS run with parameter values and author-year literature citations — a copy-paste starting point for the paper.</td>
 </tr>
 <tr>
 <td><code>lammps</code></td>
@@ -1717,7 +2412,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>dict[str, float] | null</td>
 <td><code>None</code></td>
 <td>—</td>
-<td>Optional per-element mass overrides in amu for the Masses section (e.g. {Fe: 55.0}). Elements not listed fall back to constants.ATOMIC_MASSES; unknown elements without an override raise a ConfigError.</td>
+<td>Optional per-element mass overrides in amu for the Masses section (e.g. {Fe: 55.0}). Elements not listed fall back to constants.ATOMIC_MASSES; unknown elements without an override raise a ConfigError. Every mass must be positive.</td>
 </tr>
 <tr>
 <td><code>g10_readback</code></td>
@@ -1884,6 +2579,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <li class="toc-l2"><a href="#latticeconfig">LatticeConfig</a></li>
 <li class="toc-l2"><a href="#wyckoffsiteconfig">WyckoffSiteConfig</a></li>
 <li class="toc-l2"><a href="#cifconfig">CifConfig</a></li>
+<li class="toc-l2"><a href="#amorphousconfig">AmorphousConfig</a></li>
 <li class="toc-l2"><a href="#phaseconfig">PhaseConfig</a></li>
 <li class="toc-l2"><a href="#orientationconfig">OrientationConfig</a></li>
 <li class="toc-l2"><a href="#orientationfixedconfig">OrientationFixedConfig</a></li>
@@ -1900,6 +2596,15 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <li class="toc-l2"><a href="#dopantconfig">DopantConfig</a></li>
 <li class="toc-l2"><a href="#sitescoordsconfig">SitesCoordsConfig</a></li>
 <li class="toc-l2"><a href="#gbsegregationconfig">GbSegregationConfig</a></li>
+<li class="toc-l2"><a href="#twinsconfig">TwinsConfig</a></li>
+<li class="toc-l2"><a href="#twinthicknessconfig">TwinThicknessConfig</a></li>
+<li class="toc-l2"><a href="#twinwedgeconfig">TwinWedgeConfig</a></li>
+<li class="toc-l2"><a href="#twincroftonconfig">TwinCroftonConfig</a></li>
+<li class="toc-l2"><a href="#twinbudgetconfig">TwinBudgetConfig</a></li>
+<li class="toc-l2"><a href="#twinsampleconfig">TwinSampleConfig</a></li>
+<li class="toc-l2"><a href="#commensurateconfig">CommensurateConfig</a></li>
+<li class="toc-l2"><a href="#twinfamilyconfig">TwinFamilyConfig</a></li>
+<li class="toc-l2"><a href="#commensuraterandomfamiliesconfig">CommensurateRandomFamiliesConfig</a></li>
 <li class="toc-l2"><a href="#analysisconfig">AnalysisConfig</a></li>
 <li class="toc-l2"><a href="#sectionconfig">SectionConfig</a></li>
 <li class="toc-l2"><a href="#outputconfig">OutputConfig</a></li>
