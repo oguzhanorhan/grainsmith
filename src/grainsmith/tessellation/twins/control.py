@@ -16,7 +16,7 @@ on the branch taken, so a stream position is a function of the candidate index o
     (parallel plane: Sigma3 stacking / re-twinning) otherwise;
   * layers: bsp -> one admissible layer index; lamella -> thickness t = max(m_min,
     round(median * exp(sigma Z))) layers (log-normal; Z ~ N(0,1)) or, without a thickness
-    law, a uniform admissible window with m2 - m1 >= m_min;
+    law, a pair (m1, m2) uniform over the admissible pairs with m2 - m1 >= m_min;
   * mirror parities (u1, u2): random order, first admissible one wins; parities with
     mirror separation s < s_min are never tried.
 No wall-clock cap exists anywhere: stops are tolerance, reject streak, creep, candidate

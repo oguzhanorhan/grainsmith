@@ -556,10 +556,11 @@ def test_pipeline_scans_the_translation_with_the_configured_overlap_cutoff(tmp_p
 
 
 # ---------------------------------------------------------------------------------------------------------
-# open questions to the author (strict expected failures: they pass the day the behaviour is decided and changed)
+# sampled piece volumes (kept by author decision, strict expected failure) and the lamella layer pair
 # ---------------------------------------------------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="author question: a child's volume is the plan volume about the parent's "
-                                       "reference point, the next split re-centres the samples of the child")
+@pytest.mark.xfail(strict=True, reason="kept by author decision (2026-12-18): sampled piece volumes are quadrature "
+                                       "sums about a reference point; they steer only the proposal weights and "
+                                       "min_piece_volume (docs/physics.md, twins)")
 def test_piece_volumes_of_a_trd_add_up_to_the_envelope_after_several_generations():
     res, _parent, _q, _params, _L = _sampled_parts(n=4, seed=0, box=90.0, f3=0.5, max_generation=3)
     eng = res.engine
@@ -569,8 +570,6 @@ def test_piece_volumes_of_a_trd_add_up_to_the_envelope_after_several_generations
         assert total == pytest.approx(env.volume, rel=1e-9), (t, total, env.volume)
 
 
-@pytest.mark.xfail(strict=True, reason="author question: without a thickness law the layer pair is drawn as m1 "
-                                       "uniform, then m2 uniform given m1, which favours thin lamellae")
 def test_lamella_layer_pair_is_uniform_over_the_admissible_pairs_without_a_thickness_law():
     from collections import Counter
 
@@ -583,6 +582,43 @@ def test_lamella_layer_pair_is_uniform_over_the_admissible_pairs_without_a_thick
     uniform = Counter(b - a for a, b in pairs)
     for t in (3, 4, 10, 17):
         assert thick[t] / n == pytest.approx(uniform[t] / len(pairs), abs=0.01)
+
+
+def test_admissible_pair_index_is_a_bijection_onto_the_admissible_pairs():
+    from grainsmith.tessellation.twins.engine import _admissible_pair, interval_draws
+
+    for lo in (0, 5):
+        for n in range(0, 15):
+            for m_min in range(1, 5):
+                hi = lo + n
+                pairs = {(a, b) for a in range(lo, hi + 1) for b in range(a + m_min, hi + 1)}
+                k = n - m_min + 1
+                size = k * (k + 1) // 2 if n >= m_min else 0
+                assert size == len(pairs), (lo, n, m_min)
+                images = [_admissible_pair(r, lo, hi, m_min) for r in range(size)]
+                assert len(set(images)) == size, (lo, n, m_min)
+                assert set(images) == pairs, (lo, n, m_min)
+                m = interval_draws(np.random.default_rng(1), lo, hi, None, m_min)
+                if n < m_min:
+                    assert m is None, (lo, n, m_min)
+                else:
+                    assert m is not None and tuple(m) in pairs, (lo, n, m_min)
+                    assert all(type(v) is int for v in m)
+
+
+def test_lamella_draw_with_a_thickness_law_is_unchanged():
+    from grainsmith.tessellation.twins.engine import interval_draws
+
+    for seed, (lo, hi, t) in enumerate([(0, 20, 3), (2, 30, 7), (-4, 12, 5), (0, 5, 5), (3, 9, 10), (0, 40, 12)]):
+        new, old = np.random.default_rng(seed), np.random.default_rng(seed)
+        got = interval_draws(new, lo, hi, t, 3)
+        if hi - lo < t:
+            expected = None
+        else:
+            m1 = int(old.integers(lo, hi - t + 1))
+            expected = [m1, m1 + t]
+        assert got == expected, (lo, hi, t)
+        assert new.bit_generator.state == old.bit_generator.state, (lo, hi, t)
 
 
 # ---------------------------------------------------------------------------------------------------------

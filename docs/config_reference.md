@@ -477,7 +477,7 @@ Coherent-twin (H+) generator: twin-related domains with {111} Sigma3 lamellae.
 | `max_generation` | int | `2` | ≥ 1, ≤ 6 | Maximum twin generation G (twin-of-twin depth). |
 | `p_multi` | float | `0.5` | ≥ 0.0, ≤ 1.0 | Probability that a piece created by a twin operation on variant k is cut next by a DIFFERENT {111} variant (non-parallel plane -> Sigma9-producing crossing) instead of the same one. |
 | `twinned_fraction` | float | `1.0` | > 0.0, ≤ 1.0 | Fraction phi of TRDs allowed to carry twins; with phi < 1 each eligible TRD receives one forced first lamella. |
-| `thickness` | [TwinThicknessConfig](#twinthicknessconfig) \| null | `None` | — | Log-normal lamella thickness law; null = uniform admissible window. |
+| `thickness` | [TwinThicknessConfig](#twinthicknessconfig) \| null | `None` | — | Log-normal lamella thickness law; null = the two lamella layers are drawn uniformly over the admissible layer pairs (so thin lamellae are not favoured). |
 | `m_min` | int | `3` | ≥ 3 | Minimum cut-plane layers of any piece along a cut normal (MANDATORY >= 3). |
 | `s_min` | int | `3` | ≥ 3 | Minimum mirror-layer separation s of a lamella (MANDATORY >= 3): s = 1 is an intrinsic and s = 2 an extrinsic stacking fault, not a twin. |
 | `min_piece_volume_A3` | float | `300.0` | > 0.0 | Smallest admissible piece volume (A^3). |

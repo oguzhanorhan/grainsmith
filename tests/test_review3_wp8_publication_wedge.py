@@ -520,16 +520,16 @@ def test_yo9_a_thin_new_side_is_still_rejected(existing_is_a):
 
 
 def test_yo9_natural_state_newly_coherent_contact_with_a_thin_existing_piece():
-    """A real engine state (6 TRDs, 80 A, seed 10, p_multi 1, 3 generations): the first
-    candidate split whose NEW piece forms a newly coherent contact (formerly incoherent
-    (X, b) contact) with an existing piece b whose own side is thin there.  Judged on that
-    one contact: new side 0 A^2, existing side ~12 A^2 > 5.66 A^2.  HEAD examined only the
-    new side (0.0, accepted)."""
+    """A real engine state (6 TRDs, 80 A, seed 10, p_multi 1, 3 generations; proposals from
+    ``default_rng(0)``): the first candidate split whose NEW piece forms a newly coherent
+    contact (formerly incoherent (X, b) contact) with an existing piece b whose own side is
+    thin there.  Judged on that one contact: new side 0 A^2, existing side ~8.5 A^2 > 5.66 A^2.
+    HEAD examined only the new side (0.0, accepted)."""
     from grainsmith.tessellation.twins import control
 
     eng = _build(seed=10, p_multi=1.0, max_generation=3).engine
     lam, delta, d_int, a_tol = wedge.rule_numbers(eng)
-    rng = np.random.default_rng(1010)
+    rng = np.random.default_rng(0)
     for _ in range(60):
         plan, _why = control.propose(eng, rng, None)
         if plan is None:

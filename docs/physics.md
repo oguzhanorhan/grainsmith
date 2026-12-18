@@ -939,7 +939,10 @@ strict-Σ3 fraction (strict also counts twin-related own-image faces that are no
 `p_multi` is the probability that a piece created on variant k is next cut by a different
 variant — the non-parallel crossing that makes Σ9 (and, one generation further, Σ27a/b);
 `twinned_fraction` φ selects the TRDs that may carry twins; `thickness` is a log-normal law with
-a hard floor at `m_min`. Σ27 is measured, not targeted. **Capacity** is limited by geometry:
+a hard floor at `m_min`. Without it (`thickness: null`) the two layer indices (m₁, m₂) of a
+lamella are drawn uniformly over the admissible pairs of the window (m₂ − m₁ ≥ m_min), so in a
+window of N layers a thickness t has probability ∝ N − t + 1 and thin lamellae are not favoured.
+Σ27 is measured, not targeted. **Capacity** is limited by geometry:
 `f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min the thinnest piece an operation makes: m_min d111 for a `bsp` cut, max(s_min, m_min) d111 for a lamella, whose twin slab it is),
 η = `twins.capacity_eta` (pre-check warning and report only). Default 0.515: least-squares fit to the
 capacity builds of the production code (polytope engine, flat + power, 10 TRDs, 120/180/360 Å,
@@ -953,7 +956,12 @@ all areas are exact polygon sums (closure to 1e-15, gate G27). On non-convex env
 sample-based engine measures the TRD–TRD area with the Crofton estimator S_V = 2 P_L (isotropic
 random lines of the `twins` stream; unbiased for any surface, ±0.6 % at the 95 % level for 16000
 lines) because a marching-cubes mesh area depends on the mesh (≈ +9 % on the self-affine
-family); twin-plane areas are quadrature sums. The build-time acceptance tests of the sample engine
+family); twin-plane areas are quadrature sums. Piece volumes on this engine are quadrature sums
+as well (divergence theorem about a reference point of the piece). A piece that is cut again is
+re-sampled about a new reference point, so the piece volumes of one TRD add up to its envelope
+volume only to quadrature accuracy (4-TRD builds in a 90 Å box, 1 to 3 twin generations: 0.3–0.4 %
+mean, 1.4 % largest deviation). These volumes only weight the proposals and apply `min_piece_volume_A3`; the grain
+volumes in `grains.csv` are voxel counts of the finished tessellation. The build-time acceptance tests of the sample engine
 (registry of every coherent plane group, identity class of every same-orientation group) judge every
 sample group of **any** area — one 4 Å² plane sample already is a real contact of at least half its cell
 and is atomically mis-registered over a few atoms when its lattices are not mirror-related — i.e. exactly

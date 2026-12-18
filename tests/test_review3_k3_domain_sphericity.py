@@ -614,7 +614,7 @@ skimage = pytest.importorskip("skimage")
 def sampled():
     """Two additively weighted TRDs in a 14 a box, TRD 0 box-aligned (identity), TRD 1 random: the identity
     contacts of TRD 0 across the periodic walls are perfect (the box is commensurate with its lattice), and its
-    twin cuts leave 12 pieces in 7 crystal domains: one of 4 pieces that wraps and one of 3 pieces that does not.
+    twin cuts leave 12 pieces in 9 crystal domains: one of 3 pieces that wraps and one of 2 pieces that does not.
     Random orientations never give a perfect contact (a box vector is no vector of a rotated lattice): the H+
     examples have none."""
     from scipy.spatial.transform import Rotation
@@ -633,7 +633,7 @@ def sampled():
     R[0] = np.eye(3)
     q = np.array([matrix_to_quat(r) for r in R])
     res = build_sampled(parent, q, TwinParams(a=A_CU, f3_target=0.3, crofton=CroftonParams(n_lines=4000)),
-                        np.random.default_rng(seed + 5), L)
+                        np.random.default_rng(16), L)
     vg = res.tess.voxel_grid()
     return res, L, vg
 

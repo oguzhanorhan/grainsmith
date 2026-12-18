@@ -113,9 +113,9 @@ def domain_labels(res):
 # ---------------------------------------------------------------------------------------------------------
 @pytest.fixture(scope="module")
 def rtrd_kinks():
-    """8 power-diagram TRDs, 60 A box, seed 1, f3 = 0.3: 21 of the 960 views of the piece-level path see two
+    """8 power-diagram TRDs, 60 A box, seed 2, f3 = 0.3: 51 of the 768 views of the piece-level path see two
     periodic images of ONE neighbouring piece (a kink of a two-grain boundary)."""
-    tess, q, L, rng = make_flat(8, 60.0, 1, True)
+    tess, q, L, rng = make_flat(8, 60.0, 2, True)
     return build_exact(tess, q, params(f3_target=0.3), rng), L
 
 
@@ -130,7 +130,7 @@ def test_n1_the_length_of_the_lines_is_the_exact_junction_length(rtrd_kinks):
     res, L = rtrd_kinks
     tl = diagnostics.triple_lines(res.engine)
     ref = oracle_total(res.tess, L)
-    assert ref == pytest.approx(2728.337795781, rel=1e-9)               # recorded value of this oracle
+    assert ref == pytest.approx(2254.276030592, rel=1e-9)               # recorded value of this oracle
     assert float(np.sum(tl["length"])) == pytest.approx(ref, rel=1e-9)
 
 
@@ -149,17 +149,17 @@ def test_n1_the_line_count_and_the_j_bins_see_only_junction_lines(rtrd_kinks):
     keys = [tuple(sorted((v[0], v[1][0], v[2][0]))) for v in views]
     comps = diagnostics._torus_components([(v[3], v[4]) for v in views], eng.L, tags=keys)
     assert len(comps) == pytest.approx(rep["junction_n_lines"])
-    assert rep["junction_n_lines"] < 320.0                              # the 320 of the kinked count
+    assert rep["junction_n_lines"] < 256.0                              # the 256 of the kinked count
 
 
 def test_n1_the_fixture_does_contain_kink_views(rtrd_kinks):
-    """Guard of the case: 21 views (51.657 A in all) have fewer than three distinct pieces."""
+    """Guard of the case: 51 views (170.632 A in all) have fewer than three distinct pieces."""
     res, _L = rtrd_kinks
     ent = diagnostics._piece_surface_entries(res.engine)
     kinks = [v for pid, e in ent.items() for v in diagnostics._views_of_piece(pid, e)
              if len({v[0], v[1][0], v[2][0]}) < 3]
-    assert len(kinks) == 21
-    assert sum(float(np.linalg.norm(v[4] - v[3])) for v in kinks) / 3.0 == pytest.approx(51.657, abs=1e-3)
+    assert len(kinks) == 51
+    assert sum(float(np.linalg.norm(v[4] - v[3])) for v in kinks) / 3.0 == pytest.approx(170.632, abs=1e-3)
 
 
 # ---- lines where four pieces meet --------------------------------------------------------------------------
@@ -219,10 +219,10 @@ def test_n1_ordinary_triple_lines_keep_degree_three_and_the_view_weights(rtrd_ki
 # A1: the tessellation carries the physical junction length for random TRDs
 # ---------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("n, box, seed, f3, live, ref", [
-    (8, 60.0, 0, 0.3, True, 2860.057528465),
-    (8, 60.0, 1, 0.3, True, 2728.337795781),
-    (8, 120.0, 2, 0.4, False, 7614.394053651),
-    (12, 110.0, 1, 0.35, False, 6144.443994678),
+    (8, 60.0, 0, 0.3, True, 2459.600368018),
+    (8, 60.0, 1, 0.3, True, 2819.396584775),
+    (8, 120.0, 2, 0.4, False, 6891.967261798),
+    (12, 110.0, 1, 0.35, False, 6995.045617322),
 ])
 def test_a1_random_twin_tessellation_carries_the_exact_junction_length(n, box, seed, f3, live, ref):
     tess, q, L, rng = make_flat(n, box, seed, True)

@@ -90,7 +90,7 @@ class TwinParams:
     max_generation: int = 2
     p_multi: float = 0.5
     twinned_fraction: float = 1.0
-    thickness_median: float | None = None      # layers; None -> uniform admissible window
+    thickness_median: float | None = None      # layers; None -> layer pair uniform over the admissible pairs
     thickness_sigma: float = 0.5
     m_min: int = 3
     s_min: int = 3

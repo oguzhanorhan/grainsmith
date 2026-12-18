@@ -906,20 +906,42 @@ class TwinEngine:
         return h.hexdigest()[:16]
 
 
+def _admissible_pair(r: int, lo: int, hi: int, m_min: int) -> tuple[int, int]:
+    """The r-th layer pair (m1, m2) of the admissible set, in lexicographic order.
+
+    Admissible set A = {(m1, m2) integer : lo <= m1, m1 + m_min <= m2 <= hi}.  With
+    N = hi - lo and K = N - m_min + 1 the row m1 = lo + i holds K - i pairs
+    (m2 = m1 + m_min + j, 0 <= j < K - i), so |A| = K (K + 1) / 2.  The map
+    r -> (m1, m2) walks the rows and is a bijection [0, |A|) -> A.  Inputs and
+    outputs are layer indices (dimensionless integers); 0 <= r < |A| is assumed.
+    Elementary counting, no external source."""
+    row = hi - lo - m_min + 1
+    m1 = lo
+    while r >= row:
+        r -= row
+        row -= 1
+        m1 += 1
+    return m1, m1 + m_min + r
+
+
 def interval_draws(rng: np.random.Generator, lo: int, hi: int, t: int | None,
                    m_min: int) -> list[int] | None:
-    """Layer indices (m1, m2) of a lamella: m2 - m1 = t (given) or uniform with
-    m2 - m1 >= m_min.  None if the admissible window is too small."""
+    """Layer indices (m1, m2) of a lamella: m2 - m1 = t (given), or, without a
+    thickness law, uniform over the admissible pairs {lo <= m1, m1 + m_min <= m2 <= hi}
+    (one integer draw, see :func:`_admissible_pair`; the thickness t = m2 - m1 then has
+    P(t) = (N - t + 1) / |A| for N = hi - lo).  None if the admissible window is too
+    small."""
     if t is not None:
         if hi - lo < t:
             return None
         m1 = int(rng.integers(lo, hi - t + 1))
         return [m1, m1 + t]
-    if hi - lo < m_min:
+    n = hi - lo
+    if n < m_min:
         return None
-    m1 = int(rng.integers(lo, hi - m_min + 1))
-    m2 = int(rng.integers(m1 + m_min, hi + 1))
-    return [m1, m2]
+    k = n - m_min + 1
+    m1, m2 = _admissible_pair(int(rng.integers(0, k * (k + 1) // 2)), lo, hi, m_min)
+    return [int(m1), int(m2)]
 
 
 __all__ = ["Contact", "Envelope", "FaceN", "Plan", "TwinEngine", "REASONS",

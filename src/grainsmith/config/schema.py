@@ -2345,7 +2345,10 @@ class TwinsConfig(BaseModel):
     )
     thickness: TwinThicknessConfig | None = Field(
         default=None,
-        description="Log-normal lamella thickness law; null = uniform admissible window.",
+        description=(
+            "Log-normal lamella thickness law; null = the two lamella layers are drawn "
+            "uniformly over the admissible layer pairs (so thin lamellae are not favoured)."
+        ),
     )
     m_min: int = Field(
         default=3, ge=3,
