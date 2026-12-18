@@ -731,15 +731,29 @@ relationships is planned future work.
 ## 8. Grain-boundary curvature
 
 `analysis.gb_curvature` measures local mean (H, 1/Å) and Gaussian (K, 1/Å²)
-curvature of each grain–grain interface from the level set
+curvature of each grain–grain interface from the level set of one fixed pair
 
 $$
-\varphi = \mathrm{margin}_i - \mathrm{margin}_j
+\varphi = D_j^{(r_j)} - D_i^{(r_i)}
 $$
 
-where `margin` is `Tessellation.margin`, the signed distance to the nearest
-boundary, positive *inside* its own grain (the same convention used
-throughout the fill/overlap/boundary code). The unit normal
+where `D_k` is the (weighted, anisotropic, warped or perturbed) distance
+function of grain `k` and `r_i`, `r_j` are the periodic replica shifts
+({−1, 0, 1}³·L, 0 on free axes) that minimise `D_i` and `D_j` at the sample
+centre. The pair and the shifts are chosen once per sample and held fixed over
+its stencil (`frozen_pair_phi`, estimator `frozen_pair_c2`). `φ` is positive
+*inside* grain `i`, the sign convention of `Tessellation.margin`. The margin
+difference `margin_i − margin_j` would switch between competing grains and
+images inside one stencil and carry C⁰ ridges that the stencil cannot
+differentiate. Where the boundary comes from a field sampled on a grid (`warp`,
+`perturbed_distance`), `φ` evaluates that field through a periodic cubic
+B-spline reconstruction of the same grid values (C², `tessellation/_c2_field.py`,
+[Unser 1999]); the reconstruction is used only by the curvature analysis, so
+`grain_of`, `owns`, `margin`, the G5 repair and the atom fill stay trilinear.
+Tessellations without a pair-specific distance function (the sampled twin
+envelopes, `TwinSampledTessellation`) fall back to `φ = margin_i − margin_j`
+(estimator `margin`); `summary.csv` records the estimator
+(`docs/outputs.md`). The unit normal
 `n̂ = −∇φ/|∇φ|` points from grain `i` toward grain `j`, and
 
 $$
@@ -770,13 +784,15 @@ piecewise planar (kinks only at face edges), so flat runs never reach the
 level-set kernel above: the flat path writes literal zeros from the exact
 face polygons instead — `H = K = 0` by construction, for every sample.
 
-**Caveat (inherited estimator bias).** Curved/voxel geometry reuses the
-voxel-face sample points of the boundary-area estimator (§7), so the same
-staircase area-weighting bias applies to the *area* column
-(`gb_curvature.csv`'s `area_A2`) used to weight the per-boundary H/K
-summaries in `boundaries.csv` — the curvature *values* themselves are
-computed from the level set directly and do not carry that bias, but their
-area-weighted aggregates inherit it exactly as `statistics.csv`'s S_V does.
+**Area weights.** Curved/voxel geometry reuses the voxel-face sample points
+of the boundary-area estimator (§7). A staircase over-counts a surface of unit
+normal `n̂` by ‖n̂‖₁, so each sample is weighted by its voxel-face area divided
+by ‖n̂‖₁, with `n̂` taken from the same gradient the curvature stencil computes;
+the weights of a closed smooth surface then sum to its area. These weights are
+the `area_A2` column of `gb_curvature.csv` and weight the per-boundary H/K
+summaries in `boundaries.csv`, the `summary.csv` curvature rows and gate G21,
+so the curvature aggregates do not carry the ‖n̂‖₁ over-count that
+`statistics.csv`'s staircase S_V does.
 
 ## 9. Dopant insertion
 
@@ -1175,3 +1191,5 @@ validation only, no MD); a glass whose `d_min/r1` is below `<f>` needs a smaller
     *Statistically representative three-dimensional microstructures based on
     orthogonal observation sections*, Metall. Mater. Trans. A 35 (2004)
     1969–1979.
+16. M. Unser, *Splines: a perfect fit for signal and image processing*, IEEE
+    Signal Process. Mag. 16(6) (1999) 22–38.

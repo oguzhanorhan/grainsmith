@@ -31,8 +31,8 @@ the stencil.  The integrals therefore weight each sample by A_f / ‖n̂‖₁
 (``PairCurvature.weights``), with n̂ the unit normal of the level set at the
 sample, taken from the same gradient the curvature stencil computes; the
 weights of a closed smooth surface then sum to its true area.
-``PairCurvature.areas`` keeps the raw voxel-face area (what
-``gb_curvature.csv`` reports).  Flat samples are exact polygons and carry no
+``PairCurvature.areas`` keeps the raw voxel-face area;
+``gb_curvature.csv`` reports the weights (``integration_weights``).  Flat samples are exact polygons and carry no
 weights (``weights is None`` ⇒ ``areas`` are the weights).
 
 Frozen-pair level set and analysis-only C² field.  ``margin()`` is a minimum

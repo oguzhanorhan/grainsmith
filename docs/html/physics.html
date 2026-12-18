@@ -874,11 +874,25 @@ relationships is planned future work.</p>
 </ul>
 <h2 id="8-grain-boundary-curvature">8. Grain-boundary curvature</h2>
 <p><code>analysis.gb_curvature</code> measures local mean (H, 1/Å) and Gaussian (K, 1/Å²)
-curvature of each grain–grain interface from the level set</p>
-<div class="math-display">\[ \varphi = \mathrm{margin}_i - \mathrm{margin}_j \]</div>
-<p>where <code>margin</code> is <code>Tessellation.margin</code>, the signed distance to the nearest
-boundary, positive <em>inside</em> its own grain (the same convention used
-throughout the fill/overlap/boundary code). The unit normal
+curvature of each grain–grain interface from the level set of one fixed pair</p>
+<div class="math-display">\[ \varphi = D_j^{(r_j)} - D_i^{(r_i)} \]</div>
+<p>where <code>D_k</code> is the (weighted, anisotropic, warped or perturbed) distance
+function of grain <code>k</code> and <code>r_i</code>, <code>r_j</code> are the periodic replica shifts
+({−1, 0, 1}³·L, 0 on free axes) that minimise <code>D_i</code> and <code>D_j</code> at the sample
+centre. The pair and the shifts are chosen once per sample and held fixed over
+its stencil (<code>frozen_pair_phi</code>, estimator <code>frozen_pair_c2</code>). <code>φ</code> is positive
+<em>inside</em> grain <code>i</code>, the sign convention of <code>Tessellation.margin</code>. The margin
+difference <code>margin_i − margin_j</code> would switch between competing grains and
+images inside one stencil and carry C⁰ ridges that the stencil cannot
+differentiate. Where the boundary comes from a field sampled on a grid (<code>warp</code>,
+<code>perturbed_distance</code>), <code>φ</code> evaluates that field through a periodic cubic
+B-spline reconstruction of the same grid values (C², <code>tessellation/_c2_field.py</code>,
+[Unser 1999]); the reconstruction is used only by the curvature analysis, so
+<code>grain_of</code>, <code>owns</code>, <code>margin</code>, the G5 repair and the atom fill stay trilinear.
+Tessellations without a pair-specific distance function (the sampled twin
+envelopes, <code>TwinSampledTessellation</code>) fall back to <code>φ = margin_i − margin_j</code>
+(estimator <code>margin</code>); <code>summary.csv</code> records the estimator
+(<code>docs/outputs.md</code>). The unit normal
 <code>n̂ = −∇φ/|∇φ|</code> points from grain <code>i</code> toward grain <code>j</code>, and</p>
 <div class="math-display">\[ H = \frac{\nabla\varphi^{\mathrm{T}} \cdot H_\varphi \cdot \nabla\varphi - |\nabla\varphi|^2 \cdot \mathrm{tr}\,H_\varphi}{2|\nabla\varphi|^3} \qquad \text{[Goldman 2005]} \]</div>
 <div class="math-display">\[ K = \frac{\nabla\varphi^{\mathrm{T}} \cdot \mathrm{adj}(H_\varphi) \cdot \nabla\varphi}{|\nabla\varphi|^4} \]</div>
@@ -899,13 +913,15 @@ limit of the measurement, ≈ <code>1/(2h)</code>, where <code>h</code> is the v
 piecewise planar (kinks only at face edges), so flat runs never reach the
 level-set kernel above: the flat path writes literal zeros from the exact
 face polygons instead — <code>H = K = 0</code> by construction, for every sample.</p>
-<p><strong>Caveat (inherited estimator bias).</strong> Curved/voxel geometry reuses the
-voxel-face sample points of the boundary-area estimator (§7), so the same
-staircase area-weighting bias applies to the <em>area</em> column
-(<code>gb_curvature.csv</code>'s <code>area_A2</code>) used to weight the per-boundary H/K
-summaries in <code>boundaries.csv</code> — the curvature <em>values</em> themselves are
-computed from the level set directly and do not carry that bias, but their
-area-weighted aggregates inherit it exactly as <code>statistics.csv</code>'s S_V does.</p>
+<p><strong>Area weights.</strong> Curved/voxel geometry reuses the voxel-face sample points
+of the boundary-area estimator (§7). A staircase over-counts a surface of unit
+normal <code>n̂</code> by ‖n̂‖₁, so each sample is weighted by its voxel-face area divided
+by ‖n̂‖₁, with <code>n̂</code> taken from the same gradient the curvature stencil computes;
+the weights of a closed smooth surface then sum to its area. These weights are
+the <code>area_A2</code> column of <code>gb_curvature.csv</code> and weight the per-boundary H/K
+summaries in <code>boundaries.csv</code>, the <code>summary.csv</code> curvature rows and gate G21,
+so the curvature aggregates do not carry the ‖n̂‖₁ over-count that
+<code>statistics.csv</code>'s staircase S_V does.</p>
 <h2 id="9-dopant-insertion">9. Dopant insertion</h2>
 <p><code>doping:</code> adds substitutional (optionally GB-segregated) and interstitial
 dopants to the finished host structure. <strong>Shell/bulk mass balance.</strong> For a
@@ -1266,6 +1282,8 @@ validation only, no MD); a glass whose <code>d_min/r1</code> is below <code>&lt;
     <em>Statistically representative three-dimensional microstructures based on
     orthogonal observation sections</em>, Metall. Mater. Trans. A 35 (2004)
     1969–1979.</li>
+<li>M. Unser, <em>Splines: a perfect fit for signal and image processing</em>, IEEE
+    Signal Process. Mag. 16(6) (1999) 22–38.</li>
 </ol>
 <div class="prevnext">
 <a class="prev" href="geometry.html"><span>← Previous</span><strong>Grain geometry</strong></a>
