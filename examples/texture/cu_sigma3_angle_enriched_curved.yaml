@@ -144,6 +144,13 @@ orientation:
                               # already carries mass in that window.
     annealing_steps: 40000
     t0: 0.05
+    # Legacy fixed ratio, kept on purpose: this is the file's schedule from
+    # before `cooling: auto` existed (v1.1.0 and earlier). T_k = t0*0.9995^k
+    # falls below 1e-4 (the default t_end of `auto`) after ~12400 of the
+    # 40000 steps, so the remaining ~69 % run at effectively zero
+    # temperature (greedy descent). Delete this line for the default
+    # `cooling: auto`, which reaches t_end exactly on the last step
+    # (docs/physics.md §4).
     cooling: 0.9995
     # The volume-weighted ODF trust region. Every ACCEPTED swap satisfies
     # d_TV(f_V(pi), f_V(pi_0)) <= this, and because kernel smoothing is a

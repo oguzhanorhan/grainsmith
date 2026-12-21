@@ -110,6 +110,13 @@ orientation:
     type: haar_random
     annealing_steps: 40000
     t0: 0.05
+    # Legacy fixed ratio, kept on purpose: this is the file's schedule from
+    # before `cooling: auto` existed (v1.1.0 and earlier). T_k = t0*0.9995^k
+    # falls below 1e-4 (the default t_end of `auto`) after ~12400 of the
+    # 40000 steps, so the remaining ~69 % run at effectively zero
+    # temperature (greedy descent). Delete this line for the default
+    # `cooling: auto`, which reaches t_end exactly on the last step
+    # (docs/physics.md §4).
     cooling: 0.9995
     # Bound the volume-weighted ODF drift the assignment anneal introduces
     # (see the Cu example's header for why the ODF is NOT invariant under a
