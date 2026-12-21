@@ -9,6 +9,13 @@ FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about 40 s, all ga
 its glass keys are in the `crystal` section of `summary.csv`. Grain size is limited by G34 alone: with 50 grains
 the largest grain (40.0 Å) exceeds the 32.84 Å glass cell and the run stops.
 
+`cu_nanoglass_1M_template.yaml` and `cu_amorphous_nanocomposite_1M_template.yaml` are the same two
+constructions at ~10⁶ atoms (240 Å, 3000 grains, d_eq ≈ 2.1 nm; 998 447 and 997 663 atoms, 13/13 and
+15/15 gates, about 4 and 3.5 min). They are templates for your own melt-quenched glass cell: each header
+names the literature question it is meant for and works out the cell edge a target grain size needs
+under G34. About 15 % of the built atoms are removed at the interfaces, so the as-built density is low
+and must be restored in MD before any measurement.
+
 ## Why the amorphous mode is not "a crystal with P1 symmetry"
 
 grainsmith builds every grain as a rotated copy of a periodic cell. For a crystal that is the

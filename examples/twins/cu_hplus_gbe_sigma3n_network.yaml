@@ -1,0 +1,105 @@
+# ===================== grainsmith run configuration =====================
+# Grain-boundary engineering (GBE) in FCC Cu: a Sigma3^n network with the
+# Sigma3 AND Sigma9 fractions targeted, its triple-junction topology and the
+# connectivity of the random boundaries, ~1.25e6 atoms.
+#
+# RESEARCH QUESTION
+#   Twinning-based GBE produces Sigma9 and Sigma27 boundaries together with
+#   Sigma3 (Randle, Acta Mater. 52 (2004) 4067, doi:10.1016/j.actamat.2004.05.031).
+#   Network properties such as the continuity of an intergranular crack or
+#   corrosion path depend on the triple-junction distribution and on how the
+#   random boundaries connect, not on the special-boundary fraction alone
+#   (Schuh, Kumar & King, Acta Mater. 51 (2003) 687,
+#   doi:10.1016/S1359-6454(02)00447-0). This file builds an atomistic network
+#   with f3 and f9 targeted together and obeying the CSL product rule
+#   (Sigma_a * Sigma_b = m^2 * Sigma_c); the J0-J3 distribution and the
+#   random-boundary clusters are read from the run's own output and compared
+#   with an untwinned control on the same seed.
+#
+# CONTROL MODEL
+#   Delete the whole `twins:` block (same seed, same envelopes): a randomly
+#   oriented network (f3 ~ f9 ~ 0). The difference between the two models
+#   then comes from the twin operations alone. For an f3 series set
+#   f3_target to 0.30 / 0.50 / 0.60 (the capacity pre-check gives
+#   f3_max ~ 0.648 in this box; beyond that, change thickness or the box).
+#
+# MEASURED (grainsmith 1.1.1, this file)
+#   1 251 784 atoms; 64 TRDs -> 540 pieces, 4831 boundaries; 18/18 gates;
+#   f3 = 0.4995, f9 = 0.0984, f27a = 0.0021, f27b = 0.0066;
+#   8582 triple lines: J0 1971, J1 4850, J2 982, J3 779; strict CSL
+#   product-rule violations 0 of 688.
+#
+# LIMITS
+#   * Scale: engineered microstructures have micron-sized grains and
+#     thousands of them; here d_eq ~ 7.7 nm and 64 TRDs. Large-network
+#     statistics such as a percolation threshold need a multi-seed ensemble
+#     (change seed.value) or a larger box.
+#   * Sigma27 is measured, never targeted. Small Sigma9 targets are coarse
+#     when there are few TRDs.
+#   * Random-boundary cluster analysis (cluster size, percolation) is not a
+#     grainsmith output; build it from boundaries.csv, twins_contacts.csv and
+#     the triple lines of twins_report.md.
+#   * thickness: null -> the lamella layer pair is drawn uniformly over the
+#     admissible pairs (thin lamellae are not favoured); twins_report.md
+#     reports the thin-tip area share (~0.31 here).
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins/cu_hplus_gbe_sigma3n_network.yaml
+#   grainsmith generate examples/twins/cu_hplus_gbe_sigma3n_network.yaml --jobs 0
+#   Read twins_report.md (f3, f9, Sigma27a/b, triple lines J0-J3, product rule).
+
+meta:
+  title: "GBE Sigma3^n network: f3 = 0.50, f9 = 0.10, 64 TRDs, ~1.25e6 atoms"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261218
+
+box:
+  lengths: [250.0, 250.0, 250.0]   # ~1.32e6 atoms before overlap removal
+  periodic: [true, true, true]
+
+grains:
+  number: 64                   # d_eq ~ 1.24*250/4 = 77.5 A; for network statistics the TRD count comes first
+  min_seed_distance: auto
+  lloyd_iterations: 3
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella
+  f3_target: 0.50              # coherent {111} Sigma3 area fraction
+  f9_target: 0.10              # strict Sigma9 area fraction (two-target acceptance; needs max_generation >= 2 and p_multi > 0)
+  tolerance: 0.002
+  max_generation: 3            # twin of a twin of a twin: Sigma9 and Sigma27a/b
+  p_multi: 0.7                 # probability that a new piece is cut in a different {111} variant (crossings make Sigma9)
+  twinned_fraction: 1.0
+  thickness: null              # uniform over the admissible layer pairs
+  m_min: 3
+  s_min: 3
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_hplus_gbe_sigma3n_network
+  lammps:
+    filename: cu_hplus_gbe_sigma3n_network.lmp
+    atom_style: molecular

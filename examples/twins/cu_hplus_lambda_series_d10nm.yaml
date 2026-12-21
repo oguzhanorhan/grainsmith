@@ -1,0 +1,116 @@
+# ===================== grainsmith run configuration =====================
+# Nanotwinned polycrystalline Cu at a fixed grain size (d ~ 10 nm): one
+# member of a twin-spacing (lambda) series, ~1.2e6 atoms.
+#
+# RESEARCH QUESTION
+#   The strength of nanotwinned Cu rises as the twin-boundary spacing lambda
+#   shrinks, up to a maximum near lambda ~ 15 nm in experiment (Lu et al.,
+#   Science 323 (2009) 607, doi:10.1126/science.1167641); MD attributes the
+#   softening below a critical spacing to dislocation nucleation (Li et al.,
+#   Nature 464 (2010) 877, doi:10.1038/nature08929). This file is the
+#   d ~ 10 nm member of a family that changes ONLY lambda on one grain
+#   structure (same seed, same Voronoi envelopes), so every member has the
+#   same grain statistics.
+#
+# WHAT THIS TEACHES
+#   * Turning a target twin spacing into f3_target. If every twin plane of a
+#     TRD lies in one {111} variant (p_multi: 0) and spans the grain, the
+#     stereological mean twin-boundary spacing is
+#         lambda_bar = V / A_TB,  f3 = A_TB / (A_TB + A_GB) = 1 / (1 + S_V * lambda_bar),
+#     with S_V = A_GB / V the boundary area per volume of the UNTWINNED
+#     envelope network (twins_report.csv: S_V_trd_per_A). For this seed and
+#     box S_V = 0.034258 1/A, so f3_target = 1 / (1 + 0.034258 * lambda_bar).
+#   * thickness.median_layers ~ lambda_bar / d111 (d111 = a/sqrt(3) = 2.087 A)
+#     puts the twin lamellae and the matrix slices between them on one scale.
+#   * max_generation: 1 with p_multi: 0 gives parallel lamellae: only the
+#     matrix/twin (Sigma3) relation, Sigma9 = Sigma27 = 0.
+#
+# THE SERIES (change only f3_target and thickness.median_layers)
+#   lambda_bar [A]  f3_target  median_layers  measured lambda_bar / f3
+#      12.5          0.7001         6         12.2 A / 0.7057  (run with f3_target 0.707; the capacity pre-check warns)
+#      25.0          0.5387        12         24.9 A / 0.5401  (this file)
+#      37.5          0.4377        18         37.1 A / 0.4401  (G31 warns: |f3 - target| = 0.0024 > 0.002)
+#   A mean spacing below ~12 A is out of reach: the capacity pre-check gives
+#   f3_max ~ 1/(1 + x/eta) = 0.706 (x = S_V * lambda_min). Single lamellae
+#   down to s_min = 3 layers (0.63 nm) do occur, but not as a mean spacing.
+#
+# MEASURED (grainsmith 1.1.1, this file)
+#   1 157 499 atoms; 27 TRDs -> 135 pieces, 1254 boundaries; 18/18 gates;
+#   Sigma9 = Sigma27 = 0; G32 self-join check OK (no TRD touches its own
+#   periodic image). twins_report.md: f3 and the lamella_mirror_sep
+#   distribution; grains.csv: twin_role, molecule_id.
+#
+# LIMITS
+#   * grainsmith controls the twin-lamella thickness (log-normal); the
+#     matrix slices between lamellae are drawn from the admissible positions,
+#     not made equal. lambda_bar is a mean; its spread is in
+#     lamella_mirror_sep and twins_contacts.csv.
+#   * Twin variant and TRD orientation are random. Columnar, <111>-textured
+#     nt-Cu (electrodeposition) cannot be built: a fibre texture with twins is
+#     accepted, but the twin plane is not locked to the sample axis.
+#   * The d ~ 20 nm member (484 A box, 27 grains, ~9.6e6 atoms) was not run.
+#   * The structure is as built: energy minimisation and thermalisation
+#     before MD are the user's.
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins/cu_hplus_lambda_series_d10nm.yaml
+#   grainsmith generate examples/twins/cu_hplus_lambda_series_d10nm.yaml --jobs 0
+#   Read twins_report.md (f3, lamella_mirror_sep) and S_V_trd_per_A in
+#   twins_report.csv; with another seed or box, recompute f3_target from it.
+
+meta:
+  title: "nt-Cu polycrystal, d ~ 10 nm, lambda_bar = 25 A (f3-targeted, parallel Sigma3)"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 1                     # keep it the SAME in every member of the series (same envelopes, same S_V)
+
+box:
+  lengths: [242.0, 242.0, 242.0]   # 0.0847 atoms/A^3 * 242^3 ~ 1.20e6 atoms
+  periodic: [true, true, true]
+
+grains:
+  number: 27                   # d_eq ~ 1.24 L / N^(1/3) = 100 A = 10 nm
+  min_seed_distance: auto
+  lloyd_iterations: 3          # equiaxed envelopes; avoids very small TRDs and self-joins
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}          # Cu, A
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+orientation:
+  scheme: random_uniform       # untextured TRDs
+
+boundaries:
+  geometry: flat               # polytope engine: every area is an exact polygon sum (G27)
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: lamella                # every operation makes X | T | X' (two parallel {111} planes)
+  f3_target: 0.5387            # = 1/(1 + 0.034258*25): lambda_bar = 25 A
+  tolerance: 0.002
+  max_generation: 1            # no twin of a twin: matrix/twin (Sigma3) relation only
+  p_multi: 0.0                 # every later cut in the same {111} variant -> parallel lamellae, Sigma9 = 0
+  twinned_fraction: 1.0        # fraction of TRDs that MAY carry twins (an upper bound, not a guarantee); cutting stops once f3 is within tolerance
+  thickness:
+    median_layers: 12          # ~ lambda_bar / d111 = 25/2.087
+    sigma: 0.15                # narrow log-normal lamella thickness
+  m_min: 3
+  s_min: 3                     # s = 1, 2 are stacking faults, not twins
+  identity_gate: lattice_inherit
+
+analysis:
+  gb_character: true
+  csl: true                    # Sigma3 / Sigma9 / Sigma27 classification
+
+output:
+  directory: ./out_cu_hplus_lambda_series_d10nm
+  lammps:
+    filename: cu_hplus_lambda_series_d10nm.lmp
+    atom_style: molecular      # molecule id = parent grain * 1000 + twin index: select grains and twins directly in MD

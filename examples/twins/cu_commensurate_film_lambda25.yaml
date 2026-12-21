@@ -1,0 +1,94 @@
+# ===================== grainsmith run configuration =====================
+# Commensurate nanotwinned Cu film (z || [111]): a defect-free periodic twin
+# stack, one member of a lambda series, ~1.06e6 atoms.
+#
+# RESEARCH QUESTION
+#   The rate sensitivity and ductility of nanotwinned Cu are governed by
+#   dislocation reactions at the coherent twin boundaries (Zhu, Li, Samanta,
+#   Kim & Suresh, PNAS 104 (2007) 3031, doi:10.1073/pnas.0611097104). To
+#   study how absorption, transmission and twin-boundary migration depend on
+#   lambda WITHOUT grain boundaries, the twin stack must be periodic with
+#   exactly zero self-join misfit (G32).
+#
+# WHAT THIS BUILDS
+#   twins.mode: commensurate, kind: film. The box vectors are lattice vectors:
+#     Lx = nx * a/sqrt(2)          (x || [1-10]),
+#     Ly = ny * a*sqrt(6)/2        (y || [11-2]),
+#     Lz = (total layers) * d111   (z || [111]).
+#   nx = 80, ny = 46 -> Lx = 204.5 A, Ly = 203.7 A; 12 x 12 layers = 144
+#   layers, Lz = 300.5 A; lambda = 12 * d111 = 25.0 A. An even domain count
+#   gives a periodic X|T|X|T stack. Mod-3 stacking rule (Rule 38b):
+#   sum(odd) - sum(even) = 0 (mod 3).
+#
+# THE LAMBDA SERIES (Lz fixed at 144 layers; every list satisfies the mod-3 rule)
+#   layers: [6]*24  -> lambda = 12.5 A
+#   layers: [12]*12 -> lambda = 25.0 A   (this file)
+#   layers: [24]*6  -> lambda = 50.1 A
+#   layers: [36]*4  -> lambda = 75.1 A
+#   layers: [48]*3  -> lambda = 100.2 A  (odd domain count: the matrix wraps
+#                                          across the periodic boundary)
+#
+# MEASURED (grainsmith 1.1.1, this file)
+#   1 059 840 atoms = the ideal count 2 * nx * ny * layers (nothing deleted);
+#   12 domains, 12 boundaries, all coherent Sigma3; 18/18 gates; G32
+#   self-join misfit 3.6e-14 A (machine zero).
+#
+# LIMITS
+#   * A single-crystal film (N = 1): no grain boundaries; for the polycrystal
+#     case see cu_hplus_lambda_series_d10nm.yaml.
+#   * Inserting dislocations (screw or edge, a notch, a free surface) is
+#     outside grainsmith: the box is fully periodic (Rule 32b: no vacuum).
+#     Loading and dislocation nucleation belong to the MD stage.
+#   * The lateral size is ~20 nm; raise nx and ny for long-range dislocation
+#     fields.
+#
+# HOW TO RUN
+#   grainsmith validate examples/twins/cu_commensurate_film_lambda25.yaml
+#   grainsmith generate examples/twins/cu_commensurate_film_lambda25.yaml --jobs 0
+#   Read twins_report.md (domains, G28-G32) and boundaries.csv (coherent column).
+
+meta:
+  title: "Cu nanotwinned film, z || [111], lambda = 12 layers (25 A), 144 layers, ~1.06e6 atoms"
+  verbose: 1
+
+seed:
+  mode: fixed
+  value: 20261218              # the film is explicit; no stage draws random numbers
+
+box:
+  periodic: [true, true, true]   # lengths are derived (Rule 37); if given, they must equal the derived ones
+
+grains:
+  number: 1                    # N = 1 for a film (cross-checked against the derived value)
+
+crystal:
+  space_group: {number: 225}
+  lattice: {a: 3.615}
+  wyckoff_sites:
+    - {element: Cu, coords: [0.0, 0.0, 0.0], letter: a}
+
+boundaries:
+  geometry: flat
+  overlap_removal:
+    enabled: true
+    cutoff: "0.85*d_nn"
+    policy: delete_shallower
+
+twins:
+  mode: commensurate
+  m_min: 3
+  s_min: 3
+  commensurate:
+    kind: film
+    lateral_cells: [80, 46]    # Lx = 80 a/sqrt2 = 204.5 A, Ly = 46 a sqrt6/2 = 203.7 A
+    layers: [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12]   # layer counts between successive twin planes
+
+analysis:
+  gb_character: true
+  csl: true
+
+output:
+  directory: ./out_cu_commensurate_film_lambda25
+  lammps:
+    filename: cu_commensurate_film_lambda25.lmp
+    atom_style: molecular
