@@ -106,7 +106,7 @@ ignore = [
 #   RUF001/002/003  ambiguous-unicode  — φ Φ ψ Σ ≤ ≥ × ᵀ ‖ are physics notation
 #   PLR2004         magic-value        — numerical thresholds live in constants.py
 #   PLC0415         import-outside-top — intentional lazy / optional-dep imports
-#   PLR0911/12/13/15 complexity        — inherent scientific rigor (resolve's 29
+#   PLR0911/12/13/15 complexity        — inherent scientific rigor (resolve's 40
 #                                        documented rules, pipeline orchestration,
 #                                        MDF/boundaries/statistics assembly), not
 #                                        bloat (reviewed and found no genuine
