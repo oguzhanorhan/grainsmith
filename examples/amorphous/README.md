@@ -1,7 +1,7 @@
 # examples/amorphous — a crystalline Cu + amorphous nanocomposite
 
 `cu_amorphous_nanocomposite.yaml` builds an 80 × 80 × 80 Å cell of 100 grains, 70 vol % crystalline
-FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about 40 s, all gates green).
+FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about a minute, 15/15 gates).
 
 `cu_nanoglass_single_phase.yaml` is the single-phase case: the same synthetic glass, the same 80 Å box and
 100 grains, but **every** grain amorphous (`phase_kind: amorphous` on the plain `crystal:` block, no `phases:`;
@@ -70,7 +70,7 @@ provenance is in the first three comment lines of the CIF.
 
 ## Limits
 
-Refused together with an amorphous phase (Rules 30a–30g): any orientation scheme but `random_uniform`,
+Refused together with an amorphous phase (Rules 30b–30f): any orientation scheme but `random_uniform`,
 `mdf_target`, `analysis.csl`, `doping`, `twins`. The glass is whatever cell you supply — grainsmith
 neither generates nor relaxes it; there is no intergranular amorphous film, no relaxation and no MD.
 To use your own glass, give a periodic P1 cell (≥ 200 atoms, or set `crystal.amorphous.d_ref`) whose
