@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -209,7 +209,8 @@ the deletion count and composition in <code>summary.csv</code>, and the lattice 
 <p><strong>G11 volume targeting failed.</strong> The SDOT fit could not hit <code>vol_tol</code>. Increase
 <code>size_distribution.max_iter</code>, reduce <code>sigma_log</code> (a narrower distribution is
 easier), or increase <code>grains.number</code>. The target spread may be infeasible for the
-seed set. <strong>Note on combining with curved/self-affine boundaries:</strong> when a
+seed set; when no damped Newton step is accepted the fit stops earlier, during
+tessellation, with <code>TessellationError: SDOT Newton step rejected …</code> (same remedies). <strong>Note on combining with curved/self-affine boundaries:</strong> when a
 <code>size_distribution</code> is used <em>together</em> with a <code>warp</code> boundary, the volume target
 is enforced on the <strong>unwarped power base</strong> (the warp then displaces the
 boundaries, so the realized per-grain volumes deviate from the targets, bounded
@@ -252,7 +253,7 @@ volume fraction, and the two can differ substantially on a small,
 broad-<code>size_distribution</code> grain population (measured 24-grain case:
 configured 0.500/0.500 realised as 0.745/0.255 in volume — a 0.245
 total-variation gap, twelve times the annealer's typical 0.02 cap). Set
-<code>component_weight_basis: "volume"</code> (the default from this revision on) to
+<code>component_weight_basis: "volume"</code> (the default) to
 reduce that gap with deterministic whole-grain partitioning. Finite-grain
 granularity remains; exact volume matching is generally impossible.
 Gate <strong>G25</strong> reports both the residual component-fraction error and the
@@ -411,11 +412,11 @@ differ in that one line of each file (and <code>MANIFEST.txt</code>, which hashe
 files, differs in every digest). Set <code>SOURCE_DATE_EPOCH</code> to freeze it:</p>
 <pre><code class="language-bash">SOURCE_DATE_EPOCH=1700000000 grainsmith generate config.yaml
 </code></pre>
-<p>That stamps the given epoch second instead of the wall clock and drops the
-wall-clock <code>timings,*_s</code> rows from <code>summary.csv</code>, which makes the entire output
-directory byte-identical between two runs — <code>MANIFEST.txt</code> included, with
-<code>run.log</code> the sole exception (it is a log, and <code>MANIFEST.txt</code> deliberately lists
-it without a digest).</p>
+<p>That stamps the given epoch second instead of the wall clock. Every scientific
+output byte is then identical between two runs. Three files still differ:
+<code>summary.csv</code> (its wall-clock <code>timings,*_s</code> and <code>memory,*</code> rows keep their real
+values), <code>MANIFEST.txt</code> (only in its <code>summary.csv</code> line, which hashes it) and
+<code>run.log</code> (it is a log, and <code>MANIFEST.txt</code> deliberately lists it without a digest).</p>
 <p><strong>Across machines?</strong> Not guaranteed, and not merely in the last bit. The atom
 fill multiplies matrices through NumPy's BLAS, so a different BLAS build or CPU
 architecture shifts a measurable fraction of coordinates by ~1 ulp — the grain

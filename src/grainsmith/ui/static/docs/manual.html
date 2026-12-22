@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -297,7 +297,7 @@ written to <code>resolved_config.yaml</code>.</p>
     random_rotation: true                 # default: translate AND rotate each grain's window
 </code></pre>
 <p>Each grain of an amorphous phase is a randomly translated (and, by default, rotated) window of the
-periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30a–30g refuse a
+periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30b–30f refuse a
 texture, <code>mdf_target</code>, <code>analysis.csl</code>, doping and twins together with it). The overlap cutoff
 <code>0.85*d_nn</code> uses <code>d_ref</code> — the first g(r) peak, <strong>not</strong> the cell's shortest pair — for this
 phase, and <code>summary.csv</code> / METHODS.md say so. Grains must be smaller than the glass cell (gate
@@ -383,9 +383,9 @@ twin-related domain cut into coherent {111} Σ3 lamellae to a target coherent ar
 budgets instead of wall-clock caps, Crofton line design, …) is explicit and overridable; see
 <code>docs/config_reference.md</code> (<code>TwinsConfig</code>) and the worked example
 <code>examples/twins/cu_hplus_twins.yaml</code>. The build draws from its own <code>twins</code> random stream, so
-the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
-to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
-addition (RSA)"). Read <code>twins_report.md</code> first; <code>boundaries.csv</code> carries the <code>coherent</code>,
+the same seed gives the bit-identical model. The block runs its own stages and draws only from
+that stream: it never shifts the other streams (<code>docs/developer.md</code> §5.1), and a config WITHOUT
+the block never enters the twin stages. Read <code>twins_report.md</code> first; <code>boundaries.csv</code> carries the <code>coherent</code>,
 <code>boundary_type</code> and <code>sigma_exact</code> columns. Every twin piece is its own grain; to tell parent
 and twin pieces apart per atom, the LAMMPS molecule id of a twin run is <code>parent grain number ×
 1000 + twin index</code> (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
@@ -441,7 +441,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
   cryptographically bound to the run. Exits 0 (OK), 1 (mismatch) or 2 (cannot
   verify). See <em>Determinism and provenance</em> below.</li>
 </ul>
-<p><code>grainsmith --version</code> prints the installed version and exits.</p>
+<p><code>grainsmith --version</code> prints the installed version and exits. A fifth subcommand, <code>grainsmith ui</code>, is
+registered only so that it can say the interactive UI is not included in this release (exit status 1).</p>
 <h3 id="running-on-a-cluster-slurm">Running on a cluster (SLURM)</h3>
 <p>grainsmith is a <strong>single-node</strong> program: one run = one node = one task, and
 all parallelism is <code>--jobs</code> worker processes inside that task — nothing spans

@@ -69,10 +69,11 @@ term fails (G27, G34).
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
 a misspelt key is an error, not a silent no-op, and no numeric field accepts NaN or ±inf. Beyond single-field validation,
-`config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. *exactly one of
+`config/resolve.py` applies 40 numbered cross-field rules (Rules 1–40, several with lettered sub-rules such as 5b, 8a,
+30a–30g, 32a–32f): Rules 1–30 to every config, Rules 31–35 additionally to a config with a `twins:` block and Rules 36–40
+additionally to `twins.mode: commensurate` (both below); e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
-cubic point group*; SDOT feasibility — smallest target volume above the
-floor). **Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
+cubic point group*. **Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
 every crystal block (`crystal` and each `phases[].crystal`). *Rule 30:* a cell whose
 **spglib-detected** space group is P1 (not the CIF header's group — a P1-header export such as
 the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
@@ -331,8 +332,11 @@ bug. **What to do.** File a bug — this gate guards output integrity.
 
 **Checks.** With `grains.size_distribution` set, the SDOT-fitted Laguerre cell
 volumes are **re-measured** on the final tessellation; max relative error must be
-≤ `vol_tol` (default `1e-3`). **Trips when.** The target spread is infeasible for
-the seed set, or too few Newton iterations. **What to do.** Increase
+≤ `vol_tol` (default `1e-3`). **Trips when.** Too few Newton iterations for the
+target spread. A spread for which no damped Newton step is accepted (infeasible
+for the seed set) never reaches this gate: `fit_power_weights` raises
+`TessellationError` ("SDOT Newton step rejected …") during tessellation.
+**What to do.** Increase
 `size_distribution.max_iter`, reduce `sigma_log`, or increase `grains.number`.
 (measured: typical convergence in 3–6 iterations.)
 
@@ -1102,7 +1106,8 @@ resolves to `<f>*d_ref` for an amorphous phase (`d_ref` = the g(r) first peak, o
 (the existing multiphase semantics; a per-phase-pair cutoff is **not** implemented). The message
 lists, per phase, `d_min`, `r1`, `d_ref` and the source of `d_ref`; the same values are written to
 `summary.csv` (`crystal`/`phase:<name>` sections, `overlap,cutoff_length_scale_*`) and METHODS.md.
-**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; A3 glass:
+**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; for an amorphous Cu
+test cell of 640 atoms (local validation tooling, not published with this repository)
 0.85·2.47 Å = 2.0995 Å < 2.3278 Å passes, a user `d_ref` of 3.0 Å (cutoff 2.55 Å) fails.
 **What to do.** Use a factor below `d_min / d_ref` (printed) or an absolute cutoff smaller than the
 shortest pair; a strongly relaxed glass with `d_min / r1` below 0.85 needs a smaller factor.
@@ -1121,7 +1126,7 @@ Niggli-reduced cell) for every amorphous grain. `D` is exact for a polyhedral ce
 vertex–vertex distance) and `2 × bounding radius` (a bound) for backends without explicit cells. It is
 a sufficient, conservative criterion; for an orthogonal cell it is the brief's “covering radius < half
 the smallest perpendicular width”. Such replicas give an artificial Bragg-like order that the input
-glass does not have (A3: S(G) larger by a factor equal to the number of cell copies per grain).
+glass does not have (measured on the 640-atom Cu test cell of G33: S(G) larger by a factor equal to the number of cell copies per grain).
 **Trips when.** Any amorphous grain is as large as the glass cell's shortest lattice vector;
 the message names the worst grain, its diameter, and the cell size that would pass.
 **What to do.** Provide a larger glass cell (grains must be smaller than the cell), or use more,
@@ -1138,7 +1143,7 @@ and, on every non-periodic axis, from the free box walls, so every neighbour wit
 grain; `r_hi = 2·d_ref`) with `g_in(r)` of the input cell,
 in 0.1 Å bins from the glass' own shortest pair to `r_hi`, as the relative L2 distance
 `sqrt(Σ(g_out−g_in)²)/sqrt(Σ(g_in−1)²)`. It warns above `AMORPHOUS_GR_DIAG_WARN = 0.25`; the value is
-calibrated on sampling noise (`benchmarks/T1_amorphous/g35_calibration.csv`: 99th percentile 0.23
+calibrated on sampling noise (local validation tooling, not published with this repository: 99th percentile 0.23
 for 25 random centres, 0.037 for 400). Fewer than `AMORPHOUS_GR_DIAG_MIN_CENTRES = 25` interior atoms
 (grains smaller than ~2·`r_hi`) give an explicit `NOT EVALUATED`, never a pass. It never fails.
 **What to do.** A WARN means the output is not a sample of the input glass: check for a construction

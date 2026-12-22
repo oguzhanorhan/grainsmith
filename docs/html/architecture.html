@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -176,7 +176,7 @@ with correctly oriented lattice atoms → remove overlaps at the boundaries →
 analyse the microstructure → write the outputs. Every stage is a pure function
 of <code>(inputs, RNG stream)</code>, so the same seed reproduces the same model
 bit-for-bit within the documented environment and configuration scope.
-<strong>QA gates</strong> (<code>G1</code>–<code>G26</code>) — some construction-enforced, some
+<strong>QA gates</strong> (<code>G1</code>–<code>G35</code>) — some construction-enforced, some
 evaluated and recorded into <code>summary.csv</code> — refuse to emit (or flag) a model
 that is physically invalid or of uncertain quality — the central design
 commitment of the code.</p>
@@ -279,7 +279,10 @@ function (<code>pipeline._stage_*</code>).</p>
 uses box geometry and the configured separation; volume-balanced orientation
 components require the FINAL tessellation volumes. Imported voxel fields and
 single-crystal builds bypass ordinary seeding. Read the table top-to-bottom
-for the ordinary polycrystal path; optional paths are described in the manual.</p>
+for the ordinary polycrystal path; optional paths are described in the manual.
+The table omits two optional stages: the <code>twins:</code> stage (after angle shaping, before the fill; G27 and
+G29–G32 at construction, G28 on the finished model) and the amorphous-phase checks (G34 before the fill, G33
+at the overlap stage, G35 after it); see <a href="gates.html">gates.md</a>.</p>
 <h3 id="why-this-order">Why this order</h3>
 <p>The dependencies are physical, not incidental:</p>
 <ul>
@@ -324,7 +327,7 @@ and where it comes from.</p>
   bundling the finished <code>AtomBlock</code>, the <code>Tessellation</code>, the orientation
   quaternions, the grain/boundary reports, the full gate results, the timing
   dict, and the list of files written. This is the object a programmatic caller
-  works with; its 18 fields are tabulated in
+  works with; its 19 fields are tabulated in
   <a href="developer.html#runresult"><code>developer.md</code></a>.</li>
 </ul>
 <h2 id="4-package-structure">4. Package structure</h2>

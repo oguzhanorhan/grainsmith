@@ -355,10 +355,10 @@ last-bit differences come from); `os`, `os_release`, `platform`, `machine`,
 (the version and whether the optional kernel was active, or `absent`); and
 `jobs_requested` / `jobs_effective` (`--jobs 0` requests "all cores available to
 this process", and the number it expanded to is machine-specific). Unavailable
-probes record `unknown` rather than failing the run. The `timings,*_s` rows are
-absent when `SOURCE_DATE_EPOCH` is set — see *Reproducibility scope* below.
-`meta,timings_status` explicitly records `measured` or
-`omitted_source_date_epoch`; `timing_stages` lists the stages that ran and
+probes record `unknown` rather than failing the run. The `timings,*_s` rows keep their
+measured values also when `SOURCE_DATE_EPOCH` is set (it freezes only the provenance
+headers) — see *Reproducibility scope* below. `meta,timings_status` records `measured`;
+`timing_stages` lists the stages that ran and
 `timings_log` points to `run.log`, which always records their actual wall
 times, including at `verbose: 0`. `timings_scope` states the measurement
 boundary: `total_s` ends after the primary outputs and excludes summary
@@ -644,9 +644,11 @@ the table in the [user manual](manual.md) spells out in full:
 1. **Timestamps.** Every file that permits comments carries the run's UTC
    timestamp in its provenance header, so two default runs are not byte-identical
    as whole files, and `MANIFEST.txt` — which hashes them — differs in every
-   digest. Set `SOURCE_DATE_EPOCH` to freeze the clock (and drop the wall-clock
-   `timings,*_s` rows from `summary.csv`); the whole directory except `run.log`
-   is then byte-identical between runs.
+   digest. Set `SOURCE_DATE_EPOCH` to freeze the provenance-header timestamp. Every
+   scientific output byte is then identical between runs, but `summary.csv` still
+   differs (its wall-clock `timings,*_s` and `memory,*` rows keep their real values),
+   so its one line in `MANIFEST.txt` differs too, and so does `run.log`; every other
+   file and manifest digest is identical.
 2. **Platform.** A different BLAS build or CPU architecture can change the last
    floating-point bit of a fraction of atom coordinates, and a different
    NumPy/SciPy/spglib *version* can change the structure outright. The

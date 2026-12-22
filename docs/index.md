@@ -31,7 +31,7 @@ code).
 
 ## Reference
 
-- [**QA gates (G1–G26)**](gates.md) — every construction-time correctness gate,
+- [**QA gates (G1–G35)**](gates.md) — every construction-time correctness gate,
   what it checks, and what a failure means.
 - [**Outputs**](outputs.md) — every file a run writes and every column in it.
 

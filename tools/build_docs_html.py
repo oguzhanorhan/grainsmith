@@ -64,7 +64,7 @@ NAV: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
     ("Reference", [
         ("config_reference", "Configuration reference"),
-        ("gates", "QA gates (G1–G26)"),
+        ("gates", "QA gates (G1–G35)"),
         ("outputs", "Outputs"),
     ]),
     ("Developer", [

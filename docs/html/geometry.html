@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -323,6 +323,12 @@ distribution rather than accepting whatever Voronoi produces.</p>
 <li><strong>G11 — volume accuracy.</strong> After the SDOT fit, <code>max_i |V_i − V_iᵗᵃʳᵍᵉᵗ| /
   V_iᵗᵃʳᵍᵉᵗ ≤ vol_tol</code>. If the Newton solve does not reach <code>vol_tol</code> within
   <code>max_iter</code>, the gate fails — raise <code>max_iter</code> or relax <code>vol_tol</code>.</li>
+<li><strong>Infeasible target spread — reported at construction.</strong> No config rule checks it (Rule 11 only
+  requires explicit <code>volumes</code> to match <code>grains.number</code> and be positive). Every trial Newton step must keep
+  each cell volume at or above ε₀ = ½·min(smallest initial cell volume, smallest target volume) and reduce
+  the residual; if no step is accepted after 25 halvings, <code>fit_power_weights</code> raises <code>TessellationError</code>
+  (<code>SDOT Newton step rejected after 25 halvings … The target spread may be infeasible for this seed
+  configuration — reduce sigma_log or increase grains</code>) during tessellation, and G11 is never evaluated.</li>
 </ul>
 <blockquote>
 <p><strong>Scope note.</strong> The SDOT volume guarantee holds on the <em>flat power base</em>. If
@@ -868,7 +874,7 @@ boundaries: {geometry: flat}
 </tr>
 </tbody>
 </table>
-<p>See <a href="gates.html">gates.md</a> for the full G1–G26 gate definitions and
+<p>See <a href="gates.html">gates.md</a> for the full G1–G35 gate definitions and
 <a href="config_reference.html">config_reference.md</a> for every field with its type and
 default.</p>
 <div class="prevnext">

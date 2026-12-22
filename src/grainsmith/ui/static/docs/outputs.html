@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li class="active"><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -852,10 +852,10 @@ last-bit differences come from); <code>os</code>, <code>os_release</code>, <code
 (the version and whether the optional kernel was active, or <code>absent</code>); and
 <code>jobs_requested</code> / <code>jobs_effective</code> (<code>--jobs 0</code> requests "all cores available to
 this process", and the number it expanded to is machine-specific). Unavailable
-probes record <code>unknown</code> rather than failing the run. The <code>timings,*_s</code> rows are
-absent when <code>SOURCE_DATE_EPOCH</code> is set — see <em>Reproducibility scope</em> below.
-<code>meta,timings_status</code> explicitly records <code>measured</code> or
-<code>omitted_source_date_epoch</code>; <code>timing_stages</code> lists the stages that ran and
+probes record <code>unknown</code> rather than failing the run. The <code>timings,*_s</code> rows keep their
+measured values also when <code>SOURCE_DATE_EPOCH</code> is set (it freezes only the provenance
+headers) — see <em>Reproducibility scope</em> below. <code>meta,timings_status</code> records <code>measured</code>;
+<code>timing_stages</code> lists the stages that ran and
 <code>timings_log</code> points to <code>run.log</code>, which always records their actual wall
 times, including at <code>verbose: 0</code>. <code>timings_scope</code> states the measurement
 boundary: <code>total_s</code> ends after the primary outputs and excludes summary
@@ -1159,9 +1159,11 @@ the table in the <a href="manual.html">user manual</a> spells out in full:</p>
 <li><strong>Timestamps.</strong> Every file that permits comments carries the run's UTC
    timestamp in its provenance header, so two default runs are not byte-identical
    as whole files, and <code>MANIFEST.txt</code> — which hashes them — differs in every
-   digest. Set <code>SOURCE_DATE_EPOCH</code> to freeze the clock (and drop the wall-clock
-   <code>timings,*_s</code> rows from <code>summary.csv</code>); the whole directory except <code>run.log</code>
-   is then byte-identical between runs.</li>
+   digest. Set <code>SOURCE_DATE_EPOCH</code> to freeze the provenance-header timestamp. Every
+   scientific output byte is then identical between runs, but <code>summary.csv</code> still
+   differs (its wall-clock <code>timings,*_s</code> and <code>memory,*</code> rows keep their real values),
+   so its one line in <code>MANIFEST.txt</code> differs too, and so does <code>run.log</code>; every other
+   file and manifest digest is identical.</li>
 <li><strong>Platform.</strong> A different BLAS build or CPU architecture can change the last
    floating-point bit of a fraction of atom coordinates, and a different
    NumPy/SciPy/spglib <em>version</em> can change the structure outright. The
@@ -1169,7 +1171,7 @@ the table in the <a href="manual.html">user manual</a> spells out in full:</p>
    <code>constraints-repro.txt</code> pins the versions to reproduce it.</li>
 </ol>
 <div class="prevnext">
-<a class="prev" href="gates.html"><span>← Previous</span><strong>QA gates (G1–G26)</strong></a>
+<a class="prev" href="gates.html"><span>← Previous</span><strong>QA gates (G1–G35)</strong></a>
 <a class="next" href="developer.html"><span>Next →</span><strong>Developer guide</strong></a>
 </div>
 </article>
