@@ -8,9 +8,9 @@ Two tiers live here, and the difference is not only the box edge.
 | **huge** | `huge_*` | 1500 Å | 2.3–2.9 × 10⁸ | a cluster node, ≥ 64 GB |
 
 The `adv_*` files are the reference constructions: each is literature-grounded,
-names its sources in its own header, and has been **run** — the atom counts and
-gate results quoted in [`../README.md`](../README.md) are measured, not
-estimated. Start there.
+names its sources in its own header, and has been **run** — the atom counts
+quoted in [`../README.md`](../README.md) are measured, not estimated; its gate
+counts are the ones grainsmith 1.1.1 lists for each file. Start there.
 
 The `huge_*` files are box-expanded siblings of the three `adv_*` cases whose
 statistics are most obviously sample-size limited. They are **validated but not

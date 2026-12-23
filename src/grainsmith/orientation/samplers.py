@@ -221,8 +221,8 @@ def odf_components(
     Grain → component assignment depends on *weight_basis*:
 
     - ``"count"`` — one categorical draw ∝ weight per grain
-      (``rng.choice``), byte-identical to the pre-1.2 behaviour and same
-      RNG consumption.  The configured ``weight`` fractions are realised
+      (``rng.choice``); the assignment draw is unchanged since v1.1.0
+      (same call, same RNG consumption).  The configured ``weight`` fractions are realised
       as GRAIN-COUNT fractions; the VOLUME fraction of material each
       component ends up representing is generally different (grain
       volumes are unequal) and is additionally reshuffled by any later

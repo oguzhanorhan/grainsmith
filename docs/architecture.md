@@ -20,7 +20,7 @@ with correctly oriented lattice atoms → remove overlaps at the boundaries →
 analyse the microstructure → write the outputs. Every stage is a pure function
 of `(inputs, RNG stream)`, so the same seed reproduces the same model
 bit-for-bit within the documented environment and configuration scope.
-**QA gates** (`G1`–`G26`) — some construction-enforced, some
+**QA gates** (`G1`–`G35`) — some construction-enforced, some
 evaluated and recorded into `summary.csv` — refuse to emit (or flag) a model
 that is physically invalid or of uncertain quality — the central design
 commitment of the code.
@@ -51,6 +51,9 @@ uses box geometry and the configured separation; volume-balanced orientation
 components require the FINAL tessellation volumes. Imported voxel fields and
 single-crystal builds bypass ordinary seeding. Read the table top-to-bottom
 for the ordinary polycrystal path; optional paths are described in the manual.
+The table omits two optional stages: the `twins:` stage (after angle shaping, before the fill; G27 and
+G29–G32 at construction, G28 on the finished model) and the amorphous-phase checks (G34 before the fill, G33
+at the overlap stage, G35 after it); see [gates.md](gates.md).
 
 ### Why this order
 
@@ -98,7 +101,7 @@ and where it comes from.
   bundling the finished `AtomBlock`, the `Tessellation`, the orientation
   quaternions, the grain/boundary reports, the full gate results, the timing
   dict, and the list of files written. This is the object a programmatic caller
-  works with; its 18 fields are tabulated in
+  works with; its 19 fields are tabulated in
   [`developer.md`](developer.md#runresult).
 
 ## 4. Package structure

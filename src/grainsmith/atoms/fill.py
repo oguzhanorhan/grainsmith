@@ -295,8 +295,9 @@ def fill_grain(
     # §13: read the LIMIT OFF THE TESSELLATION, not the constants.py module
     # default — the pipeline stamps the per-run runtime.memory_limit_gb value
     # onto tess.memory_limit_bytes (tessellation/base.py) before this runs,
-    # and that value must survive a ProcessPoolExecutor 'spawn' worker's
-    # re-import of this module, which a module-level global would not.
+    # and that value must survive a ProcessPoolExecutor worker process (the
+    # platform's default start method; under spawn/forkserver the worker
+    # re-imports this module), which a module-level global would not.
     limit_bytes = tess.memory_limit_bytes
     if est_bytes > limit_bytes:
         # getattr, not a plain attribute read: a handful of tests exercise

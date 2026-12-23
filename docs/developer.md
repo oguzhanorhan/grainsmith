@@ -393,9 +393,10 @@ Three layers, deliberately independent:
    and dropping the wall-clock `timings` rows. This is the wall-clock-mode
    guarantee.
 2. `tests/test_end_to_end.py::test_byte_identical_rerun_source_date_epoch` — the
-   same two runs with `SOURCE_DATE_EPOCH` set, compared with **no** normalization
-   at all, `MANIFEST.txt` included and `run.log` the only exclusion. This is the
-   strict form.
+   same two runs with `SOURCE_DATE_EPOCH` set, compared byte-for-byte for every file
+   except `run.log`, `summary.csv` and `MANIFEST.txt`; `summary.csv` is compared with its
+   `timings,*` and `memory,*` rows stripped, and `MANIFEST.txt` with its `summary.csv`
+   line dropped. This is the strict form.
 3. `tools/golden_hashes.py` + `tests/test_reproducibility.py` — a committed
    fixture config, a recorded digest set, and a same-environment double run. The
    golden check degrades to a warning (never a failure) when the environment it
@@ -640,7 +641,7 @@ because that path is otherwise invisible to coverage.
 scenario (a full curved system at production scale) rather than a synthetic
 unit case, and are skipped by default so the ordinary `pytest` run stays
 fast: `test_owns_kernel.py`'s numba-vs-NumPy mask-equality replay against
-the shipped paper Fig. 2 curved system is gated by
+the paper's Fig. 2 curved system (its config is local, not published with this repository) is gated by
 `GRAINSMITH_RUN_FIG2_VALIDATION=1` (registered as the `fig2_validation`
 pytest marker in `conftest.py`), and `test_perturbed_kernel.py` has the
 analogous `GRAINSMITH_RUN_PERTURBED_FIG2_VALIDATION=1` gate for
@@ -729,7 +730,7 @@ listed as `[warnings: g3]` after the count) is generated straight from this same
 (`cli._cmd_generate`) — so a caller working programmatically gets the exact
 same information via `RunResult.gates.results()` that the CLI prints, just
 as `GateResult` objects instead of a formatted string. See
-[gates.md](gates.md) for the full G1–G26 catalogue: what each one checks,
+[gates.md](gates.md) for the full G1–G35 catalogue: what each one checks,
 its threshold constant (collected in `constants.py` as the single source
 for those constants, per the module-layout convention in §1), and what to
 do when it fires.

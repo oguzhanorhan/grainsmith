@@ -390,9 +390,10 @@ def _apply_runtime_limits(
     The limit lives on the INSTANCE (``Tessellation.memory_limit_bytes``/
     ``memory_limit_source``, see tessellation/base.py) rather than a module
     global specifically so it survives being pickled to a
-    ProcessPoolExecutor 'spawn' worker (atoms/fill.py's ``fill_grains``,
-    ``jobs > 1``) -- a worker re-imports grainsmith modules from scratch
-    under spawn and would read the UNPATCHED module-level default.
+    ProcessPoolExecutor worker process (atoms/fill.py's ``fill_grains``,
+    ``jobs > 1``; the platform's default start method) -- under spawn or
+    forkserver a worker re-imports grainsmith modules from scratch and
+    would read the UNPATCHED module-level default.
     """
     if memory_budget is None:
         from grainsmith.memory import log_effective_budget, resolve_memory_budget
@@ -1152,7 +1153,7 @@ def _summary_rows(
     rows.append(("meta", "grainsmith_version", grainsmith.__version__))
     rows.append(("meta", "timestamp_utc", provenance.timestamp_iso))
     # Full 64-hex, not the 12-hex header display form: this row is the
-    # machine-readable record (BREAKING vs 1.1.0, which wrote 12 hex here).
+    # machine-readable record.
     rows.append(("meta", "config_sha256", provenance.config_sha256))
     rows.append(("meta", "provenance_sha256", provenance.provenance_sha256))
     rows.append(("meta", "provenance_payload_schema",

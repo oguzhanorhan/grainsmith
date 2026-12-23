@@ -97,6 +97,12 @@ distribution rather than accepting whatever Voronoi produces.
 - **G11 — volume accuracy.** After the SDOT fit, `max_i |V_i − V_iᵗᵃʳᵍᵉᵗ| /
   V_iᵗᵃʳᵍᵉᵗ ≤ vol_tol`. If the Newton solve does not reach `vol_tol` within
   `max_iter`, the gate fails — raise `max_iter` or relax `vol_tol`.
+- **Infeasible target spread — reported at construction.** No config rule checks it (Rule 11 only
+  requires explicit `volumes` to match `grains.number` and be positive). Every trial Newton step must keep
+  each cell volume at or above ε₀ = ½·min(smallest initial cell volume, smallest target volume) and reduce
+  the residual; if no step is accepted after 25 halvings, `fit_power_weights` raises `TessellationError`
+  (`SDOT Newton step rejected after 25 halvings … The target spread may be infeasible for this seed
+  configuration — reduce sigma_log or increase grains`) during tessellation, and G11 is never evaluated.
 
 > **Scope note.** The SDOT volume guarantee holds on the *flat power base*. If
 > you then wrap it in a curved warp (below), the realised per-grain volumes
@@ -548,6 +554,6 @@ boundaries: {geometry: flat}
 | perturbed_distance box-counting roughness index | perturbed_distance | G20 (warn, reported only; NOT a converged, large-effect-size fractal-dimension certificate below ~5.5 synthesis-band octaves): `d_b_estimated`, fit restricted to `ε ∈ [l_min, l_max]` |
 | `analysis.gb_curvature` | any (voxel-sampled on curved) | G16 (warn): `dropped_fraction ≤ CURV_G16_DROP_TOL = 0.05`; G21 (warn): per-grain `|Σ K·dA| ≤ CURV_G21_GAUSS_BONNET_TOL = 4π` |
 
-See [gates.md](gates.md) for the full G1–G26 gate definitions and
+See [gates.md](gates.md) for the full G1–G35 gate definitions and
 [config_reference.md](config_reference.md) for every field with its type and
 default.

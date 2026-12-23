@@ -4,7 +4,9 @@
 
 `grainsmith` builds periodic (or slab) polycrystalline atomistic models for
 LAMMPS and other MD codes. It supports all 230 space groups via spglib,
-flat and curved (including self-affine) grain boundaries, multiphase
+flat and curved (including self-affine) grain boundaries, coherent Σ3 twin
+lamellae inside grains (`twins:`, including commensurate twinned films and
+bicrystals), amorphous phases cut from a user-supplied glass cell, multiphase
 and doped microstructures, reproducible RNG, and structured CSV/JSON
 reports covering GB character, CSL Σ assignment, texture, and publication
 statistics.
@@ -23,8 +25,10 @@ grainsmith verify ./out_b2_flat                         # re-check output integr
 GB-curvature analysis stage, and the per-boundary-pair analysis stage, and
 sets the thread count for overlap-removal and the G7 neighbour search
 (`0` = all cores, `1` = serial, the default). It is an execution detail
-only: every grain draws from its own deterministic rng stream, so outputs
-are **byte-identical for every jobs value**.
+only: every grain draws from its own deterministic rng stream, so the
+scientific data are **byte-identical for every jobs value** (the recorded
+`--jobs` value itself, timings and `run.log` are not data — see
+[*Reproducibility*](#reproducibility)).
 
 ## Outputs
 
@@ -40,15 +44,15 @@ full-length in `MANIFEST.txt`, `summary.csv` and `microstructure.json`, and
 
 | file | contents | written when |
 |---|---|---|
-| `polycrystal.data` | LAMMPS data file (`atom_style: atomic` or `molecular`, molecule-id = grain id) | always (`output.lammps.filename`) |
-| `polycrystal.extxyz` | extended XYZ: species, position, grain id (+ GB margin if enabled) | on by default (`output.xyz.enabled`, `output.xyz.filename`) |
-| `grains.csv` | one row per grain: seed, volume, atom count, orientation (quaternion/Euler/axis-angle), nearest crystal plane/direction | always (`output.csv.grains`) |
-| `boundaries.csv` | one row per grain–grain interface: area, misorientation, boundary plane, character, CSL Σ (+ curvature columns if enabled) | always (`output.csv.boundaries`) |
+| `polycrystal.data` | LAMMPS data file (`atom_style: atomic` or `molecular`, molecule-id = grain id; in a `twins:` run the molecule-id is parent grain number × 1000 + twin index) | always (`output.lammps.filename`) |
+| `polycrystal.extxyz` | extended XYZ: species, position, grain id (+ GB margin if enabled; + `parent_grain`, `twin_id` in a `twins:` run) | on by default (`output.xyz.enabled`, `output.xyz.filename`) |
+| `grains.csv` | one row per grain: seed, volume, atom count, orientation (quaternion/Euler/axis-angle), nearest crystal plane/direction (+ twin columns in a `twins:` run; + `glass_shift_*` / `glass_q_*` for an amorphous phase) | always (`output.csv.grains`) |
+| `boundaries.csv` | one row per grain–grain interface: area, misorientation, boundary plane, character, CSL Σ (+ curvature columns if enabled; + `coherent`, `coherent_area_A2`, `boundary_type`, `sigma_exact` in a `twins:` run) | always (`output.csv.boundaries`) |
 | `vertices.csv` | Voronoi vertex coordinates and incident grains | flat and power/Laguerre (SDOT) geometry only (`output.csv.vertices`) |
-| `summary.csv` | long-format run record: config echo, every QA gate result (G1–G26), composition, stage timings, dependency versions | always (`output.csv.summary`) |
-| `mdf.csv` | disorientation-angle histogram vs. the Haar-random reference of the crystal's own point group — equal to the Mackenzie 1958 law only for cubic (+ target, if `mdf_target` is set) | always, single-phase |
-| `odf_mtex.txt` | per-grain Bunge Euler angles + volume weights, MTEX-ready | always, single-phase |
-| `mdf_<phase>.csv`, `odf_mtex_<phase>.txt` | per-phase versions of the two files above | multiphase runs, one pair per phase |
+| `summary.csv` | long-format run record: config echo, every QA gate result (G1–G35), composition, stage timings, dependency versions | always (`output.csv.summary`) |
+| `mdf.csv` | disorientation-angle histogram vs. the Haar-random reference of the crystal's own point group — equal to the Mackenzie 1958 law only for cubic (+ target, if `mdf_target` is set) | always, single-phase; not written for an amorphous phase |
+| `odf_mtex.txt` | per-grain Bunge Euler angles + volume weights, MTEX-ready | always, single-phase; not written for an amorphous phase |
+| `mdf_<phase>.csv`, `odf_mtex_<phase>.txt` | per-phase versions of the two files above | multiphase runs, one pair per crystalline phase (none for an amorphous phase) |
 | `statistics.csv` | grain size (+ log-normal fit), sphericity, GB area density, triple-junction density, GB character/CSL fractions, MDF scalars, roughness — all re-measured | on by default (`analysis.statistics`) |
 | `microstructure.json` | strict-JSON machine-readable record of the whole run (config, gates, per-grain/per-boundary data, statistics) | on by default (`analysis.statistics`) |
 | `METHODS.md` | auto-generated methods paragraph for this exact run, with author-year citations | on by default (`output.methods_snippet`) |
@@ -56,25 +60,30 @@ full-length in `MANIFEST.txt`, `summary.csv` and `microstructure.json`, and
 | `gb_curvature.csv` | per-sample local mean/Gaussian curvature (H, K) of grain boundaries | `analysis.gb_curvature` |
 | `doping.csv` | per-(grain, dopant) placement statistics (candidates, rejections, shell/bulk split) | `doping.dopants` non-empty |
 | `doping_profile.csv` | dopant concentration vs. distance-to-GB profile (proxigram) | `doping.dopants` non-empty |
+| `twins_report.md` | human-readable coherent-twin report: targets vs achieved, capacity pre-check, Σ3ⁿ area composition, gate G27–G32 re-measurements, self-join level, triple lines (commensurate mode: derived geometry and boundary network) | `twins:` block present (`twins.report_md`) |
+| `twins_report.csv` | the same diagnostics in long format (`quantity, subkey, value`) | `twins:` block present (`twins.report_csv`) |
+| `twins_contacts.csv` | one row per grain-boundary contact: piece ids, area, normal, periodic shift, boundary type, strict Σ, coherence flag, plane deviations | `twins:` block present (`twins.contacts_csv`) |
 | `seeds.dat`, `edges.dat`/`gb_points.dat`, `box.dat`, `view.plt` | gnuplot visualization bundle (headless `pngcairo` render script + data) | on by default (`output.gnuplot.enabled`); `edges.dat` for flat geometry, `gb_points.dat` for curved |
 | `curvature_hist.plt` | gnuplot script: per-grain local-curvature histogram from `gb_curvature.csv` | `analysis.gb_curvature` + gnuplot enabled |
 | `doping_profile.plt` | gnuplot script: dopant histogram + proxigram from `doping_profile.csv` | doping non-empty + gnuplot enabled |
 | `boundaries.ply` | boundary mesh (marching cubes) | `output.mesh.enabled`, curved geometry only, needs `scikit-image` |
 | `resolved_config.yaml` | the fully-resolved config (all defaults filled, all `auto` values computed); reproduces the run | always |
 | `run.log` | INFO/DEBUG run log | always |
-| `MANIFEST.txt` | SHA-256 hash + size of every output file this run wrote | always |
+| `MANIFEST.txt` | SHA-256 hash + size of every output file this run wrote (`run.log` is listed without a digest) | always |
 | `diagnostics/*.dat` | grain atom counts, warp-field stats, voxel histograms | `meta.verbose >= 3` |
 
 See [`docs/outputs.md`](docs/outputs.md) for the full column-by-column glossary
 and estimator-bias notes.
 
-Grainsmith ships 47 example configs (`examples/**/*.yaml`, grouped by topic)
+Grainsmith ships 74 example configs (`examples/**/*.yaml`, grouped by topic)
 forming a guided tour
 of every feature — flat/curved/self-affine boundaries, all six orientation
-schemes, solid solutions, Lloyd relaxation, slab geometry, non-cubic
+schemes, solid solutions, CIF input, Lloyd relaxation, slab geometry, non-cubic
 families, log-normal grain-size targeting, Σ3-enriched boundary networks,
-imported voxel microstructures, single-crystal and multiphase builds,
-GB-targeted doping, and multi-million-atom production runs. **Start at
+coherent twin lamellae (random twin-related domains, commensurate films and
+bicrystals), amorphous phases, imported voxel microstructures, single-crystal
+and multiphase builds, GB-targeted doping, multi-million-atom production runs
+and SLURM recipes for cluster scale. **Start at
 [examples/README.md](examples/README.md)** for the recommended order.
 
 ## Conventions
@@ -93,13 +102,20 @@ GB-targeted doping, and multi-million-atom production runs. **Start at
 - **Determinism:** one master seed → named child streams (`seeding`,
   `orientation`, `fields`, `occupancy`, `sizes`, `mdf`, `doping`, `twins`,
   `amorphous`) via `SeedSequence.spawn()`; `np.random.*` module functions are forbidden.
-  Re-running an identical config on the same machine reproduces every output
-  byte-for-byte (timestamps aside), for any `--jobs` value — see
+  Re-running an identical config on the same machine reproduces the scientific
+  data byte-for-byte, for any `--jobs` value: the data CSVs exactly, and every
+  file with a provenance header except for that header's timestamp (frozen by
+  `SOURCE_DATE_EPOCH`). Outside the guarantee are `run.log` and the records of
+  the run itself: the `timings,*` / `memory,*` rows of `summary.csv`, the
+  recorded `--jobs` values (`summary.csv`, `microstructure.json`), and the
+  `MANIFEST.txt` line that hashes `summary.csv`. See
   [*Reproducibility*](#reproducibility) below for what survives a change of
   machine.
 - **LAMMPS** `atom_style: molecular` stores the 1-based grain id in the
   molecule-id column (OVITO-friendly grain coloring); the `grain` column
-  of the extended XYZ and the CSVs is the 0-based grain id.
+  of the extended XYZ and the CSVs is the 0-based grain id. A `twins:` run
+  stores `parent grain number × 1000 + twin index` there instead
+  ([`docs/outputs.md`](docs/outputs.md)); `grain` then numbers the twin pieces.
 
 ## Reproducibility
 
@@ -183,6 +199,30 @@ provenance*](docs/manual.md#determinism-and-provenance) in the user manual.
 - **Doping:** GB-targeted substitutional or interstitial dopant insertion
   on top of the finished structure, with achieved-fraction/enrichment and
   min-distance re-verification gates.
+- **Coherent twins:** the optional `twins:` block turns every grain into a
+  twin-related domain cut by multi-generation {111} planes into coherent Σ3
+  lamellae (`mode: lamella`: two parallel planes per cut; `bsp`: one); the
+  domain boundary stays a random high-angle boundary. The coherent Σ3 area
+  fraction (`f3_target`, or `capacity` for the largest the constraints allow)
+  and optionally the strict Σ9 fraction are targeted; Σ9 and Σ27 arise from
+  non-parallel crossings and Σ27 is only measured. `mode: commensurate` builds
+  single crystals with periodic twin families (`kind: single_crystal`),
+  nanotwinned films (`film`) and symmetric-tilt CSL bicrystals (`bicrystal`) in
+  a box whose vectors are exact lattice or CSL vectors, so the periodic
+  self-join misfit is zero by construction. Gates G27–G32 cover geometry
+  closure, the 3-D registry of every coherent contact, lamella thickness,
+  same-orientation contacts, target fidelity and the self-join level. Scope:
+  monatomic FCC, orthogonal fully periodic box, geometric validation only
+  (`docs/physics.md` §10).
+- **Amorphous phases:** `phase_kind: amorphous` (a single phase or one phase of
+  a multiphase run) turns a user-supplied periodic glass cell into a template:
+  every grain is a randomly translated (by default also randomly rotated)
+  window of the cell, with no orientation, misorientation or CSL. The overlap
+  cutoff takes the g(r) first peak of the cell in place of the crystal `d_nn`.
+  Gates G33–G35 check the cutoff against the cell's shortest pair, that no grain
+  can hold two replicas of the cell, and the g(r) of the output against the
+  input glass. grainsmith neither generates nor relaxes the glass
+  (`docs/physics.md` §11).
 
 Every item above has a full write-up, caveats, and citations in
 [`docs/physics.md`](docs/physics.md).
@@ -206,7 +246,8 @@ Full docs live in [`docs/`](docs/) (Markdown; an HTML mirror is in
 - [`docs/outputs.md`](docs/outputs.md) — every output file, column
   glossary, and estimator-bias notes.
 - [`docs/physics.md`](docs/physics.md) — conventions, tessellation/SDOT,
-  texture/MDF, self-affine roughness, multiphase, doping, with citations.
+  texture/MDF, self-affine roughness, multiphase, doping, coherent twins,
+  amorphous phases, with citations.
 - [`docs/developer.md`](docs/developer.md) — calling grainsmith from
   Python, extending it with a new backend/sampler/writer.
 - [`docs/faq.md`](docs/faq.md) — troubleshooting: gate failures,
@@ -294,14 +335,21 @@ These are stated up front to pre-empt surprises:
   Σ3: true CSL also requires the ⟨111⟩ axis. Gate G23 reports the window
   area fraction and the true CSL Σ3 fraction side by side, and the
   attainable Σ3 is bounded by the texture's own twin content.
-- Lamellar/colony morphologies and interphase orientation relationships
-  (Burgers, Kurdjumov–Sachs/Nishiyama–Wassermann) are not generated
-  (documented planned extension; use `voxel_import` for lamellar
-  morphologies today).
+- Generated: coherent {111} Σ3 twin lamellae inside the grains (`twins:`).
+  Not generated: lamellar colonies (e.g. α/β or pearlite) and interphase
+  orientation relationships (Burgers, Kurdjumov–Sachs/Nishiyama–Wassermann)
+  (documented planned extension; use `voxel_import` for colony morphologies
+  today).
+- The `twins:` generator is geometric (no energies, no relaxation) and takes one
+  monatomic FCC phase (Fm-3m, one 4a site) in an orthogonal, fully periodic box
+  (Rules 31–40). It cannot be combined with `phases:`, doping, `mdf_target`,
+  `voxel_import` or an amorphous phase; the random-domain modes need at least
+  two grains, and commensurate bicrystals are symmetric tilt (hk0)[001]
+  boundaries (`docs/physics.md` §10, §10.1).
 - Curved-boundary mesh output requires `scikit-image`
   (`pip install ".[mesh]"`).
 - Doping is single-phase only (`doping:` + `phases:` together is a config
-  error).
+  error) and cannot be combined with `twins:` or an amorphous phase.
 - Dopant placement is a **geometric** scheme: sites are selected by distance
   to the boundary against a target composition and enrichment, and the
   achieved values are re-measured (G17/G18). No segregation energy,

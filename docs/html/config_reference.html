@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li class="active"><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -868,7 +868,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>one of: 'volume' | 'count'</td>
 <td><code>'volume'</code></td>
 <td>—</td>
-<td>How each OdfComponentConfig.weight is realised. 'volume' (default): weight is the VOLUME fraction of material in the component — the physical definition of the ODF; grains are partitioned deterministically (orientation.odf.volume_balanced_partition) so the realised volume fractions match the configured weights, at the cost of a size-component correlation that gate G25 reports. 'count': weight is realised as a GRAIN-COUNT fraction via an i.i.d. categorical draw (the pre-1.2 behaviour); the realised VOLUME fractions then differ from the configured weights by an amount set by the grain-size distribution (measured 0.745/0.255 for a configured 0.500/0.500 at 24 grains, sigma_log 0.5). Ignored unless scheme == 'odf_components'.</td>
+<td>How each OdfComponentConfig.weight is realised. 'volume' (default): weight is the VOLUME fraction of material in the component — the physical definition of the ODF; grains are partitioned deterministically (orientation.odf.volume_balanced_partition) so the realised volume fractions match the configured weights, at the cost of a size-component correlation that gate G25 reports. 'count': weight is realised as a GRAIN-COUNT fraction via an i.i.d. categorical draw per grain; the realised VOLUME fractions then differ from the configured weights by an amount set by the grain-size distribution (measured 0.745/0.255 for a configured 0.500/0.500 at 24 grains, sigma_log 0.5). Ignored unless scheme == 'odf_components'.</td>
 </tr>
 <tr>
 <td><code>mdf_target</code></td>
@@ -1853,7 +1853,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 <td>int</td>
 <td><code>16000</code></td>
 <td>≥ 100</td>
-<td>Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark).</td>
+<td>Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (local validation benchmark, not published with this repository).</td>
 </tr>
 <tr>
 <td><code>step_A</code></td>
@@ -2563,7 +2563,7 @@ one of <code>crystal</code> or <code>phases</code>") live in <code>config/resolv
 </table>
 <div class="prevnext">
 <a class="prev" href="physics.html"><span>← Previous</span><strong>Physics &amp; conventions</strong></a>
-<a class="next" href="gates.html"><span>Next →</span><strong>QA gates (G1–G26)</strong></a>
+<a class="next" href="gates.html"><span>Next →</span><strong>QA gates (G1–G35)</strong></a>
 </div>
 </article>
 <aside class="toc" aria-label="On this page"><div class="toc-title">On this page</div><ul>

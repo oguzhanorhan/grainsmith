@@ -34,7 +34,7 @@ def test_rng_twins_is_appended_and_first_seven_streams_are_unchanged():
     assert STAGE_NAMES[7] == "twins" and STAGE_NAMES[:7] == (
         "seeding", "orientation", "fields", "occupancy", "sizes", "mdf", "doping")
     b = make_rng(12345)
-    # first draws of the seven original streams, recorded from v1.1.1 (7 streams, spawn(7))
+    # first draws of the seven original streams, recorded from v1.1.0 (7 streams, spawn(7))
     ss = np.random.SeedSequence(12345).spawn(7)
     for name, child in zip(STAGE_NAMES[:7], ss, strict=True):
         ref = np.random.Generator(np.random.PCG64(child)).random(3)

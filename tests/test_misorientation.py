@@ -120,7 +120,7 @@ def test_cubic_max_angle():
 def test_symmetry_equivalent_orientations_are_the_identity_not_nan():
     """Two orientations that differ by a point-group operation are the SAME lattice (e.g. the
     twin of a twin of a twin about one {111}); their quaternion product is an identity only up
-    to ~1e-16 in w.  v1.1.1 sent such a pair to the canonical-axis reduction with zero-length
+    to ~1e-16 in w.  Before this fix such a pair went to the canonical-axis reduction with zero-length
     candidate axes (NaN -> crash in boundary analysis); it is now the exact identity."""
     from grainsmith.orientation.quaternion import quat_mul
     sym = _sym_quats_cubic()

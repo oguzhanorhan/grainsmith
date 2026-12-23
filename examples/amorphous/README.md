@@ -1,13 +1,20 @@
 # examples/amorphous — a crystalline Cu + amorphous nanocomposite
 
 `cu_amorphous_nanocomposite.yaml` builds an 80 × 80 × 80 Å cell of 100 grains, 70 vol % crystalline
-FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about 40 s, all gates green).
+FCC Cu and 30 vol % **amorphous** grains (3.7 × 10⁴ atoms, about a minute, 15/15 gates).
 
 `cu_nanoglass_single_phase.yaml` is the single-phase case: the same synthetic glass, the same 80 Å box and
 100 grains, but **every** grain amorphous (`phase_kind: amorphous` on the plain `crystal:` block, no `phases:`;
 3.7 × 10⁴ atoms, about a minute, 13/13 gates). A single-phase amorphous run writes no `mdf.csv` / `odf_mtex.txt`, and
 its glass keys are in the `crystal` section of `summary.csv`. Grain size is limited by G34 alone: with 50 grains
 the largest grain (40.0 Å) exceeds the 32.84 Å glass cell and the run stops.
+
+`cu_nanoglass_1M_template.yaml` and `cu_amorphous_nanocomposite_1M_template.yaml` are the same two
+constructions at ~10⁶ atoms (240 Å, 3000 grains, d_eq ≈ 2.1 nm; 998 447 and 997 663 atoms, 13/13 and
+15/15 gates, about 4 and 3.5 min). They are templates for your own melt-quenched glass cell: each header
+names the literature question it is meant for and works out the cell edge a target grain size needs
+under G34. About 15 % of the built atoms are removed at the interfaces, so the as-built density is low
+and must be restored in MD before any measurement.
 
 ## Why the amorphous mode is not "a crystal with P1 symmetry"
 
@@ -63,7 +70,7 @@ provenance is in the first three comment lines of the CIF.
 
 ## Limits
 
-Refused together with an amorphous phase (Rules 30a–30g): any orientation scheme but `random_uniform`,
+Refused together with an amorphous phase (Rules 30b–30f): any orientation scheme but `random_uniform`,
 `mdf_target`, `analysis.csl`, `doping`, `twins`. The glass is whatever cell you supply — grainsmith
 neither generates nor relaxes it; there is no intergranular amorphous film, no relaxation and no MD.
 To use your own glass, give a periodic P1 cell (≥ 200 atoms, or set `crystal.amorphous.d_ref`) whose

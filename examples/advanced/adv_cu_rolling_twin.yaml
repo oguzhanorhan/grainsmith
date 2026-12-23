@@ -100,6 +100,13 @@ orientation:
                                # mass inside the 60 deg window
     annealing_steps: 20000
     t0: 0.05
+    # Legacy fixed ratio, kept on purpose: this is the file's schedule from
+    # before `cooling: auto` existed (v1.1.0 and earlier). T_k = t0*0.995^k
+    # falls below 1e-4 (the default t_end of `auto`) after ~1240 of the
+    # 20000 steps, so the remaining ~94 % run at effectively zero
+    # temperature (greedy descent). Delete this line for the default
+    # `cooling: auto`, which reaches t_end exactly on the last step
+    # (docs/physics.md §4).
     cooling: 0.995
     chi2_max: 1.0              # G12 warn threshold (relaxed for the enriched target)
 

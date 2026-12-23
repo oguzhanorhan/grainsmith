@@ -51,7 +51,7 @@ shipped defaults; thresholds set per-run via the config are noted.
 | G29 | lamella thickness: mirror-layer separation s ≥ `s_min`, cut-plane layers ≥ `m_min` at creation | hard | `twins.s_min = 3`, `twins.m_min = 3` |
 | G30 | same-orientation contacts create no new misfit (perfect or inherited only) | hard | exact (0 new-misfit contacts) |
 | G31 | achieved vs target for every twin target (f3, f9) and the capacity report | warn | `twins.tolerance` (default `2e-3`) |
-| G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume |
+| G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn; hard in commensurate mode | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume; commensurate: max \|eps\| ≤ 1e-6 Å |
 | G33 | overlap cutoff below the glass cell's own shortest pair (amorphous phases) | hard | `cutoff < d_min(glass)`; `cutoff = f·d_ref` |
 | G34 | no amorphous grain can contain two exact replicas of its glass cell (before the fill) | hard | `AMORPHOUS_PERIODICITY_MAX_FRACTION = 1.0` (grain diameter / shortest lattice vector) |
 | G35 | g(r) of the interior atoms of the output amorphous grains vs the input glass | warn | `AMORPHOUS_GR_DIAG_WARN = 0.25` (relative L2) |
@@ -69,10 +69,11 @@ term fails (G27, G34).
 **Checks.** The YAML is parsed (`yaml.safe_load` only) and validated against the
 pydantic schema (`docs/config_reference.md`). Every model is `extra='forbid'`, so
 a misspelt key is an error, not a silent no-op, and no numeric field accepts NaN or ±inf. Beyond single-field validation,
-`config/resolve.py` applies 30 numbered cross-field rules (Rules 1–30, Rule 30 with sub-rules 30a–30g; e.g. *exactly one of
+`config/resolve.py` applies 40 numbered cross-field rules (Rules 1–40, several with lettered sub-rules such as 5b, 8a,
+30a–30g, 32a–32f): Rules 1–30 to every config, Rules 31–35 additionally to a config with a `twins:` block and Rules 36–40
+additionally to `twins.mode: commensurate` (both below); e.g. *exactly one of
 `crystal` or `phases`*; *`vacuum` needs a non-periodic axis*; *`csl` requires a
-cubic point group*; SDOT feasibility — smallest target volume above the
-floor). **Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
+cubic point group*. **Rule 30 (`crystal.phase_kind`, P1-cell guard; sub-rules 30a–30g for amorphous phases)** applies to
 every crystal block (`crystal` and each `phases[].crystal`). *Rule 30:* a cell whose
 **spglib-detected** space group is P1 (not the CIF header's group — a P1-header export such as
 the shipped TiO₂ anatase, detected I4₁/amd, is unaffected) and that holds more than
@@ -331,8 +332,11 @@ bug. **What to do.** File a bug — this gate guards output integrity.
 
 **Checks.** With `grains.size_distribution` set, the SDOT-fitted Laguerre cell
 volumes are **re-measured** on the final tessellation; max relative error must be
-≤ `vol_tol` (default `1e-3`). **Trips when.** The target spread is infeasible for
-the seed set, or too few Newton iterations. **What to do.** Increase
+≤ `vol_tol` (default `1e-3`). **Trips when.** Too few Newton iterations for the
+target spread. A spread for which no damped Newton step is accepted (infeasible
+for the seed set) never reaches this gate: `fit_power_weights` raises
+`TessellationError` ("SDOT Newton step rejected …") during tessellation.
+**What to do.** Increase
 `size_distribution.max_iter`, reduce `sigma_log`, or increase `grains.number`.
 (measured: typical convergence in 3–6 iterations.)
 
@@ -465,7 +469,7 @@ the seed-containment guard ceiling measured 0.001–0.16 % reassigned — the
 single worst case still leaves roughly 13× headroom below the 2 % floor
 (`constants.REASSIGNED_FRACTION_WARN_TOL` docstring).
 
-## G20 — `perturbed_distance` box-counting roughness index (warn-only diagnostic)
+## G20 — `perturbed_distance` box-counting roughness index (diagnostic, never trips)
 
 **Checks.** A box-counting roughness-index fit `d_b_estimated` of the
 generated grain boundaries — the G13 analogue for this method — following
@@ -503,7 +507,7 @@ at different octave counts (docs/physics.md §5b(g) has the full
 octave/η² table). `d_b_estimated` below the ~5.5-octave / large-effect
 regime is honest evidence of *local* boundary roughness at the resolved
 scales, not a converged, large-effect-size fractal dimension — the gate
-name (G20) and its warn-only identity are unchanged, but do not read a
+name (G20) and its diagnostic identity are unchanged, but do not read a
 small-grain `d_b_estimated` as a fractal-dimension measurement comparable
 to a large-grain one. **What it does NOT do.** G20 has no pass/fail threshold
 and never triggers a WARN row by itself — `measured` is always
@@ -1070,7 +1074,7 @@ reported capacity.
 
 **Commensurate mode.** Not applicable (explicit construction, no f3/f9 target): recorded as `n/a`, never skipped silently.
 
-## G32 — Self-join level (warn-only; `twins:` runs)
+## G32 — Self-join level (warn-only; hard in commensurate mode; `twins:` runs)
 
 A grain that touches its own periodic image is joined to itself across the face by a box
 vector; its lattice is generally not periodic with the box, so the join is a rigid-translation
@@ -1102,7 +1106,8 @@ resolves to `<f>*d_ref` for an amorphous phase (`d_ref` = the g(r) first peak, o
 (the existing multiphase semantics; a per-phase-pair cutoff is **not** implemented). The message
 lists, per phase, `d_min`, `r1`, `d_ref` and the source of `d_ref`; the same values are written to
 `summary.csv` (`crystal`/`phase:<name>` sections, `overlap,cutoff_length_scale_*`) and METHODS.md.
-**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; A3 glass:
+**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; for the 640-atom amorphous Cu
+test cell (`tests/data/glass_Cu_P1_A3_640atoms.cif`)
 0.85·2.47 Å = 2.0995 Å < 2.3278 Å passes, a user `d_ref` of 3.0 Å (cutoff 2.55 Å) fails.
 **What to do.** Use a factor below `d_min / d_ref` (printed) or an absolute cutoff smaller than the
 shortest pair; a strongly relaxed glass with `d_min / r1` below 0.85 needs a smaller factor.
@@ -1121,7 +1126,7 @@ Niggli-reduced cell) for every amorphous grain. `D` is exact for a polyhedral ce
 vertex–vertex distance) and `2 × bounding radius` (a bound) for backends without explicit cells. It is
 a sufficient, conservative criterion; for an orthogonal cell it is the brief's “covering radius < half
 the smallest perpendicular width”. Such replicas give an artificial Bragg-like order that the input
-glass does not have (A3: S(G) larger by a factor equal to the number of cell copies per grain).
+glass does not have (measured on the 640-atom Cu test cell of G33: S(G) larger by a factor equal to the number of cell copies per grain).
 **Trips when.** Any amorphous grain is as large as the glass cell's shortest lattice vector;
 the message names the worst grain, its diameter, and the cell size that would pass.
 **What to do.** Provide a larger glass cell (grains must be smaller than the cell), or use more,
@@ -1138,7 +1143,7 @@ and, on every non-periodic axis, from the free box walls, so every neighbour wit
 grain; `r_hi = 2·d_ref`) with `g_in(r)` of the input cell,
 in 0.1 Å bins from the glass' own shortest pair to `r_hi`, as the relative L2 distance
 `sqrt(Σ(g_out−g_in)²)/sqrt(Σ(g_in−1)²)`. It warns above `AMORPHOUS_GR_DIAG_WARN = 0.25`; the value is
-calibrated on sampling noise (`benchmarks/T1_amorphous/g35_calibration.csv`: 99th percentile 0.23
+calibrated on sampling noise (local validation tooling, not published with this repository: 99th percentile 0.23
 for 25 random centres, 0.037 for 400). Fewer than `AMORPHOUS_GR_DIAG_MIN_CENTRES = 25` interior atoms
 (grains smaller than ~2·`r_hi`) give an explicit `NOT EVALUATED`, never a pass. It never fails.
 **What to do.** A WARN means the output is not a sample of the input glass: check for a construction

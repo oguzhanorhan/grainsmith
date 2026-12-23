@@ -62,9 +62,10 @@ Notes:
 - `export OMP_NUM_THREADS=1` is cheap insurance against numpy's BLAS
   spawning its own threads inside each worker.
 - Memory: these ~4×10⁶-atom runs peak near ~1 GB driver RSS — any normal
-  node allocation is fine. `--max-rss` (a WARN-only monitor) reads the
-  node's *physical* RAM, not your job's memory cgroup limit, so pass an
-  explicit value on shared nodes if you want meaningful warnings.
+  node allocation is fine. `--max-rss` (a WARN-only monitor, needs the
+  optional `monitor` extra) reads the node's *physical* RAM, not your job's
+  memory cgroup limit, so pass an explicit value on shared nodes if you want
+  meaningful warnings.
 
 ## Interactive sessions (`salloc`)
 

@@ -1,9 +1,10 @@
 # grainsmith examples — a guided tour
 
-Every file here runs end-to-end with all QA gates green, with two stated
-exceptions — `pdau_perturbed_50nm_H05.yaml` and its 100 nm-box sibling
-`pdau_perturbed_54nm_H05_100nm_box.yaml` are validate-only by design
-(5.3×10⁷ and 6.7×10⁷ atoms; see their entries below):
+Every file here runs end-to-end with all QA gates green, with stated
+exceptions — `pdau_perturbed_50nm_H05.yaml`, its 100 nm-box sibling
+`pdau_perturbed_54nm_H05_100nm_box.yaml` (5.3×10⁷ and 6.7×10⁷ atoms) and the
+three `huge_*` files of the `advanced` group (2.3–2.9×10⁸ atoms) are
+validate-only by design (see their entries below):
 
 ```bash
 grainsmith validate examples/basics/b2_nial_flat.yaml    # schema (G1) + crystal (G2) only
@@ -42,15 +43,22 @@ multiphase alloys, doping, self-affine boundaries, voxel import, the
 and finally the cluster-scale `hpc` group with its SLURM recipes. The
 rightmost table column is the rough atom count on a laptop. Everything
 finishes in seconds except the `advanced` tier, the `hpc` group, the six 360 Å
-`cu_hplus_L360_*.yaml` files of `twins_production` (3.9×10⁶ atoms, minutes), the
-three large self-affine files, `fcc_cu_curved_warp.yaml` (9.2×10⁶) and
-`cu_hplus_capacity.yaml` (about a minute). Atom
+`cu_hplus_L360_*.yaml` files of `twins_production` (3.9×10⁶ atoms; 11–120 s at
+`--jobs 0` on 24 logical CPUs), the four self-affine files (5.1×10⁵ to
+6.7×10⁷ atoms; the two largest are validate-only), `fcc_cu_curved_warp.yaml`
+(9.2×10⁶), `cu_hplus_capacity.yaml` (about a minute), the two 3.7×10⁴-atom
+glass files of `amorphous` (about a minute each) and the five ~10⁶-atom
+research files at the end of the `twins` and `amorphous` tables (seconds for
+the twin files, about 4 min for each glass template). Atom
 count is not the same as disk: `bicrystal_fixed_orient.yaml` runs in ~3 s
 at `--jobs 10` and still writes ~140 MB.
 
 ## What each output file contains
 
-Every run writes into its `output.directory`. The always-written files:
+Every run writes into its `output.directory`. The files written by default
+(`polycrystal.extxyz` and `view.plt` follow `output.xyz.enabled` and
+`output.gnuplot.enabled`, both on by default; the `twins_production` files
+switch gnuplot off):
 
 | file | contents |
 |---|---|
@@ -152,31 +160,36 @@ rather than prose. All three run in 1.5–3 min on a laptop and pass every gate.
 | `cu_commensurate_single_crystal_twins.yaml` | `kind: single_crystal` — 9×9×9 cubic cells with one periodic {111} twin family (`period_layers: 9`, `thickness_layers: 3`, the image period and mod-3 rule); 2916 atoms, nothing deleted; ~1 s | 2.9×10³ |
 | `cu_hplus_sigma9_trd_control.yaml` | the twin-depth and TRD controls of `cu_hplus_twins.yaml`: `f9_target: 0.08` (a SECOND target, the strict Σ9 area fraction, two-target acceptance in the (f3, f9) plane; needs `p_multi > 0`, `max_generation ≥ 2`), `max_generation: 3`, `p_multi: 0.7`, `twinned_fraction: 0.8` (only 8 of the 10 TRDs may carry twins); Σ27a/b are measured, never targeted — read them from `twins_report.md`; ~5 s | 1.4×10⁵ |
 | `cu_hplus_capacity.yaml` | `f3_target: capacity` — build the LARGEST coherent Σ3 fraction the constraints allow and have it reported (0.6435 here, against the pre-check `f3_max ≈ 1/(1 + x/η)` = 0.618 with `capacity_eta` 0.515 — warning aid only, never changes the model); stop reason `streak`, G31 reports the reached capacity; 222 pieces; about a minute | 1.4×10⁵ |
+| `cu_hplus_lambda_series_d10nm.yaml` | **research scale**, nanotwinned Cu at d ≈ 10 nm (27 TRDs, 242 Å): one member of a twin-spacing series on fixed envelopes — the stereological relation f3 = 1/(1 + S_V·λ̄) turns a target mean twin spacing λ̄ = 25 Å into `f3_target` (S_V from `twins_report.csv`); `p_multi: 0` + `max_generation: 1` keep the lamellae parallel (Σ9 = Σ27 = 0); the header lists the λ̄ = 12.5 / 37.5 Å members and their measured f3; 18/18 gates, ~10 s | 1.2×10⁶ |
+| `cu_hplus_gbe_sigma3n_network.yaml` | **research scale**, a grain-boundary-engineering Σ3ⁿ network (64 TRDs, 250 Å): `f3_target: 0.50` + `f9_target: 0.10`, `max_generation: 3`, `p_multi: 0.7`, `thickness: null`; triple-line classes J0–J3 and the CSL product rule in `twins_report.md`; delete `twins:` for the untwinned control on the same seed; 18/18 gates, ~30 s | 1.3×10⁶ |
+| `cu_commensurate_film_lambda25.yaml` | **research scale**, the commensurate film for MD: 80 × 46 lateral cells, `layers: [12]*12` (λ = 25 Å, 144 layers), every atom of the ideal count kept, G32 misfit at machine zero; the header lists the λ = 12.5–100 Å series at fixed Lz; 18/18 gates, ~4 s | 1.1×10⁶ |
 
 ## twins_production
 
-The six 360 Å H+ models of the large-scale MD set (`benchmarks/md_gpu/models/MODELS.md`) and one
-laptop-scale twin of each. All twelve files carry the same twins settings (10 TRDs, coherent Σ3
-`f3_target: 0.4`, `max_generation: 2`, `p_multi: 0.5`, median 6 layers, `m_min = s_min = 3`); only the
-boundary geometry differs: flat, power, warp, additive, aniso, selfaff. See
-[`twins_production/README.md`](twins_production/README.md) for the reproduction record and the diff against the
-delivered `resolved_config.yaml` of each archive. The `cu_hplus_L360_*` files are **heavy** (3.9×10⁶ atoms,
-1.5–2.8 GB of RAM; the runner asks before generating them, like `hpc`); the `cu_hplus_L120_*` files run in
-3–15 s.
+The six 360 Å H+ models of the large-scale MD set (the archived models; the archive sha256 is in each
+file header) and one laptop-scale twin of each. All twelve files carry the same twins settings (10 TRDs,
+coherent Σ3 `f3_target: 0.4`, `max_generation: 2`, `p_multi: 0.5`, median 6 layers, `m_min = s_min = 3`); only
+the boundary geometry differs: flat, power, warp, additive, aniso, selfaff. See
+[`twins_production/README.md`](twins_production/README.md) for what each file gives at grainsmith 1.1.1
+against its archive, and for the diff against the archived `resolved_config.yaml`. At 1.1.1 flat, power, warp
+and additive give the archived atom count and f3; aniso and selfaff do not. The `cu_hplus_L360_*` files are
+**heavy** (3.9×10⁶ atoms; the runner asks before generating them, like `hpc`): `--jobs 0` on 24 logical CPUs
+takes 11 s (flat) to 120 s (selfaff) and peaks at 0.80–1.33 GB driver RSS (`memory,peak_driver_rss_gb`; worker processes come on top). The `cu_hplus_L120_*` files take 3–15 s
+(peak driver RSS 0.26–0.80 GB) under the same settings.
 
 | file | teaches | ~atoms |
 |---|---|---|
-| `cu_hplus_L360_flat.yaml` | production model, plain Voronoi boundaries, exact convex-polytope twins engine; delivered model 3 880 150 atoms, f3 0.39968 | 3.9×10⁶ |
-| `cu_hplus_L360_power.yaml` | log-normal `size_distribution` (SDOT power diagram, σ_log 0.35), planar boundaries, polytope engine; delivered 3 884 988 atoms, f3 0.40038 | 3.9×10⁶ |
-| `cu_hplus_L360_warp.yaml` | `curved.method: warp` over a power base (amplitude 25 Å, correlation 120 Å), sampled twins engine (Crofton areas); delivered 3 884 418 atoms, f3 0.40010 | 3.9×10⁶ |
-| `cu_hplus_L360_additive.yaml` | `additive_weights` (Apollonius) boundaries, `weight_sigma` 8 Å, sampled engine; delivered 3 880 452 atoms, f3 0.40127 | 3.9×10⁶ |
-| `cu_hplus_L360_aniso.yaml` | `anisotropic` elongated grains, aspect ratio in [1, 2.5], sampled engine; delivered 3 873 768 atoms, f3 0.39988 | 3.9×10⁶ |
-| `cu_hplus_L360_selfaff.yaml` | `perturbed_distance` + `self_affine` (Hurst 0.8, 12–40 Å band, amplitude 3.6 Å), sampled engine; the slowest (about 11 min); delivered 3 865 292 atoms, f3 0.40107 | 3.9×10⁶ |
+| `cu_hplus_L360_flat.yaml` | production model, plain Voronoi boundaries, exact convex-polytope twins engine; archived model 3 880 150 atoms, f3 0.39968; the same at 1.1.1 (11 s) | 3.9×10⁶ |
+| `cu_hplus_L360_power.yaml` | log-normal `size_distribution` (SDOT power diagram, σ_log 0.35), planar boundaries, polytope engine; archived 3 884 988 atoms, f3 0.40038; the same at 1.1.1 (14 s) | 3.9×10⁶ |
+| `cu_hplus_L360_warp.yaml` | `curved.method: warp` over a power base (amplitude 25 Å, correlation 120 Å), sampled twins engine (Crofton areas); archived 3 884 418 atoms, f3 0.40010; the same at 1.1.1 (113 s) | 3.9×10⁶ |
+| `cu_hplus_L360_additive.yaml` | `additive_weights` (Apollonius) boundaries, `weight_sigma` 8 Å, sampled engine; archived 3 880 452 atoms, f3 0.40127; the same at 1.1.1 (29 s) | 3.9×10⁶ |
+| `cu_hplus_L360_aniso.yaml` | `anisotropic` elongated grains, aspect ratio in [1, 2.5], sampled engine; archived 3 873 768 atoms, f3 0.39988; at 1.1.1 3 873 792 atoms, f3 0.40035 (51 s) | 3.9×10⁶ |
+| `cu_hplus_L360_selfaff.yaml` | `perturbed_distance` + `self_affine` (Hurst 0.8, 12–40 Å band, amplitude 3.6 Å), sampled engine; the slowest (120 s at 1.1.1); archived 3 865 292 atoms, f3 0.40107; at 1.1.1 3 865 703 atoms, f3 0.40079 | 3.9×10⁶ |
 | `cu_hplus_L120_flat.yaml` | the 120 Å laptop twin of `cu_hplus_L360_flat.yaml` — same family and twins settings, generated in seconds | 1.4×10⁵ |
 | `cu_hplus_L120_power.yaml` | laptop twin of the power model | 1.4×10⁵ |
 | `cu_hplus_L120_warp.yaml` | laptop twin of the warp model (warp amplitude 25 → 8 Å, correlation 120 → 40 Å) | 1.4×10⁵ |
 | `cu_hplus_L120_additive.yaml` | laptop twin of the additive model (`weight_sigma` 8 → 2.67 Å, forced by the G1 empty-cell guard) | 1.4×10⁵ |
-| `cu_hplus_L120_aniso.yaml` | laptop twin of the aniso model; **seed 1**, because seed 0 stops on the hard gate G28 at 120 Å | 1.4×10⁵ |
+| `cu_hplus_L120_aniso.yaml` | laptop twin of the aniso model; **seed 1**, kept from the time seed 0 stopped on the hard gate G28 at 120 Å; seed 0 passes too (18/18 gates at 1.1.1) | 1.4×10⁵ |
 | `cu_hplus_L120_selfaff.yaml` | laptop twin of the self-affine model (amplitude 3.6 → 1.2 Å, forced by the seed-containment guard); the slowest twin (~15 s) | 1.4×10⁵ |
 
 ## amorphous
@@ -184,11 +197,15 @@ delivered `resolved_config.yaml` of each archive. The `cu_hplus_L360_*` files ar
 An amorphous phase is a window of a periodic glass cell (`phase_kind: amorphous`, Rule 30):
 no orientation, the g(r) first peak instead of `d_nn`, grains smaller than the cell (G34).
 See `examples/amorphous/README.md`; the glass is a synthetic model glass, not an MD glass.
+The two `*_1M_template.yaml` files are the same constructions at ~10⁶ atoms, written as templates
+for your own melt-quenched glass cell.
 
 | file | teaches | ~atoms |
 |---|---|---|
 | `cu_amorphous_nanocomposite.yaml` | `phase_kind: amorphous` next to a crystalline Cu phase (70/30 vol %) — random translated/rotated glass windows (`glass_shift_*`, `glass_q_*` in `grains.csv`), cutoff from the g(r) first peak (`d_ref`) and its provenance in `summary.csv`, boundary character `amorphous` / `interphase`, gates G33 (cutoff vs the glass' shortest pair), G34 (no artificial periodicity), G35 (g(r) of the output vs the input glass); the glass is generated by `make_synthetic_glass.py` | 3.7×10⁴ |
 | `cu_nanoglass_single_phase.yaml` | the SINGLE-PHASE case: `phase_kind: amorphous` on the plain `crystal:` block, all 100 grains glassy (a nanoglass without intergranular film) — no `phases:` list, no `mdf.csv` / `odf_mtex.txt`, glass keys in the `crystal` section of `summary.csv`; G33/G34/G35 with one length scale (cutoff 0.85 × r1 = 2.0995 Å); with 50 grains G34 refuses the run (grain 40.0 Å vs glass cell 32.84 Å); the same synthetic glass as the nanocomposite | 3.7×10⁴ |
+| `cu_nanoglass_1M_template.yaml` | **research scale**, the single-phase nanoglass at 240 Å with 3000 grains (d_eq ≈ 2.1 nm) as a TEMPLATE for your own glass cell: how G34 ties the reachable grain size to the cell edge (largest grain ≈ 1.5 d_eq), the ~15 % as-built density deficit left by overlap removal; 13/13 gates, about 4 min including the O(N²) glass-cell build | 1.0×10⁶ |
+| `cu_amorphous_nanocomposite_1M_template.yaml` | **research scale**, Cu nanocrystals in the glass: 30 vol % FCC Cu (series φ_c = 0.10 / 0.30 / 0.50 on one seed), G15 phase fractions 0.2999 / 0.7001, one cutoff for every interface; same template caveats; 15/15 gates, about 3.5 min | 1.0×10⁶ |
 
 ## grain_geometry
 
@@ -251,9 +268,10 @@ The `adv_*.yaml` files scale the same constructions up to ~10⁶ atoms — the
 regime the companion LAMMPS benchmark simulations use to show how close the
 generated models sit to reality, at a scale where the microstructure
 statistics are representative. Each is literature-grounded, with its
-sources named in its own file header. The `~Atoms` and `Gates`
-columns below are the ACTUAL results of a run on a 32 GB / 24-core laptop
-(fixed seed), not estimates.
+sources named in its own file header. The `~Atoms` column below is the
+ACTUAL result of a run on a 32 GB / 24-core laptop (fixed seed), not an
+estimate; the `Gates` column is the gate count that grainsmith 1.1.1 lists for
+the file (note below the table).
 
 Two of these use a weighted tessellation (`additive_weights`, `anisotropic`)
 whose per-grain fill boxes are large; run **those two with a capped worker
@@ -263,12 +281,12 @@ four run fine at `--jobs 0` (all cores).
 
 | file | teaches | ~atoms | gates | `--jobs` |
 |---|---|---|---|---|
-| `adv_pdau_perturbed.yaml` | **flagship**: experimentally-motivated **Pd₉₀Au₁₀** microstructure — `method: perturbed_distance` + `spectrum: self_affine` at H=0.7, a level-set self-affine grain boundary honestly bounded against Braun's D_b≈1.2 target (measured this run: d_b_estimated=1.118, hurst_estimated=0.704 vs target 0.7, reassigned_fraction=0.082% — calibration note in the file header); `element:` site alloy (Au=type1, Pd=type2), gates G13 (Hurst back-estimate) + G19 (repair severity) + G20 (box-counting D_b) | 9.5×10⁵ | 13/13 | 0 |
-| `adv_cu_lognormal_curved.yaml` | log-normal grain volumes (SDOT/Laguerre, gate G11) + `centroidal_iterations` (equiaxed WITH target volumes) + a Gaussian curved warp on the `power` base — three literature features composed | 9.7×10⁵ | 11/11 | 0 |
-| `adv_cu_rolling_twin.yaml` | rolled-and-annealed FCC Cu: β-fibre rolling ODF (Copper/S/Brass/Cube — Euler centres computed by grainsmith's own `hkl_uvw→bunge`, Brass reproduces the repo-pinned value), `component_weight_basis: volume` (gate G25) + Σ3 annealing-twin angle target (`sigma3_angle_enriched`, gate G12) | 9.5×10⁵ | 11/11 | 0 |
-| `adv_cufe_composite.yaml` | two-phase FCC-Cu(60%)/BCC-Fe(40%) composite at scale: greedy LPT phase partition (gate G15), interphase boundaries with NaN misorientation, no imposed OR → stability-only MD | 9.6×10⁵ | 11/11 | 0 |
-| `adv_al_equiaxed.yaml` | fully equiaxed FCC Al: Lloyd centroidal relaxation + `additive_weights` (Johnson-Mehl/Apollonius) curved GBs — a clean random-texture FCC GB-energy benchmark case | 9.5×10⁵ | 10/10 | 6 |
-| `adv_fe_anisotropic.yaml` | BCC α-Fe with `anisotropic` (ellipsoidal-metric) elongated grains (aspect ≤ 2:1, rolled/columnar) + `midpoint_merge` (legal — elemental); completes the curved-method trio warp / additive_weights / anisotropic | 9.6×10⁵ | 10/10 | 6 |
+| `adv_pdau_perturbed.yaml` | **flagship**: experimentally-motivated **Pd₉₀Au₁₀** microstructure — `method: perturbed_distance` + `spectrum: self_affine` at H=0.7, a level-set self-affine grain boundary honestly bounded against Braun's D_b≈1.2 target (measured this run: d_b_estimated=1.118, hurst_estimated=0.704 vs target 0.7, reassigned_fraction=0.082% — calibration note in the file header); `element:` site alloy (Au=type1, Pd=type2), gates G13 (Hurst back-estimate) + G19 (repair severity) + G20 (box-counting D_b) | 9.5×10⁵ | 15/15 | 0 |
+| `adv_cu_lognormal_curved.yaml` | log-normal grain volumes (SDOT/Laguerre, gate G11) + `centroidal_iterations` (equiaxed WITH target volumes) + a Gaussian curved warp on the `power` base — three literature features composed | 9.7×10⁵ | 14/14 | 0 |
+| `adv_cu_rolling_twin.yaml` | rolled-and-annealed FCC Cu: β-fibre rolling ODF (Copper/S/Brass/Cube — Euler centres computed by grainsmith's own `hkl_uvw→bunge`, Brass reproduces the repo-pinned value), `component_weight_basis: volume` (gate G25) + Σ3 annealing-twin angle target (`sigma3_angle_enriched`, gate G12) | 9.5×10⁵ | 15/15 | 0 |
+| `adv_cufe_composite.yaml` | two-phase FCC-Cu(60%)/BCC-Fe(40%) composite at scale: greedy LPT phase partition (gate G15), interphase boundaries with NaN misorientation, no imposed OR → stability-only MD | 9.6×10⁵ | 12/12 | 0 |
+| `adv_al_equiaxed.yaml` | fully equiaxed FCC Al: Lloyd centroidal relaxation + `additive_weights` (Johnson-Mehl/Apollonius) curved GBs — a clean random-texture FCC GB-energy benchmark case | 9.5×10⁵ | 12/12 | 6 |
+| `adv_fe_anisotropic.yaml` | BCC α-Fe with `anisotropic` (ellipsoidal-metric) elongated grains (aspect ≤ 2:1, rolled/columnar) + `midpoint_merge` (legal — elemental); completes the curved-method trio warp / additive_weights / anisotropic | 9.6×10⁵ | 12/12 | 6 |
 
 ### huge tier (~10⁸ atoms, 1500 Å box — cluster jobs)
 
@@ -287,13 +305,18 @@ parameter as much as a physics one, because the per-grain fill box scales as
 | `huge_cu_rolling_twin.yaml` | `adv_cu_rolling_twin` | a four-component β-fibre ODF and an angle histogram built from ~1900 boundaries; carries `odf_drift_max` (G22) and the angle-window-vs-true-CSL comparison (G23) | 2.9×10⁸ | ~23 GB |
 | `huge_cufe_composite.yaml` | `adv_cufe_composite` | a 60/40 phase split whose granularity is set by grain volumes — 256 grains land far closer than 48 (G15) | 2.9×10⁸ | ~23 GB |
 
-*(Gates: `additive_weights` and `anisotropic` report 10/10 rather than 11/11
-because gate G6 — warp-field bijectivity — does not apply to a non-warp curved
-method. The flagship's `perturbed_distance` also has no G6 to apply, but
-reports MORE gates (13/13) than the warp baseline because its self_affine
-spectrum triggers three extra warn-only gates: G13 (Hurst back-estimate),
-G19 (repair severity) and G20 (box-counting D_b) — see `docs/gates.md`. All
-other gates pass.)*
+*(Gates, as `summary.csv` lists them at grainsmith 1.1.1: the base set is G1–G10;
+every crystalline run adds the diagnostic G26 (atomistic ODF-weighting floor,
+never trips) and a single-phase run adds G23 (angle-window vs true-CSL Σ3 area
+fraction, never trips). `adv_cu_lognormal_curved` adds G11 (grain-volume
+targeting) and G24 (post-warp volume fidelity, warn-only; it warns for this file, max
+relative error 0.186 against the 0.1 tolerance: the warp moves volumes away from the
+targets met on the unwarped power base, see the top-level README's *Known limits*); `adv_cu_rolling_twin`
+adds the texture gates G12, G22 and G25; `adv_cufe_composite` is multiphase and
+adds G15 (phase fractions) instead of G23; the flagship's `perturbed_distance`
+adds three warn-only gates: G13 (Hurst back-estimate), G19 (repair severity)
+and G20 (box-counting D_b). G6 is listed for every curved method and reads
+"n/a" where it does not apply — see `docs/gates.md`.)*
 
 ## hpc — cluster-scale runs (SLURM)
 
@@ -304,9 +327,11 @@ full cluster guide** — one-time setup + numba warm-up, an `sbatch`
 walkthrough (with `hpc/job.sbatch`, a ready-to-submit template), the
 `salloc` interactive case, job arrays, and a pitfalls table;
 `1_cu_flat.yaml`'s header carries the short version of the same recipe.
-The `~atoms`, `gates` and wall-time columns below are the
+The `~atoms` and wall-time columns below are the
 ACTUAL results of a `--jobs 10` run on a 32 GB / 24-core laptop (fixed
-seed), not estimates.
+seed), not estimates; the `gates` column is the gate count that grainsmith
+1.1.1 lists for the file (G1–G10, G23 and G26; the fractal file adds G13, G19
+and G20).
 
 The parallel model these files teach: grainsmith is a **single-node**
 program — one run = one node = one task (`--nodes=1 --ntasks=1`), and all
@@ -323,9 +348,9 @@ run independent configs as separate jobs (a job array), each with its own
 
 | file | teaches | ~atoms | gates | wall (`--jobs 10`) |
 |---|---|---|---|---|
-| `1_cu_flat.yaml` | the HPC baseline: flat Voronoi GBs at cluster scale, the single-node SLURM recipe (`sbatch` + `salloc`), jobs == grains == cpus-per-task | 3.9×10⁶ | 10/10 | 11 s |
-| `2_cu_curved.yaml` | `anisotropic` elongated grains (≤ 2.5:1) + `midpoint_merge` at cluster scale; measured footprint stays ~1 GB at N = 10 (the advanced-tier `--jobs 6` cap is a high-grain-count concern, not a scale one) | 3.9×10⁶ | 10/10 | 34 s |
-| `3_cu_fractal.yaml` | `perturbed_distance` + `spectrum: self_affine` (H = 0.8) at cluster scale — the elemental sibling of the flagship with its three extra warn gates (G13/G19/G20), amplitude recalibrated for this geometry (A_max ≈ 8.6 Å here) | 3.9×10⁶ | 13/13 | 47 s |
+| `1_cu_flat.yaml` | the HPC baseline: flat Voronoi GBs at cluster scale, the single-node SLURM recipe (`sbatch` + `salloc`), jobs == grains == cpus-per-task | 3.9×10⁶ | 12/12 | 11 s |
+| `2_cu_curved.yaml` | `anisotropic` elongated grains (≤ 2.5:1) + `midpoint_merge` at cluster scale; measured footprint stays ~1 GB at N = 10 (the advanced-tier `--jobs 6` cap is a high-grain-count concern, not a scale one) | 3.9×10⁶ | 12/12 | 34 s |
+| `3_cu_fractal.yaml` | `perturbed_distance` + `spectrum: self_affine` (H = 0.8) at cluster scale — the elemental sibling of the flagship with its three extra warn gates (G13/G19/G20), amplitude recalibrated for this geometry (A_max ≈ 8.6 Å here) | 3.9×10⁶ | 15/15 | 47 s |
 
 ## Tips that apply everywhere
 

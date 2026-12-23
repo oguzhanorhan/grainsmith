@@ -46,8 +46,9 @@ DHAT_R = (0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2, 0.22, 0.24, 
           0.62, 0.64, 0.66, 0.68, 0.7)
 DHAT_D = (0.00094, 0.002936, 0.003802, 0.002499, 0.004171, 0.004998, 0.00822, 0.026582, 0.062073, 0.058547, 0.069721, 0.066888, 0.082449, 0.083311, 0.086533, 0.083302, 0.095684, 0.093661, 0.097758, 0.09357, 0.101136, 0.096615, 0.086043, 0.093553, 0.10069, 0.09312, 0.098256, 0.091933, 0.095541, 0.100244, 0.10166, 0.095636, 0.104449, 0.094172, 0.098317)
 """Atoms deleted per A^2 of a rigid-translation interface, Dhat(r), r = |eps|/d_nn.
-Source: CPC-revision self-join atomistic study (selfjoin_atoms.csv, experiment 'shell':
-mean over random face orientation, eps direction and plane offset; 0.85 d_nn cutoff, Cu).
+Source: self-join atomistic study (local validation tooling, not published with this repository;
+experiment 'shell': mean over random face orientation, eps direction and plane offset; 0.85 d_nn
+cutoff, Cu).
 Used only for the PREDICTED deleted-atom fraction ``selfjoin_f_del_pred``.  The table is a
 density per area measured on the Cu lattice (``DHAT_A_REF``); ``dhat`` rescales it to the lattice
 parameter of the run."""

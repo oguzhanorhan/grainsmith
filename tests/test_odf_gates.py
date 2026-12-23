@@ -1071,7 +1071,7 @@ def test_e2e_g25_volume_basis_pins_counterexample(tmp_path):
     SMALLEST grain it received", which is <= the LARGEST grain in the
     whole set, hence <= max(volume)/total once normalised).
 
-    With component_weight_basis 'count' (the pre-1.2 behaviour) that same
+    With component_weight_basis 'count' (an i.i.d. categorical draw per grain) that same
     invariant carries no guarantee at all -- it is a robust per-seed
     comparison against 'volume' (asserted below via tv_cfg_vs_pre) that
     stands in for it, since the categorical draw's bound violation itself

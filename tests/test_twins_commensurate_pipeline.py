@@ -2,9 +2,9 @@
 minimum-distance gate (independent PBC check), stacking-fault freedom (CNA), zero self-join, seeded
 determinism and the LAMMPS header.
 
-Reference numbers (atom counts, theory/audit verdicts, overlap-pair counts) are the rows of the CPC-revision
-small-N study: paper/accep_revision/benchmarks/small_N/{smalln_tier2_film.csv, smalln_tier2_n1.csv,
-smalln_tier2_n2.csv} (read from those files, not typed from memory).
+Reference numbers (atom counts, theory/audit verdicts, overlap-pair counts) are the rows of the small-N
+study's CSVs (smalln_tier2_film.csv, smalln_tier2_n1.csv, smalln_tier2_n2.csv; local validation tooling,
+not published with this repository), read from those files, not typed from memory.
 """
 from __future__ import annotations
 

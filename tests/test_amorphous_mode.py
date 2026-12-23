@@ -4,8 +4,9 @@ What is pinned here
 -------------------
 * the RNG contract: the ``amorphous`` stream is APPENDED, the first eight streams
   are bit-identical to what they were;
-* the glass cell metrics on the A3 reference glass (r1 = 2.47 A, shortest pair
-  2.3278 A) and the helpers behind gates G33-G35;
+* the glass cell metrics on the 640-atom amorphous Cu test cell
+  (tests/data/glass_Cu_P1_A3_640atoms.cif: r1 = 2.47 A, shortest pair 2.3278 A) and the
+  helpers behind gates G33-G35;
 * Rules 30b-30g (what is undefined without a crystal frame) and gates G33
   (cutoff below the glass' own pairs) and G34 (artificial periodicity, checked
   BEFORE the fill);
@@ -45,8 +46,8 @@ from grainsmith.rng import STAGE_NAMES, make_rng
 
 GLASS = Path(__file__).parent / "data" / "glass_Cu_P1_A3_640atoms.cif"
 GLASS_SHA256 = "f64b20ecff1fc9759b6d59f61d3d34664aa7ed215ab48584eaeb08c56ab5282f"
-A3_R_MIN = 2.3278285688394584       # benchmarks/A3 a3_results.csv (d_nn column), 2.3278 A
-A3_R1 = 2.47                        # benchmarks/A3 METHODS section 2 (0.02 A bins)
+A3_R_MIN = 2.3278285688394584       # shortest pair of the 640-atom amorphous Cu test cell, 2.3278 A
+A3_R1 = 2.47                        # first g(r) peak of the same cell (0.02 A bins)
 
 CU = {"name": "cu", "fraction": 0.7, "crystal": {
     "space_group": {"number": 225}, "lattice": {"a": 3.615},
@@ -55,7 +56,7 @@ CU = {"name": "cu", "fraction": 0.7, "crystal": {
 
 def _raw(out: Path, *, grains=100, box=40.0, seed=11, glass_extra=None,
          phases=False, overlap=None, lloyd=0, **top):
-    """A3 glass in a 40 A box with 100 grains: the largest cell has D/l_min =
+    """The 640-atom amorphous Cu test cell in a 40 A box with 100 grains: the largest cell has D/l_min =
     0.917 < 1 (gate G34 passes), the grains are small but the run is fast."""
     crystal = {"cif": {"file": str(GLASS)}, "phase_kind": "amorphous"}
     crystal.update(glass_extra or {})
@@ -151,7 +152,8 @@ def test_glass_fixture_is_the_a3_cell():
 
 
 def test_a3_r1_reproduced():
-    """benchmarks/A3: r1 = 2.47 A (centre of the highest 0.02 A bin, g(r1) =
+    """640-atom amorphous Cu test cell (tests/data/glass_Cu_P1_A3_640atoms.cif):
+    r1 = 2.47 A (centre of the highest 0.02 A bin, g(r1) =
     8.40) and the shortest pair 2.3278 A on this very cell."""
     assert AMORPHOUS_GR_BIN_A == 0.02
     A, cart = _a3_cell()
@@ -169,7 +171,7 @@ def test_a3_r1_reproduced():
     assert info.d_ref_A == info.r1_A and info.d_ref_source == "g(r) first peak"
     assert info.d_min_A == pytest.approx(A3_R_MIN)
     assert info.l_min_A == pytest.approx(19.623005303026783)
-    assert info.d_min_A / info.r1_A == pytest.approx(0.942, abs=5e-4)   # A3: 94.2 %
+    assert info.d_min_A / info.r1_A == pytest.approx(0.942, abs=5e-4)   # 94.2 %
 
 
 def test_user_d_ref_overrides_and_r1_still_reported():
@@ -382,8 +384,10 @@ def test_independent_min_distance_is_not_below_the_cutoff(single, mixed):
 
 
 def test_cross_grain_pairs_use_the_r1_cutoff_and_intra_grain_pairs_are_the_glass(single):
-    """Item 4.  With the v1.1.1 cutoff 0.85*d_nn = 1.979 A, A3 found 95 cross-grain
-    pairs in (0.85 r_min, 0.85 r1) in this geometry class; with d_ref = r1 there is none, and
+    """Item 4.  With the 0.85*d_nn cutoff = 1.979 A, the benchmark run on the 640-atom amorphous Cu
+    test cell (tests/data/glass_Cu_P1_A3_640atoms.cif; local validation tooling, not published with
+    this repository) gave 95 cross-grain pairs in (0.85 r_min, 0.85 r1) in this geometry class;
+    with d_ref = r1 there is none, and
     no pair inside a grain is below the glass' own shortest pair (so the
     intra-grain exemption of overlap removal never fires)."""
     L = np.asarray(single.config.box.lengths, dtype=float)

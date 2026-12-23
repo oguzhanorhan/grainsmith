@@ -177,7 +177,7 @@ crystal:                                  # or any phases[].crystal
 ```
 
 Each grain of an amorphous phase is a randomly translated (and, by default, rotated) window of the
-periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30a–30g refuse a
+periodic glass cell; there is no orientation, misorientation or CSL for it (Rules 30b–30f refuse a
 texture, `mdf_target`, `analysis.csl`, doping and twins together with it). The overlap cutoff
 `0.85*d_nn` uses `d_ref` — the first g(r) peak, **not** the cell's shortest pair — for this
 phase, and `summary.csv` / METHODS.md say so. Grains must be smaller than the glass cell (gate
@@ -274,9 +274,9 @@ Every default (m_min = s_min = 3, `identity_gate: lattice_inherit`, tolerance 2e
 budgets instead of wall-clock caps, Crofton line design, …) is explicit and overridable; see
 `docs/config_reference.md` (`TwinsConfig`) and the worked example
 `examples/twins/cu_hplus_twins.yaml`. The build draws from its own `twins` random stream, so
-the same seed gives the bit-identical model and a config WITHOUT the block is byte-identical
-to what 1.1.1 produced (apart from the corrected METHODS.md wording "random sequential
-addition (RSA)"). Read `twins_report.md` first; `boundaries.csv` carries the `coherent`,
+the same seed gives the bit-identical model. The block runs its own stages and draws only from
+that stream: it never shifts the other streams (`docs/developer.md` §5.1), and a config WITHOUT
+the block never enters the twin stages. Read `twins_report.md` first; `boundaries.csv` carries the `coherent`,
 `boundary_type` and `sigma_exact` columns. Every twin piece is its own grain; to tell parent
 and twin pieces apart per atom, the LAMMPS molecule id of a twin run is `parent grain number ×
 1000 + twin index` (twin index 0 = the piece has the parent orientation, 1, 2, … = the twin
@@ -338,7 +338,8 @@ the bicrystal translation scan is deterministic. Scope: monatomic FCC, orthogona
   cryptographically bound to the run. Exits 0 (OK), 1 (mismatch) or 2 (cannot
   verify). See *Determinism and provenance* below.
 
-`grainsmith --version` prints the installed version and exits.
+`grainsmith --version` prints the installed version and exits. A fifth subcommand, `grainsmith ui`, is
+registered only so that it can say the interactive UI is not included in this release (exit status 1).
 
 ### Running on a cluster (SLURM)
 

@@ -145,7 +145,7 @@ window.MathJax = {
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Reference</div><ul>
 <li><a href="config_reference.html">Configuration reference</a></li>
-<li><a href="gates.html">QA gates (G1–G26)</a></li>
+<li><a href="gates.html">QA gates (G1–G35)</a></li>
 <li><a href="outputs.html">Outputs</a></li>
 </ul></div>
 <div class="nav-group"><div class="nav-group-title">Developer</div><ul>
@@ -614,9 +614,10 @@ disagree (§8 below has more on this test family).</p>
    and dropping the wall-clock <code>timings</code> rows. This is the wall-clock-mode
    guarantee.</li>
 <li><code>tests/test_end_to_end.py::test_byte_identical_rerun_source_date_epoch</code> — the
-   same two runs with <code>SOURCE_DATE_EPOCH</code> set, compared with <strong>no</strong> normalization
-   at all, <code>MANIFEST.txt</code> included and <code>run.log</code> the only exclusion. This is the
-   strict form.</li>
+   same two runs with <code>SOURCE_DATE_EPOCH</code> set, compared byte-for-byte for every file
+   except <code>run.log</code>, <code>summary.csv</code> and <code>MANIFEST.txt</code>; <code>summary.csv</code> is compared with its
+   <code>timings,*</code> and <code>memory,*</code> rows stripped, and <code>MANIFEST.txt</code> with its <code>summary.csv</code>
+   line dropped. This is the strict form.</li>
 <li><code>tools/golden_hashes.py</code> + <code>tests/test_reproducibility.py</code> — a committed
    fixture config, a recorded digest set, and a same-environment double run. The
    golden check degrades to a warning (never a failure) when the environment it
@@ -877,7 +878,7 @@ because that path is otherwise invisible to coverage.</p>
 scenario (a full curved system at production scale) rather than a synthetic
 unit case, and are skipped by default so the ordinary <code>pytest</code> run stays
 fast: <code>test_owns_kernel.py</code>'s numba-vs-NumPy mask-equality replay against
-the shipped paper Fig. 2 curved system is gated by
+the paper's Fig. 2 curved system (its config is local, not published with this repository) is gated by
 <code>GRAINSMITH_RUN_FIG2_VALIDATION=1</code> (registered as the <code>fig2_validation</code>
 pytest marker in <code>conftest.py</code>), and <code>test_perturbed_kernel.py</code> has the
 analogous <code>GRAINSMITH_RUN_PERTURBED_FIG2_VALIDATION=1</code> gate for
@@ -948,7 +949,7 @@ listed as <code>[warnings: g3]</code> after the count) is generated straight fro
 (<code>cli._cmd_generate</code>) — so a caller working programmatically gets the exact
 same information via <code>RunResult.gates.results()</code> that the CLI prints, just
 as <code>GateResult</code> objects instead of a formatted string. See
-<a href="gates.html">gates.md</a> for the full G1–G26 catalogue: what each one checks,
+<a href="gates.html">gates.md</a> for the full G1–G35 catalogue: what each one checks,
 its threshold constant (collected in <code>constants.py</code> as the single source
 for those constants, per the module-layout convention in §1), and what to
 do when it fires.</p>

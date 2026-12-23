@@ -14,8 +14,9 @@ def pytest_configure(config: pytest.Config) -> None:
     """Register custom marks (avoids PytestUnknownMarkWarning).
 
     ``fig2_validation``: the expensive, opt-in real-system numba-vs-numpy
-    owns() mask-equality replay against the shipped paper Fig. 2 curved
-    system (tests/test_owns_kernel.py) — skipped by default, enabled via
+    owns() mask-equality replay against the paper's Fig. 2 curved
+    system (a local config, not published with this repository;
+    tests/test_owns_kernel.py) — skipped by default, enabled via
     GRAINSMITH_RUN_FIG2_VALIDATION=1.
     """
     config.addinivalue_line(

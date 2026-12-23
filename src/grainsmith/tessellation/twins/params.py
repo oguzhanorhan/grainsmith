@@ -18,9 +18,9 @@ build stops on its reject-streak / budget rules (reported as the capacity)."""
 ETA_CAPACITY: float = 0.515
 """Default of ``twins.capacity_eta``: capacity-law constant eta in
 ``f3_max ~ 1/(1 + x/eta)``, x = S_V * lambda_min.
-Source: least-squares fit to the capacity builds of the PRODUCTION code (CPC-revision H+
-validation campaign, benchmarks/hplus_smoke/hplus_sizelaw_eta_fits.csv, polytope engine,
-flat + power, 10 TRDs): pooled 120/180/360 A eta = 0.515 (n = 23).  eta depends on the box
+Source: least-squares fit to the capacity builds of the PRODUCTION code (polytope engine,
+flat + power, 10 TRDs; local validation tooling, not published with this repository):
+pooled 120/180/360 A eta = 0.515 (n = 23).  eta depends on the box
 size and family: 360 A only 0.469 (n = 11), 120/180 A only 0.535 (n = 12); the earlier
 prototype value 0.41 underestimates the production capacity.  Override per run with
 ``twins.capacity_eta``.  Used ONLY for the capacity pre-check WARNING and the report;

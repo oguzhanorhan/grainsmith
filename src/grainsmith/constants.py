@@ -226,9 +226,9 @@ does not act as a budget: ×10 steps reproduced the identical result.  With
 i.e. T_0 = t0 and T_(n−1) = t_end exactly, for any ``annealing_steps`` = n.
 
 HOW t_end WAS CHOSEN (measured, not guessed).  Instrument: the annealer
-run on the paper's Fig. 4 twin-ODF configuration
-(paper/paper_yaml/fig_4/cu_twin_odf_mdf_val.yaml: 14 grains, 60^3 Å
-periodic box, sigma3_angle_enriched target, odf_drift_max = 0.03), seeds
+run on the paper's Fig. 4(c) twin-ODF configuration (not published with this
+repository; to be deposited with the benchmark archive): 14 grains, 60^3 Å
+periodic box, sigma3_angle_enriched target, odf_drift_max = 0.03, seeds
 400412-400416, budgets n = 20000 and 200000, with every proposed
 (non-vetoed) swap's ΔE = χ²_new − χ²_old recorded.  (i) Scale of ΔE: the
 uphill proposals' median is ≈ 0.04-0.07 and their 5th percentile
@@ -1021,26 +1021,28 @@ length scale of the overlap cutoff, the orientation/misorientation analysis
 and the CSL test.  A periodic melt-quenched (glass) cell has no crystal
 symmetry, so spglib returns P1 for it -- but the same is true of a genuine
 triclinic P1 crystal.  Before Rule 30 the two were indistinguishable and the
-glass was accepted silently ("G2 OK: SG 1 P1", 12/12 gates, 0 warnings;
-benchmarks/A3, grainsmith 1.1.0/1.1.1), although orientation, disorientation
+glass was accepted silently ("G2 OK: SG 1 P1", 12/12 gates, 0 warnings; the
+640-atom amorphous Cu test cell, tests/data/glass_Cu_P1_A3_640atoms.cif -- that
+benchmark run is local validation tooling, not published with this repository),
+although orientation, disorientation
 and CSL carry no meaning without crystal symmetry and ``0.85*d_nn`` is set by
-the single closest pair of the cell (A3: d_nn = 2.3278 A = 94.2 % of the
+the single closest pair of the cell (that cell: d_nn = 2.3278 A = 94.2 % of the
 g(r) first-peak position, i.e. an extreme-value statistic, not a bond length).
 
 Why 64.  Rule 30 is a TRIPWIRE, not a classifier: spglib's detected group
 cannot tell a glass from a P1 crystal, so the threshold only has to (i) sit
 above the cell sizes of the ordinary shipped crystals and (ii) sit well below
 any cell that is large enough to be an amorphous model.  Evidence in this
-repository (spglib 2.7.0, ``symprec = 1e-4``, run by the Rule-30 benchmark
-``benchmarks/T1_amorphous/rule30_cif_scan.csv``):
+repository (spglib 2.7.0, ``symprec = 1e-4``, from the Rule-30 CIF scan, local
+validation tooling not published with this repository):
 
 * every CIF shipped under ``examples/assets`` is detected NON-P1, with
   4 (TiNi, P2_1/m), 12 (TiO2 anatase, I4_1/amd), 16 (TiNi3, P6_3/mmc) and 96
   (Ti2Ni, Fd-3m) atoms per conventional cell -- two of them (TiNi3, TiO2) are
   exported under a P1 header and are deliberately NOT affected, because the
   rule reads the spglib-DETECTED group, not the CIF header;
-* the only amorphous cell on record, the A3 Cu glass, has 640 atoms (10x the
-  threshold).
+* the only amorphous cell on record, the Cu glass test cell, has 640 atoms
+  (10x the threshold).
 
 64 = 2^6 is a round number between the two: above the 4-, 12- and 16-atom
 shipped cells (and above every ordinary few-atom crystal), below the glass by
@@ -1049,8 +1051,8 @@ whatever the threshold.  Because a P1 crystal that trips the rule only has to
 add ONE line (``phase_kind: crystalline``), the cost of a false positive is a
 single explicit statement, whereas a false negative reproduces the silent
 acceptance of an amorphous cell.  Cell sizes of
-real low-symmetry crystals from the literature were NOT looked up (no such
-source is in paper/ref), so no literature support is claimed for the value --
+real low-symmetry crystals from the literature were NOT looked up (none was
+consulted), so no literature support is claimed for the value --
 it is a design threshold; change it here if a P1 crystal workflow needs more.
 """
 
@@ -1061,15 +1063,19 @@ it is a design threshold; change it here if a P1 crystal workflow needs more.
 # Physics.  A glass has no point group, so orientation, disorientation and CSL
 # are undefined; its natural length scale is the first peak r1 of g(r), not the
 # shortest pair of the (finite) cell, which is an extreme-value statistic
-# (benchmarks/A3: r_min = 2.3278 A is 94.2 % of r1 = 2.47 A); and a grain that
+# (the 640-atom amorphous Cu test cell, tests/data/glass_Cu_P1_A3_640atoms.cif:
+# r_min = 2.3278 A is 94.2 % of r1 = 2.47 A, reproduced in
+# tests/test_amorphous_mode.py); and a grain that
 # is cut from a periodic glass cell and is larger than the cell contains exact
-# lattice replicas (artificial Bragg order, benchmarks/A3 section 5b).  The
+# lattice replicas (artificial Bragg order; the periodicity study on that cell is
+# local validation tooling, not published with this repository).  The
 # constants below fix the three numerical choices that follow from this.
 
 AMORPHOUS_GR_BIN_A: float = 0.02
 """Bin width (A) of the g(r) histogram from which ``r1`` (the first-peak
-position, hence ``d_ref``) is read.  0.02 A is the value of the A3 reference
-analysis (benchmarks/A3, ``a3_make_glass.py``/METHODS section 2), reproduced as a
+position, hence ``d_ref``) is read.  0.02 A is the bin of the reference
+analysis of the 640-atom amorphous Cu test cell
+(tests/data/glass_Cu_P1_A3_640atoms.cif), reproduced as a
 test (tests/test_amorphous_mode.py::test_a3_r1_reproduced): it is ~1 % of r1
 and resolves the first peak (FWHM of order 0.2-0.3 A in a quenched metallic
 glass) with ~10 bins, while finer bins are shot-noise dominated for the 10^3
@@ -1079,7 +1085,7 @@ resolution is one bin width; a user who needs a different value gives
 
 AMORPHOUS_GR_RMAX_FRACTION: float = 0.5
 """g(r) is evaluated out to this fraction of the smallest perpendicular width of
-the glass cell (A3: L/2 of a cube).  Half the width is the largest distance for
+the glass cell (the 640-atom amorphous Cu test cell: L/2 of a cube).  Half the width is the largest distance for
 which the minimum-image convention is unambiguous, so every pair is counted once
 and no pair is counted through two different images."""
 
@@ -1131,10 +1137,11 @@ interior atoms of the output amorphous grains and the g(r) of the input cell,
 sqrt(sum (g_out - g_in)^2) / sqrt(sum (g_in - 1)^2) over the compared range,
 exceeds this value.
 
-Calibration (engineering default, NOT a literature value;
-benchmarks/T1_amorphous/g35_calibration.csv): a window of the glass is an exact
+Calibration (engineering default, NOT a literature value; local validation
+tooling, not published with this repository): a window of the glass is an exact
 copy, so g_out can differ from g_in only through the finite sample of centres.
-Drawing n random atoms of the A3 640-atom glass (200 draws per n) the statistic
+Drawing n random atoms of the 640-atom amorphous Cu test cell
+(tests/data/glass_Cu_P1_A3_640atoms.cif; 200 draws per n) the statistic
 has median 0.123 / 0.087 / 0.059 / 0.038 / 0.019 and 99th percentile 0.215 /
 0.145 / 0.111 / 0.071 / 0.037 for n = 25 / 50 / 100 / 200 / 400 (the synthetic
 3000-atom glass of examples/amorphous: 99th percentile 0.230 at n = 25, 0.030 at

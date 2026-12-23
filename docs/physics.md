@@ -139,7 +139,10 @@ w₀ = 0). KMT damping backtracks the step so no cell ever vanishes — global
 convergence, quadratic near the solution. An optional outer **centroidal** loop
 [Kuhn et al. 2020] moves seeds to power-cell centroids for equiaxed grains *with*
 prescribed volumes. Gate **G11** re-measures the achieved volumes
-(measured: ≤ 1.2 × 10⁻⁴ relative in 3–6 Newton iterations).
+(measured: ≤ 1.2 × 10⁻⁴ relative in 3–6 Newton iterations). A target spread
+that is infeasible for the seed set is not caught by a config rule: if no damped
+step is accepted after 25 halvings the fit raises `TessellationError` during
+tessellation, before G11 is evaluated.
 
 **Curved boundaries.** grainsmith's user-facing GB-morphology taxonomy has
 three tiers: **flat** (Voronoi/power, §3), **curved**, and **self-affine**.
@@ -235,9 +238,8 @@ not measure finite-sampling error within each angular component, and is
 not the distance from a continuous target ODF to a discrete empirical
 measure. G22 separately measures and, when configured, bounds drift on
 exact orientation classes. Coincident or overlapping component labels
-must not be mistaken for distinct physical orientations. Before this revision only
-the annealer term was under any control — the sampler term was implicitly
-assumed zero, which is false for `component_weight_basis: "count"`: drawing
+must not be mistaken for distinct physical orientations. The sampler term must not be
+assumed zero: under `component_weight_basis: "count"`, drawing
 each grain's component i.i.d. from `Categorical(weight)` realises `weight` as
 a GRAIN-COUNT fraction. The realised component-volume error depends on
 both grain sizes and the sampled component assignment. Measured on a 24-grain case
@@ -248,8 +250,7 @@ times** the 0.02 trust-region cap a typical `odf_drift_max` setting bounds
 the annealer term to. The uncontrolled sampler term was the larger of the
 two error sources, by more than an order of magnitude.
 
-`orientation.component_weight_basis: "volume"` (the default from this
-revision on) reduces the component-fraction sampling error, but cannot in
+`orientation.component_weight_basis: "volume"` (the default) reduces the component-fraction sampling error, but cannot in
 general eliminate finite-grain granularity, via
 `orientation.odf.volume_balanced_partition`: sort grains by volume,
 descending; repeatedly hand the next (largest remaining) grain to whichever
@@ -946,7 +947,7 @@ window of N layers a thickness t has probability ∝ N − t + 1 and thin lamell
 `f3_max ≈ 1/(1 + x/η)`, x = S_V·λ_min (S_V the TRD boundary area per volume, λ_min the thinnest piece an operation makes: m_min d111 for a `bsp` cut, max(s_min, m_min) d111 for a lamella, whose twin slab it is),
 η = `twins.capacity_eta` (pre-check warning and report only). Default 0.515: least-squares fit to the
 capacity builds of the production code (polytope engine, flat + power, 10 TRDs, 120/180/360 Å,
-n = 23; CPC-revision validation campaign `hplus_sizelaw_eta_fits.csv`). η is not a universal
+n = 23; local validation tooling, not published with this repository). η is not a universal
 constant: the same fit gives 0.469 for the 360 Å boxes alone (n = 11) and 0.535 for 120/180 Å
 (n = 12), and the earlier prototype value 0.41 underestimates the production capacity, so set
 `capacity_eta` for the model family at hand.
@@ -1013,7 +1014,7 @@ Exact arithmetic: lattice membership of box vectors is decided with rational num
 
 **Derived and verified results** (no open-literature source for items 2–4 was found: they are derived here
 and verified by the contact audit, by atom-level common-neighbour analysis and by brute force; tests in
-`tests/test_twins_commensurate_*.py`; the validation campaign of the revision is delivered with `STATUS_commensurate.md`):
+`tests/test_twins_commensurate_*.py`; the validation campaign is local validation tooling, not published with this repository):
 
 1. *Σ3 coincidence lattice.* For the mirror `M = I − (2/3) w wᵀ` in a {111} plane (w = (±1,±1,±1)),
    `M v ∈ D3 ⇔ 3 | (w·v)` for `v ∈ D3`, so `L ∩ ML = {v ∈ L : 3 | w·v}` has index 3. A cubic box whose edges lie
@@ -1029,8 +1030,8 @@ and verified by the contact audit, by atom-level common-neighbour analysis and b
    ([5,5,5] has an extra stacking fault). In this implementation 9729 stacks (J = 1…7: every stack with s = 3…8 for J ≤ 5, 200 random stacks with s = 3…9
    each for J = 6, 7) satisfy *rule ⇔ contact audit with the requested separations* with no exception (a stack
    that violates the rule either has an identity misfit or closes only on the other mirror-layer parity, i.e. with
-   different separations); the odd-J rule was first established on 463 stacks at atom level in the small-N study
-   of the CPC revision.
+   different separations); the odd-J rule was first established on 463 stacks at atom level in a small-N study
+   (local validation tooling, not published with this repository).
 4. *Periodic twin families.* A single lamella is not invariant under the box translations (its plane has images
    n·t apart; a truncated slab would end on a box face as an incoherent facet). The exact periodic object is the
    family of all images: period P | P_n with `P_n = gcd_i |n·t_i| / d111` layers (the image period generated by the
@@ -1042,8 +1043,8 @@ and verified by the contact audit, by atom-level common-neighbour analysis and b
    Only the LATERAL box vectors must lie in the CSL (otherwise each grain meets its own lateral image through a
    rigid translation); the length along x is free (each grain a whole number of lattice periods); the periodic
    wrap produces a second, equivalent boundary (as in periodic supercells with two equivalent boundaries,
-   Korolev 2022, `paper/ref/2022_Korolev.pdf` p. 3). That a periodic bicrystal needs a CSL relation is the basis
-   of CSL-based generators (Cheng et al. 2018, `5_Aimsgb.pdf`; Hadian et al. 2018, `6_GB_code.pdf`); the
+   Korolev et al. 2022). That a periodic bicrystal needs a CSL relation is the basis
+   of CSL-based generators (Cheng et al. 2018; Hadian et al. 2018); the
    necessity argument for the lateral vectors and the free x length are derived here and checked by the control
    with lateral periods ×1.37 / ×0.83 (audit fails). Grain 2's rigid translation is the grid point
    (`translation_steps`³ points of its conventional cell) with the fewest atom pairs below 0.85 d_nn: a geometric,
@@ -1079,14 +1080,15 @@ presuppose crystal symmetry, and a glass breaks all three:
 - *the overlap cutoff* — `0.85*d_nn`, with `d_nn` the shortest pair separation in the unit
   cell (`pipeline._compute_d_nn`). In a crystal that is the nearest-neighbour distance (all
   neighbours equivalent); in a glass it is an extreme-value statistic of the one cell supplied
-  (A3: `d_nn` = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
+  (the 640-atom amorphous Cu test cell `tests/data/glass_Cu_P1_A3_640atoms.cif`:
+  `d_nn` = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
   measures with the same cutoff, so it cannot detect the mismatch;
 - *grain interiors* — a grain larger than the cell repeats the cell, which is harmless for a
-  crystal and an artificial periodicity for a glass (A3: the on-lattice structure factor of a
-  grain rises by the number of cell copies it contains).
+  crystal and an artificial periodicity for a glass (the same 640-atom test cell: the on-lattice
+  structure factor of a grain rises by the number of cell copies it contains).
 
-An amorphous Cu cell of 640 atoms (benchmarks/A3, grainsmith 1.1.0) was accepted without any
-warning before Rule 30 (`G2 OK: SG 1 P1`, 12/12 gates). spglib cannot distinguish such a cell from
+The same 640-atom amorphous Cu cell was accepted without any warning before Rule 30 was
+introduced (`G2 OK: SG 1 P1`, 12/12 gates). spglib cannot distinguish such a cell from
 a genuine low-symmetry **P1 crystal**, so **Rule 30** asks the user: a cell whose spglib-*detected*
 space group is P1 and that holds more than `AMORPHOUS_P1_ATOMS_MIN` (= 64, `constants.py`)
 atoms is refused unless `crystal.phase_kind` says what it is: `crystalline` (a real P1 crystal)
@@ -1125,7 +1127,7 @@ periodic cell into a **template of a glass**, not a crystal:
 3. **Length scale.** The cutoff expression `<f>*d_nn` resolves, for an amorphous phase, to
    `<f>*d_ref` with `d_ref = r1`, the centre of the highest 0.02 Å bin of the cell's g(r)
    (`constants.AMORPHOUS_GR_BIN_A`, to half the smallest perpendicular width of the cell,
-   `AMORPHOUS_GR_RMAX_FRACTION`; reproduces A3's r₁ = 2.47 Å), or `crystal.amorphous.d_ref` if
+   `AMORPHOUS_GR_RMAX_FRACTION`; reproduces r₁ = 2.47 Å of the 640-atom Cu test cell), or `crystal.amorphous.d_ref` if
    given. The resolution of r₁ is one bin (0.02 Å); a cell of fewer than `AMORPHOUS_GR_ATOMS_MIN`
    = 200 atoms needs an explicit `d_ref`. The substitution is **written**: `summary.csv`
    (`d_ref_A`, `d_ref_source`, `glass_r1_A`, `glass_d_min_A`, `overlap,cutoff_length_scale_A` and
@@ -1136,9 +1138,9 @@ periodic cell into a **template of a glass**, not a crystal:
 4. **Intra-grain distance.** Atoms of one grain are exact copies of the cell, so the smallest
    distance inside a grain is the cell's own shortest pair `d_min` (all periodic images). The
    overlap stage treats a same-grain pair below the cutoff as a build error; gate **G33** therefore
-   requires `cutoff < d_min` (A3: 2.0995 Å < 2.3278 Å) and every cross-grain pair is judged with the
-   `d_ref`-based cutoff (in A3's geometry the v1.1.1 cutoff left 95 cross-grain pairs between
-   0.85 r_min and 0.85 r₁; none remain).
+   requires `cutoff < d_min` (640-atom Cu test cell: 2.0995 Å < 2.3278 Å) and every cross-grain pair is judged with the
+   `d_ref`-based cutoff (in that test cell's geometry the `0.85*d_nn` cutoff, 1.979 Å, left 95 cross-grain
+   pairs between 0.85·d_nn and 0.85·r₁; none remain).
 5. **Artificial periodicity** — gate **G34** (hard, before the fill): every amorphous grain's
    diameter must be below the cell's shortest lattice vector (`AMORPHOUS_PERIODICITY_MAX_FRACTION`),
    else "provide a larger glass cell". The condition is exact in the sense that no two points of
@@ -1201,3 +1203,12 @@ validation only, no MD); a glass whose `d_min/r1` is below `<f>` needs a smaller
     1969–1979.
 16. M. Unser, *Splines: a perfect fit for signal and image processing*, IEEE
     Signal Process. Mag. 16(6) (1999) 22–38.
+17. V. V. Korolev, J. J. Bean, Y. M. Nevolin, Y. V. Kucherinenko, K. P. McKenna,
+    P. V. Protsenko, *Comparing five and lower-dimensional grain boundary character
+    and energy distributions in copper: Experiment and molecular statics simulation*,
+    Metall. Mater. Trans. A 53 (2022) 449–459, doi:10.1007/s11661-021-06500-5.
+18. J. Cheng, J. Luo, K. Yang, *Aimsgb: An algorithm and open-source python library to
+    generate periodic grain boundary structures*, Comput. Mater. Sci. 155 (2018)
+    92–103, doi:10.1016/j.commatsci.2018.08.029.
+19. R. Hadian, B. Grabowski, J. Neugebauer, *GB code: A grain boundary generation code*,
+    J. Open Source Softw. 3(29) (2018) 900, doi:10.21105/joss.00900.

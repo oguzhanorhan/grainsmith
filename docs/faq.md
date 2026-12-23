@@ -59,7 +59,8 @@ the deletion count and composition in `summary.csv`, and the lattice parameters.
 **G11 volume targeting failed.** The SDOT fit could not hit `vol_tol`. Increase
 `size_distribution.max_iter`, reduce `sigma_log` (a narrower distribution is
 easier), or increase `grains.number`. The target spread may be infeasible for the
-seed set. **Note on combining with curved/self-affine boundaries:** when a
+seed set; when no damped Newton step is accepted the fit stops earlier, during
+tessellation, with `TessellationError: SDOT Newton step rejected …` (same remedies). **Note on combining with curved/self-affine boundaries:** when a
 `size_distribution` is used *together* with a `warp` boundary, the volume target
 is enforced on the **unwarped power base** (the warp then displaces the
 boundaries, so the realized per-grain volumes deviate from the targets, bounded
@@ -104,7 +105,7 @@ volume fraction, and the two can differ substantially on a small,
 broad-`size_distribution` grain population (measured 24-grain case:
 configured 0.500/0.500 realised as 0.745/0.255 in volume — a 0.245
 total-variation gap, twelve times the annealer's typical 0.02 cap). Set
-`component_weight_basis: "volume"` (the default from this revision on) to
+`component_weight_basis: "volume"` (the default) to
 reduce that gap with deterministic whole-grain partitioning. Finite-grain
 granularity remains; exact volume matching is generally impossible.
 Gate **G25** reports both the residual component-fraction error and the
@@ -284,11 +285,11 @@ files, differs in every digest). Set `SOURCE_DATE_EPOCH` to freeze it:
 SOURCE_DATE_EPOCH=1700000000 grainsmith generate config.yaml
 ```
 
-That stamps the given epoch second instead of the wall clock and drops the
-wall-clock `timings,*_s` rows from `summary.csv`, which makes the entire output
-directory byte-identical between two runs — `MANIFEST.txt` included, with
-`run.log` the sole exception (it is a log, and `MANIFEST.txt` deliberately lists
-it without a digest).
+That stamps the given epoch second instead of the wall clock. Every scientific
+output byte is then identical between two runs. Three files still differ:
+`summary.csv` (its wall-clock `timings,*_s` and `memory,*` rows keep their real
+values), `MANIFEST.txt` (only in its `summary.csv` line, which hashes it) and
+`run.log` (it is a log, and `MANIFEST.txt` deliberately lists it without a digest).
 
 **Across machines?** Not guaranteed, and not merely in the last bit. The atom
 fill multiplies matrices through NumPy's BLAS, so a different BLAS build or CPU
