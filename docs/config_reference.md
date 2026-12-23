@@ -236,7 +236,7 @@ Grain-orientation assignment scheme and parameters.
 | `fiber` | [OrientationFiberConfig](#orientationfiberconfig) \| null | `None` | — | Used when scheme == 'fiber'. Specifies fiber-texture parameters. |
 | `from_list` | list[[OrientationFixedConfig](#orientationfixedconfig)] \| null | `None` | — | Used when scheme == 'from_list'. One entry per grain; length must equal grains.number (checked at generation time). |
 | `components` | list[[OdfComponentConfig](#odfcomponentconfig)] \| null | `None` | — | Used when scheme == 'odf_components': list of weighted texture components (Euler centre + spread, fiber, or one uniform random fraction). |
-| `component_weight_basis` | one of: 'volume' \| 'count' | `'volume'` | — | How each OdfComponentConfig.weight is realised. 'volume' (default): weight is the VOLUME fraction of material in the component — the physical definition of the ODF; grains are partitioned deterministically (orientation.odf.volume_balanced_partition) so the realised volume fractions match the configured weights, at the cost of a size-component correlation that gate G25 reports. 'count': weight is realised as a GRAIN-COUNT fraction via an i.i.d. categorical draw (the pre-1.2 behaviour); the realised VOLUME fractions then differ from the configured weights by an amount set by the grain-size distribution (measured 0.745/0.255 for a configured 0.500/0.500 at 24 grains, sigma_log 0.5). Ignored unless scheme == 'odf_components'. |
+| `component_weight_basis` | one of: 'volume' \| 'count' | `'volume'` | — | How each OdfComponentConfig.weight is realised. 'volume' (default): weight is the VOLUME fraction of material in the component — the physical definition of the ODF; grains are partitioned deterministically (orientation.odf.volume_balanced_partition) so the realised volume fractions match the configured weights, at the cost of a size-component correlation that gate G25 reports. 'count': weight is realised as a GRAIN-COUNT fraction via an i.i.d. categorical draw per grain; the realised VOLUME fractions then differ from the configured weights by an amount set by the grain-size distribution (measured 0.745/0.255 for a configured 0.500/0.500 at 24 grains, sigma_log 0.5). Ignored unless scheme == 'odf_components'. |
 | `mdf_target` | [MdfTargetConfig](#mdftargetconfig) \| null | `None` | — | Optional boundary-area-weighted disorientation-angle target (any scheme): orientation-assignment annealing pulls the neighbor misorientation-angle distribution toward the target. The NUMBER-weighted orientation distribution is invariant by construction; the VOLUME-weighted ODF is not, but mdf_target.odf_drift_max can bound its drift. Gate G12 (warn). |
 
 ## OrientationFixedConfig
@@ -531,7 +531,7 @@ Crofton line design used to estimate the boundary area of non-polytope envelopes
 
 | field | type | default | constraints | description |
 |---|---|---|---|---|
-| `n_lines` | int | `16000` | ≥ 100 | Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (CPC-revision benchmark). |
+| `n_lines` | int | `16000` | ≥ 100 | Number of isotropic random lines (S_V = 2 P_L); replicate rms scatter 0.25 % at 16000 lines (local validation benchmark, not published with this repository). |
 | `step_A` | float | `0.5` | > 0.0 | Sampling step (A) along each line; step bias <= 0.4 % at 0.5 A. |
 | `length_factor` | float | `2.0` | > 0.0 | Line length = length_factor \* max(box length). |
 

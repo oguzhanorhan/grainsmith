@@ -6,13 +6,15 @@ Rule 30 refuses a cell that spglib DETECTS as P1 and that holds more than
 a symmetric one; the amorphous mode itself is tested in
 ``tests/test_amorphous_mode.py``).  Orientation / misorientation / CSL and the
 d_nn overlap cutoff are only defined for a crystal; a melt-quench cell is P1 to
-spglib and used to pass every gate silently (benchmarks/A3: "G2 OK: SG 1 P1",
-12/12 gates).
+spglib and used to pass every gate silently (the 640-atom amorphous Cu test cell,
+tests/data/glass_Cu_P1_A3_640atoms.cif; the benchmark run behind "G2 OK: SG 1 P1",
+12/12 gates, is local validation tooling, not published with this repository).
 
 Test cells
 ----------
-* ``tests/data/glass_Cu_P1_A3_640atoms.cif``: the A3 periodic Cu glass
-  (640 atoms, sha256 f64b20ec...), copied verbatim from benchmarks/A3.
+* ``tests/data/glass_Cu_P1_A3_640atoms.cif``: the periodic 640-atom amorphous Cu
+  test cell (sha256 f64b20ec...), copied verbatim from the local validation tooling
+  (not published with this repository).
 * TiO2 anatase / TiNi3 (examples/assets): exported under a P1 header but
   detected I4_1/amd / P6_3/mmc -- the rule must read the DETECTED group.
 * synthetic P1 crystals: triclinic cells with GENERIC positions drawn from a
@@ -103,7 +105,7 @@ def p1_big(tmp_path_factory):
 
 
 # --------------------------------------------------------------------------
-# the A3 glass
+# the 640-atom amorphous Cu test cell
 # --------------------------------------------------------------------------
 
 def test_glass_fixture_is_the_a3_cell():

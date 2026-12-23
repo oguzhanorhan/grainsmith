@@ -38,11 +38,6 @@ from grainsmith.tessellation.twins.params import TwinParams
 from grainsmith.tessellation.twins.result import TwinResult, finalize
 from grainsmith.tessellation.twins.tessellation import TwinFlatTessellation
 
-SELFJOIN_EPS_TOL = 1.0e-6
-"""A (A): the self-join misfit of a commensurate model must vanish; 1e-6 A is ~6 orders above
-the round-off of the exact rational construction (~1e-13 A measured) and far below any
-physical displacement."""
-
 
 def _slabs_with_translation(plan: cplan.CommensuratePlan,
                             overlap_cutoff_A: float | None = None) -> tuple[list[SlabSpec], dict]:

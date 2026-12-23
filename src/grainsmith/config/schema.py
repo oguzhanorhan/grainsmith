@@ -1156,7 +1156,7 @@ class OrientationConfig(BaseModel):
             "volume fractions match the configured weights, at the cost "
             "of a size-component correlation that gate G25 reports. "
             "'count': weight is realised as a GRAIN-COUNT fraction via an "
-            "i.i.d. categorical draw (the pre-1.2 behaviour); the "
+            "i.i.d. categorical draw per grain; the "
             "realised VOLUME fractions then differ from the configured "
             "weights by an amount set by the grain-size distribution "
             "(measured 0.745/0.255 for a configured 0.500/0.500 at 24 "
@@ -2076,7 +2076,8 @@ class TwinCroftonConfig(BaseModel):
         ge=100,
         description=(
             "Number of isotropic random lines (S_V = 2 P_L); replicate rms "
-            "scatter 0.25 % at 16000 lines (CPC-revision benchmark)."
+            "scatter 0.25 % at 16000 lines (local validation benchmark, not "
+            "published with this repository)."
         ),
     )
     step_A: float = Field(
@@ -2539,7 +2540,7 @@ class RunConfig(BaseModel):
         """Drop ``twins: null`` from the serialised config.
 
         ``resolved_config.yaml`` and ``config_sha256`` are built from this dump; a
-        config WITHOUT a ``twins`` block must stay byte-identical to the one v1.1.1
+        config WITHOUT a ``twins`` block must stay byte-identical to the one v1.1.0
         wrote (provenance contract), so the new optional block is serialised only when
         it is configured.
         """

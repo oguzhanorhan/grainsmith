@@ -373,8 +373,8 @@ shipped defaults; thresholds set per-run via the config are noted.</p>
 <tr>
 <td>G32</td>
 <td>self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE)</td>
-<td>warn</td>
-<td>INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume</td>
+<td>warn; hard in commensurate mode</td>
+<td>INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume; commensurate: max |eps| ≤ 1e-6 Å</td>
 </tr>
 <tr>
 <td>G33</td>
@@ -763,7 +763,7 @@ folding into each other). <strong>Observed range.</strong> Validation runs spann
 the seed-containment guard ceiling measured 0.001–0.16 % reassigned — the
 single worst case still leaves roughly 13× headroom below the 2 % floor
 (<code>constants.REASSIGNED_FRACTION_WARN_TOL</code> docstring).</p>
-<h2 id="g20--perturbed_distance-box-counting-roughness-index-warn-only-diagnostic">G20 — <code>perturbed_distance</code> box-counting roughness index (warn-only diagnostic)</h2>
+<h2 id="g20--perturbed_distance-box-counting-roughness-index-diagnostic-never-trips">G20 — <code>perturbed_distance</code> box-counting roughness index (diagnostic, never trips)</h2>
 <p><strong>Checks.</strong> A box-counting roughness-index fit <code>d_b_estimated</code> of the
 generated grain boundaries — the G13 analogue for this method — following
 the Braun et al. 2020 protocol (<code>docs/physics.md</code> §5b(d)) on up to 3 in-box
@@ -799,7 +799,7 @@ at different octave counts (docs/physics.md §5b(g) has the full
 octave/η² table). <code>d_b_estimated</code> below the ~5.5-octave / large-effect
 regime is honest evidence of <em>local</em> boundary roughness at the resolved
 scales, not a converged, large-effect-size fractal dimension — the gate
-name (G20) and its warn-only identity are unchanged, but do not read a
+name (G20) and its diagnostic identity are unchanged, but do not read a
 small-grain <code>d_b_estimated</code> as a fractal-dimension measurement comparable
 to a large-grain one. <strong>What it does NOT do.</strong> G20 has no pass/fail threshold
 and never triggers a WARN row by itself — <code>measured</code> is always
@@ -1402,7 +1402,7 @@ is missed by more than <code>twins.tolerance</code>. <strong>What to do.</strong
 lower <code>twins.thickness.median_layers</code>, use <code>identity_gate: lattice_inherit</code>, or accept the
 reported capacity.</p>
 <p><strong>Commensurate mode.</strong> Not applicable (explicit construction, no f3/f9 target): recorded as <code>n/a</code>, never skipped silently.</p>
-<h2 id="g32--self-join-level-warn-only-twins-runs">G32 — Self-join level (warn-only; <code>twins:</code> runs)</h2>
+<h2 id="g32--self-join-level-warn-only-hard-in-commensurate-mode-twins-runs">G32 — Self-join level (warn-only; hard in commensurate mode; <code>twins:</code> runs)</h2>
 <p>A grain that touches its own periodic image is joined to itself across the face by a box
 vector; its lattice is generally not periodic with the box, so the join is a rigid-translation
 boundary of misfit ε0 = s − (nearest lattice vector), |ε0| ≤ a/2. This exists in the untwinned
@@ -1430,8 +1430,8 @@ resolves to <code>&lt;f&gt;*d_ref</code> for an amorphous phase (<code>d_ref</co
 (the existing multiphase semantics; a per-phase-pair cutoff is <strong>not</strong> implemented). The message
 lists, per phase, <code>d_min</code>, <code>r1</code>, <code>d_ref</code> and the source of <code>d_ref</code>; the same values are written to
 <code>summary.csv</code> (<code>crystal</code>/<code>phase:&lt;name&gt;</code> sections, <code>overlap,cutoff_length_scale_*</code>) and METHODS.md.
-<strong>Trips when.</strong> The factor times <code>d_ref</code> (or an absolute cutoff) is not below <code>d_min</code>; for an amorphous Cu
-test cell of 640 atoms (local validation tooling, not published with this repository)
+<strong>Trips when.</strong> The factor times <code>d_ref</code> (or an absolute cutoff) is not below <code>d_min</code>; for the 640-atom amorphous Cu
+test cell (<code>tests/data/glass_Cu_P1_A3_640atoms.cif</code>)
 0.85·2.47 Å = 2.0995 Å &lt; 2.3278 Å passes, a user <code>d_ref</code> of 3.0 Å (cutoff 2.55 Å) fails.
 <strong>What to do.</strong> Use a factor below <code>d_min / d_ref</code> (printed) or an absolute cutoff smaller than the
 shortest pair; a strongly relaxed glass with <code>d_min / r1</code> below 0.85 needs a smaller factor.
@@ -1494,7 +1494,7 @@ fault or use larger grains; NOT EVALUATED means the grains are too small for a d
 <li class="toc-l2"><a href="#g17--dopant-composition--enrichment-warn">G17 — Dopant composition + enrichment (warn)</a></li>
 <li class="toc-l2"><a href="#g18--dopant-min-distance-re-verification-hard">G18 — Dopant min-distance re-verification (hard)</a></li>
 <li class="toc-l2"><a href="#g19--perturbed_distance-reassigned-voxel-fraction-warn-only">G19 — perturbed_distance reassigned-voxel fraction (warn-only)</a></li>
-<li class="toc-l2"><a href="#g20--perturbed_distance-box-counting-roughness-index-warn-only-diagnostic">G20 — perturbed_distance box-counting roughness index (warn-only diagnostic)</a></li>
+<li class="toc-l2"><a href="#g20--perturbed_distance-box-counting-roughness-index-diagnostic-never-trips">G20 — perturbed_distance box-counting roughness index (diagnostic, never trips)</a></li>
 <li class="toc-l2"><a href="#g21--per-grain-gauss-bonnet-face-interior-residual-warn-only">G21 — Per-grain Gauss-Bonnet face-interior residual (warn-only)</a></li>
 <li class="toc-l2"><a href="#g22--volume-weighted-odf-fidelity-warn-only-never-fails">G22 — Volume-weighted ODF fidelity (warn-only, never fails)</a></li>
 <li class="toc-l2"><a href="#g23--angle-window-vs-true-csl-sigma3-consistency-diagnostic-never-trips">G23 — Angle-window vs. true-CSL Sigma3 consistency (diagnostic, never trips)</a></li>
@@ -1506,7 +1506,7 @@ fault or use larger grains; NOT EVALUATED means the grains are too small for a d
 <li class="toc-l2"><a href="#g29--lamella-thickness-hard-twins-runs">G29 — Lamella thickness (hard; twins: runs)</a></li>
 <li class="toc-l2"><a href="#g30--same-orientation-contacts-hard-twins-runs">G30 — Same-orientation contacts (hard; twins: runs)</a></li>
 <li class="toc-l2"><a href="#g31--twin-target-fidelity-warn-only-twins-runs">G31 — Twin-target fidelity (warn-only; twins: runs)</a></li>
-<li class="toc-l2"><a href="#g32--self-join-level-warn-only-twins-runs">G32 — Self-join level (warn-only; twins: runs)</a></li>
+<li class="toc-l2"><a href="#g32--self-join-level-warn-only-hard-in-commensurate-mode-twins-runs">G32 — Self-join level (warn-only; hard in commensurate mode; twins: runs)</a></li>
 <li class="toc-l2"><a href="#g33--overlap-cutoff-below-the-glass-own-shortest-pair-hard-amorphous-phases">G33 — Overlap cutoff below the glass&#x27; own shortest pair (hard; amorphous phases)</a></li>
 <li class="toc-l2"><a href="#g34--no-artificial-periodicity-hard-amorphous-phases-evaluated-before-the-fill">G34 — No artificial periodicity (hard; amorphous phases; evaluated before the fill)</a></li>
 <li class="toc-l2"><a href="#g35--gr-of-the-output-amorphous-grains-vs-the-input-glass-warn-only">G35 — g(r) of the output amorphous grains vs the input glass (warn-only)</a></li>

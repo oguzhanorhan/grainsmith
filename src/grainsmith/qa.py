@@ -18,8 +18,10 @@ artefact shipped to an MD user is ATOM-count weighted, and G26 measures
 the (atoms/grain)^(-1/3) discretisation floor between the two.
 G27-G32 are recorded only for runs with a ``twins:`` block (coherent-twin
 generator, docs/physics.md); they re-measure the construction from the finished
-geometry. All results land in summary.csv regardless of which gates a given run
-exercises.
+geometry. Every gate a run records lands in summary.csv; a gate that does not
+apply to a run is not recorded (e.g. G13 only for ``perturbed_distance`` with
+``spectrum: self_affine``), or says "n/a" in its message when it runs with
+nothing to measure.
 
 Gate locations
 --------------
@@ -58,7 +60,7 @@ G19 perturbed_distance reassigned-voxel fraction → gate_g19_reassigned_fractio
                                             (warn-only; repair-and-report, not
                                             hard-fail — see G5 note above)
 G20 perturbed_distance box-counting roughness index → gate_g20_db_estimate
-                                            (warn-only diagnostic; NOT a
+                                            (diagnostic, never trips; NOT a
                                             converged, large-effect-size
                                             fractal-dimension certificate
                                             below ~5.5 synthesis-band
@@ -115,9 +117,12 @@ G30 identity contacts                     → gate_g30_twin_identity (hard; no
 G31 twin-target fidelity                  → gate_g31_twin_targets (warn-only;
                                             achieved vs target for f3 / f9,
                                             capacity report)
-G32 self-join level                       → gate_g32_selfjoin (warn-only;
-                                            OK/INFO/WARN/SEVERE of the
-                                            TRD-touches-own-image artefact)
+G32 self-join level                       → gate_g32_selfjoin (warn-only in
+                                            the random-domain modes: OK/INFO/
+                                            WARN/SEVERE of the TRD-touches-
+                                            own-image artefact; hard in
+                                            commensurate mode:
+                                            max |eps| <= COMMENSURATE_EPS_TOL)
 
 G33-G35 are recorded only for runs with an amorphous phase
 (``crystal.phase_kind: amorphous``, Rule 30; docs/physics.md section 11):
@@ -774,7 +779,7 @@ def gate_g19_reassigned_fraction(reassigned_fraction: float) -> GateResult:
 
 
 def gate_g20_db_estimate(d_b: float | None) -> GateResult:
-    """G20 (warn-only): perturbed_distance box-counting ROUGHNESS INDEX
+    """G20 (diagnostic, never trips): perturbed_distance box-counting ROUGHNESS INDEX
     (tessellation/perturbed.py d_b_estimate / box_count_dimension), the
     G13 analogue for this method.
 
@@ -2108,8 +2113,8 @@ def gate_g33_glass_cutoff(rows: list[dict], cutoff: float,
     occurs INSIDE a grain.  A cutoff at or above it would make the glass
     flag itself -- the intra-grain exemption of the overlap stage is only valid
     for ``cutoff < d_min``.  With ``cutoff = f * d_ref`` and ``d_ref`` = the
-    g(r) first peak, ``cutoff < d_min`` holds when ``f < d_min / r1`` (A3:
-    0.85 < 2.3278/2.47 = 0.942); a more strongly relaxed packing needs a
+    g(r) first peak, ``cutoff < d_min`` holds when ``f < d_min / r1`` (the
+    640-atom amorphous Cu test cell: 0.85 < 2.3278/2.47 = 0.942); a more strongly relaxed packing needs a
     smaller factor or an absolute cutoff.
 
     *rows*: one dict per amorphous phase with keys ``name``, ``d_min``,
@@ -2166,7 +2171,9 @@ def gate_g34_glass_periodicity(rows: list[dict], max_fraction: float) -> GateRes
     vector) excludes every replica pair (constants.
     AMORPHOUS_PERIODICITY_MAX_FRACTION).  For a larger grain the atoms are
     periodic copies of one another: an artificial Bragg-like order that the
-    input glass does not have (benchmarks/A3 section 5b).  The remedy is a
+    input glass does not have (periodicity study on the 640-atom amorphous Cu test
+    cell, tests/data/glass_Cu_P1_A3_640atoms.cif; the study is local validation
+    tooling, not published with this repository).  The remedy is a
     larger glass cell (or smaller grains).
 
     *rows*: one dict per amorphous phase with ``name``, ``l_min``,

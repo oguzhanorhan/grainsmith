@@ -1175,8 +1175,8 @@ presuppose crystal symmetry, and a glass breaks all three:</p>
 <li><em>the overlap cutoff</em> — <code>0.85*d_nn</code>, with <code>d_nn</code> the shortest pair separation in the unit
   cell (<code>pipeline._compute_d_nn</code>). In a crystal that is the nearest-neighbour distance (all
   neighbours equivalent); in a glass it is an extreme-value statistic of the one cell supplied
-  (an amorphous Cu test cell of 640 atoms — local validation tooling, not published with this
-  repository: <code>d_nn</code> = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
+  (the 640-atom amorphous Cu test cell <code>tests/data/glass_Cu_P1_A3_640atoms.cif</code>:
+  <code>d_nn</code> = 2.3278 Å against a g(r) first peak at r₁ = 2.47 Å, i.e. 94.2 % of r₁), and gate G7
   measures with the same cutoff, so it cannot detect the mismatch;</li>
 <li><em>grain interiors</em> — a grain larger than the cell repeats the cell, which is harmless for a
   crystal and an artificial periodicity for a glass (the same 640-atom test cell: the on-lattice

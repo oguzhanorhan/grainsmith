@@ -60,8 +60,9 @@ class Tessellation(ABC):
 
     Same CLASS-attribute-default / spawn-safety rationale as
     :attr:`memory_limit_bytes` above: it must travel with the tessellation
-    instance through ``pickle`` to a ``ProcessPoolExecutor`` 'spawn' worker,
-    so it cannot live as a module global either.
+    instance through ``pickle`` to a ``ProcessPoolExecutor`` worker process
+    (under spawn/forkserver the worker re-imports grainsmith), so it cannot
+    live as a module global either.
     """
 
     @property

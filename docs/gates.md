@@ -51,7 +51,7 @@ shipped defaults; thresholds set per-run via the config are noted.
 | G29 | lamella thickness: mirror-layer separation s ≥ `s_min`, cut-plane layers ≥ `m_min` at creation | hard | `twins.s_min = 3`, `twins.m_min = 3` |
 | G30 | same-orientation contacts create no new misfit (perfect or inherited only) | hard | exact (0 new-misfit contacts) |
 | G31 | achieved vs target for every twin target (f3, f9) and the capacity report | warn | `twins.tolerance` (default `2e-3`) |
-| G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume |
+| G32 | self-join level of the untwinned tessellation (OK / INFO / WARN / SEVERE) | warn; hard in commensurate mode | INFO ≤ 2e-3 area share; SEVERE: self-touching TRDs ≥ 50 % of the volume; commensurate: max \|eps\| ≤ 1e-6 Å |
 | G33 | overlap cutoff below the glass cell's own shortest pair (amorphous phases) | hard | `cutoff < d_min(glass)`; `cutoff = f·d_ref` |
 | G34 | no amorphous grain can contain two exact replicas of its glass cell (before the fill) | hard | `AMORPHOUS_PERIODICITY_MAX_FRACTION = 1.0` (grain diameter / shortest lattice vector) |
 | G35 | g(r) of the interior atoms of the output amorphous grains vs the input glass | warn | `AMORPHOUS_GR_DIAG_WARN = 0.25` (relative L2) |
@@ -469,7 +469,7 @@ the seed-containment guard ceiling measured 0.001–0.16 % reassigned — the
 single worst case still leaves roughly 13× headroom below the 2 % floor
 (`constants.REASSIGNED_FRACTION_WARN_TOL` docstring).
 
-## G20 — `perturbed_distance` box-counting roughness index (warn-only diagnostic)
+## G20 — `perturbed_distance` box-counting roughness index (diagnostic, never trips)
 
 **Checks.** A box-counting roughness-index fit `d_b_estimated` of the
 generated grain boundaries — the G13 analogue for this method — following
@@ -507,7 +507,7 @@ at different octave counts (docs/physics.md §5b(g) has the full
 octave/η² table). `d_b_estimated` below the ~5.5-octave / large-effect
 regime is honest evidence of *local* boundary roughness at the resolved
 scales, not a converged, large-effect-size fractal dimension — the gate
-name (G20) and its warn-only identity are unchanged, but do not read a
+name (G20) and its diagnostic identity are unchanged, but do not read a
 small-grain `d_b_estimated` as a fractal-dimension measurement comparable
 to a large-grain one. **What it does NOT do.** G20 has no pass/fail threshold
 and never triggers a WARN row by itself — `measured` is always
@@ -1074,7 +1074,7 @@ reported capacity.
 
 **Commensurate mode.** Not applicable (explicit construction, no f3/f9 target): recorded as `n/a`, never skipped silently.
 
-## G32 — Self-join level (warn-only; `twins:` runs)
+## G32 — Self-join level (warn-only; hard in commensurate mode; `twins:` runs)
 
 A grain that touches its own periodic image is joined to itself across the face by a box
 vector; its lattice is generally not periodic with the box, so the join is a rigid-translation
@@ -1106,8 +1106,8 @@ resolves to `<f>*d_ref` for an amorphous phase (`d_ref` = the g(r) first peak, o
 (the existing multiphase semantics; a per-phase-pair cutoff is **not** implemented). The message
 lists, per phase, `d_min`, `r1`, `d_ref` and the source of `d_ref`; the same values are written to
 `summary.csv` (`crystal`/`phase:<name>` sections, `overlap,cutoff_length_scale_*`) and METHODS.md.
-**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; for an amorphous Cu
-test cell of 640 atoms (local validation tooling, not published with this repository)
+**Trips when.** The factor times `d_ref` (or an absolute cutoff) is not below `d_min`; for the 640-atom amorphous Cu
+test cell (`tests/data/glass_Cu_P1_A3_640atoms.cif`)
 0.85·2.47 Å = 2.0995 Å < 2.3278 Å passes, a user `d_ref` of 3.0 Å (cutoff 2.55 Å) fails.
 **What to do.** Use a factor below `d_min / d_ref` (printed) or an absolute cutoff smaller than the
 shortest pair; a strongly relaxed glass with `d_min / r1` below 0.85 needs a smaller factor.

@@ -778,7 +778,8 @@ def resolve_config(
                 "boundaries.voxel_import.euler_dataset requires a "
                 "DREAM.3D HDF5 file — .npy carries no orientation data."
             )
-        # the content digest of the label field (streamed; a re-loaded resolved config is checked)
+        # SHA-256 of the whole imported file (streamed; the Euler dataset and the HDF5 metadata
+        # included); a re-loaded resolved config is checked
         _pin_input_digest(vi, vi.file, "boundaries.voxel_import")
         # Rule 18: generation-only grain controls are ignored — warn.
         if config.grains.lloyd_iterations > 0:
@@ -1718,7 +1719,9 @@ def _rule30_phase_kind(crystal_cfg, label: str, *, sg_number: int | None,
     ``d_nn`` (the overlap-cutoff length) is a crystal nearest-neighbour
     distance; a periodic amorphous (melt-quench) cell is detected by spglib as
     P1 -- exactly like a genuine low-symmetry P1 crystal -- and used to pass
-    every gate silently (benchmarks/A3).  The group tested is the one spglib
+    every gate silently (the 640-atom amorphous Cu test cell,
+    tests/data/glass_Cu_P1_A3_640atoms.cif; that benchmark run is local validation
+    tooling, not published with this repository).  The group tested is the one spglib
     DETECTED (or, on the manual path, the one declared: it is what the
     manual path builds), never the CIF-header group, so a CIF exported under
     a P1 header whose true symmetry is higher (TiO2, TiNi3) is unaffected.

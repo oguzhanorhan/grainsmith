@@ -20,14 +20,17 @@ three things that are free for a crystal must be handled explicitly:
    registry between the images of different grains.
 2. **Length scale.**  ``d_nn`` (the shortest pair of the cell) sets the overlap
    cutoff for a crystal because there it IS the bond length.  In a finite glass
-   cell it is an extreme-value statistic (A3: 94 % of the first-peak position).
+   cell it is an extreme-value statistic (the 640-atom amorphous Cu test cell,
+   tests/data/glass_Cu_P1_A3_640atoms.cif: 94 % of the first-peak position).
    The scale of a glass is the first peak ``r1`` of g(r)
    (:func:`glass_cell_info`); the expression ``0.85*d_nn`` therefore resolves
    to ``0.85*d_ref`` with ``d_ref = r1`` (or the user's value) for an amorphous
    phase.
 3. **Artificial periodicity.**  A grain larger than the glass cell contains
-   exact replicas of the cell (a Bragg-like artificial order, benchmarks/A3
-   section 5b).  :func:`grain_extents` / :func:`shortest_lattice_vector` back
+   exact replicas of the cell (a Bragg-like artificial order; the periodicity
+   study on the 640-atom amorphous Cu test cell,
+   tests/data/glass_Cu_P1_A3_640atoms.cif, is local validation tooling, not
+   published with this repository).  :func:`grain_extents` / :func:`shortest_lattice_vector` back
    the hard gate G34 that refuses such a model.
 
 No random number is drawn anywhere except in :func:`sample_windows`, which takes
@@ -102,7 +105,8 @@ def radial_distribution(
 
     ``g_k = n_k / (N * rho * V_shell,k)`` where ``n_k`` counts ORDERED pairs
     (i, j != i) with ``r_k <= |r_ij| < r_k+1`` over all periodic images (this is
-    the A3 definition, ``2 n_unordered / (N rho 4 pi r^2 dr)``, with the exact
+    the definition of the reference analysis of the 640-atom amorphous Cu test
+    cell, ``2 n_unordered / (N rho 4 pi r^2 dr)``, with the exact
     shell volume), ``rho = N / V``.  Valid for ``r_max <= W_min / 2`` (see
     :func:`min_perpendicular_width`): the 3x3x3 block of images then contains
     every neighbour within ``r_max`` of every atom of the central cell.
@@ -137,7 +141,7 @@ def first_peak_position(r: np.ndarray, g: np.ndarray) -> float:
     """Position of the first peak of g(r): the CENTRE of the highest bin.
 
     In a dense disordered packing the first peak is the global maximum of g(r)
-    (A3: g(r1) = 8.4, the second peak is below 2).  Resolution = one bin width
+    (the 640-atom amorphous Cu test cell: g(r1) = 8.4, the second peak is below 2).  Resolution = one bin width
     (:data:`~grainsmith.constants.AMORPHOUS_GR_BIN_A`)."""
     # bin centres are (k + 1/2) * bin_width: round away the binary-float noise
     # so the recorded value reads 2.47, not 2.4699999999999998
